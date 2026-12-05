@@ -24,7 +24,14 @@ from sopuli.config.model import ResetRecords
 from sopuli.delivery import Receipt
 from sopuli.driver.protocol import DriverError, UserState
 from sopuli.exit_codes import ExitCode
-from sopuli.lock import Holder, LockDeniedError, LockKey, LockRecord, lock_path
+from sopuli.lock import (
+    Holder,
+    LockDeniedError,
+    LockKey,
+    LockRecord,
+    LockStolenError,
+    lock_path,
+)
 from sopuli.passwords import ByteLimit
 from sopuli.provision import Desired, RoleGrantState
 from sopuli.reset_record import record_lock_key, record_path
@@ -311,6 +318,64 @@ def test_create_failure_after_delivery_reports_value_logs_in_nowhere(
     assert "logs in nowhere" in said
     assert TOKEN not in result.output, "a token for a password that logs in nowhere was shown"
     assert personal["journal"].read(record_at()) is None
+
+
+def test_a_create_whose_statement_went_out_may_log_in_somewhere(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A create that failed after its password crossed the connection may
+    have committed, so the value may be the account's."""
+    lost = DriverError("DPI-1080: connection was closed by ORA-03113", code="DPI-1080")
+    lost.password_sent = True
+    personal["session"].create_error = lost
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED, json_out=False)
+
+    assert result.exit_code == ExitCode.FAILURE, result.output
+    assert "may log in nowhere" in result.output
+
+
+def test_an_interrupt_during_the_create_still_hands_the_token_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Ctrl-C while `CREATE USER` is out, after the delivery: the account may
+    exist with the delivered password, so the token is handed over, the row
+    is `outcome_unknown`, its hint names `account reset-password`, and the
+    interrupt still ends the run."""
+    personal["session"].create_error = KeyboardInterrupt()
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.ABORTED, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["outcome_unknown"]) == ("ERROR", True)
+    assert row["delivered"] == "vault_wrapped"
+    assert "account reset-password" in row["error"]["hint"]
+    assert "user apply` again: it finishes" not in row["error"]["hint"]
+    assert TOKEN in result.stderr
+    assert TOKEN not in result.stdout, "the token reached the document"
+    assert personal["journal"].read(record_at()) is not None
+
+
+def test_a_stolen_lock_stops_the_run_with_exit_7(
+    write_config: WriteConfig, personal: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another run took the lock before the delivery: the run stops as
+    `account reset-password` stops, exit 7, and nothing is delivered."""
+
+    def taken(self: Any, key: Any) -> None:
+        raise LockStolenError("somebody else holds it now", key=key)
+
+    monkeypatch.setattr("sopuli.lock.manager.LockManager.check", taken)
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    loaded = json.loads(result.stdout)
+    assert loaded["exit_code"] == ExitCode.LOCK_HELD, result.output
+    assert "SOPULI-" in json.dumps(loaded["diagnostics"])
+    assert "somebody else holds it now" in json.dumps(loaded["diagnostics"])
+    assert personal["events"] == []
+    assert personal["backend"].delivered == []
 
 
 def test_a_grant_that_fails_after_the_create_still_hands_the_password_over(

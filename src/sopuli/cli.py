@@ -7087,6 +7087,8 @@ def user_apply_command(
     # under a machine format, and never put in the document.
     shown: list[str] = []
     handing: _PersonalHandover | None = None
+    # A lock another run took from this one, which stops the run (UC-2 §3.3).
+    stolen: LockStolenError | None = None
     try:
         plans = _plan_user_apply(connections, config, bindings, run, personal=candidates)
         secrets, notes = _user_apply_secrets(plans, config, run)
@@ -7160,6 +7162,14 @@ def user_apply_command(
             if manager is not None:
                 _record_locks(document, manager, denied=denied)
             raise
+        except LockStolenError as lost:
+            # Another run took a lock this one held, found at the fence just
+            # before a delivery (UC-2 §3.3). The run stops there, as
+            # `account reset-password` stops: what was done is reported, and
+            # the account whose lock was lost was not touched.
+            stolen = lost
+            if manager is not None:
+                _record_locks(document, manager)
         except BaseException:
             # Ctrl-C part way: an account may already be created, so what was
             # done is kept on the document before the interrupt goes on, as
@@ -7172,21 +7182,29 @@ def user_apply_command(
             document.diagnostics.extend(encryption_diagnostics(sent))
             document.diagnostics.extend(_personal_notices(results))
             if shown:
-                # The hand-overs already made: an owner's account exists, and
-                # nothing else carries its token.
+                # The hand-overs already made: an owner's account exists, or
+                # may, and nothing else carries its token.
                 _echo_err("\n\n".join(shown), run=run)
             raise
-        if manager is not None:
-            _record_locks(document, manager)
+        else:
+            if manager is not None:
+                _record_locks(document, manager)
     finally:
         sql_run.close_all(connections)
 
     _note_rotations(results, notes)
     document.results = [user_apply_view.build_result(row) for row in results]
     later = [*_personal_notices(results), *encryption_diagnostics(sent)]
+    if stolen is not None:
+        later.insert(0, Diagnostic(level="error", message=stolen.message, code=LOCK_LOST))
     document.diagnostics.extend(later)
     noted.extend(later)
-    document.finish(user_apply.exit_code(results), user_apply_view.summarise(results))
+    code = user_apply.exit_code(results)
+    if stolen is not None:
+        # `account reset-password`'s split: exit 7 says nothing happened, so
+        # it holds only while nothing has.
+        code = ExitCode.PARTIAL if any(row.changed for row in results) else ExitCode.LOCK_HELD
+    document.finish(code, user_apply_view.summarise(results))
     told = render_notices(
         [*sorted({note for row in results for note in row.notes}), *(one.message for one in noted)]
     )
@@ -7405,14 +7423,22 @@ def _personal_creator(config: Config, handing: _PersonalHandover) -> user_apply.
     statements. A delivery that fails raises before the create, so nothing
     is created. A create that fails after the delivery raises
     :class:`~sopuli.user_apply.DeliveredNotCreatedError`: the store holds a
-    value that logs in nowhere.
+    value that logs in nowhere, or may, where the statement went out.
+
+    The hand-over is put in ``held`` just before `CREATE USER` is issued, so
+    an interrupt during it, after which the account may exist with that
+    password, still leaves the token with the run to hand over.
     """
 
-    def create(session: Any, one: user_apply.AccountPlan) -> user_apply.Delivered:
+    def create(
+        session: Any, one: user_apply.AccountPlan, held: list[user_apply.Delivered]
+    ) -> user_apply.Delivered:
         account, name = one.binding.account, one.binding.target
         target = handing.targets[name]
         key = _reset_lock_key(config, account, target)
         if handing.manager is not None and key is not None:
+            # A lock another run took raises `LockStolenError`, which stops
+            # the run before anything is delivered (UC-2 §3.3).
             handing.manager.check(key)
         backend = handing.backends.get(name)
         if backend is None or one.policy is None:
@@ -7420,11 +7446,12 @@ def _personal_creator(config: Config, handing: _PersonalHandover) -> user_apply.
                 f"the run has no delivery for {account} on {name}, so it cannot be created",
                 hint="this is a fault in sopuli: a personal create was planned without one",
             )
-        drawn: list[Secret] = []
         made: list[Receipt | None] = []
 
         def ddl(secret: Secret) -> tuple[AccountChange, ...]:
-            drawn.append(secret)
+            held.append(
+                user_apply.Delivered(method=handing.delivery.method, receipt=made[0], secret=secret)
+            )
             session.create_account(account, secret, one.desired)
             return ()
 
@@ -7443,9 +7470,7 @@ def _personal_creator(config: Config, handing: _PersonalHandover) -> user_apply.
             if made:
                 raise user_apply.DeliveredNotCreatedError(error, made[0]) from error
             raise
-        return user_apply.Delivered(
-            method=handing.delivery.method, receipt=made[0], secret=drawn[0]
-        )
+        return held[0]
 
     return create
 
@@ -7457,9 +7482,10 @@ def _finish_personal(
     config: Config,
     handing: _PersonalHandover,
 ) -> list[str]:
-    """After a target's steps: each personal account created there is
-    handed over, notified and recorded, in `account reset-password`'s order
-    (UC-2 §6.4), whatever happened to its grants. Returns the hand-overs,
+    """After a target's steps: each personal account created there, or that
+    may have been created before an interrupt, is handed over, notified and
+    recorded, in `account reset-password`'s order (UC-2 §6.4), whatever
+    happened to its grants. Returns the hand-overs,
     rendered: **each holds a retrieval credential**, which only the caller
     prints. The record says the password is not expired (UC-2 §4.1).
 

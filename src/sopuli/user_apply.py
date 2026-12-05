@@ -44,6 +44,7 @@ from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
 from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
 from sopuli.exit_codes import ExitCode
+from sopuli.lock.errors import LockError
 from sopuli.output.document import Error
 from sopuli.passwords import ByteLimit, require_feasible
 from sopuli.personal import admits, bound_by_application, policy_named, rules_admitting, rules_for
@@ -114,6 +115,20 @@ LOGS_IN_NOWHERE = (
     "and delivers another"
 )
 
+#: The same, where the create's statement went out and its outcome is not
+#: known: the server may have created the account with the delivered value.
+MAY_LOG_IN_NOWHERE = (
+    "the new password was delivered, and it may log in nowhere: the statement "
+    "reached the server, which may have created the account with it, so check "
+    "whether the account exists before the next run"
+)
+
+#: A personal create interrupted after its delivery: the hand-over is still
+#: made, because the account may exist with that password.
+INTERRUPTED_AFTER_DELIVERY = (
+    "the new password was delivered, and its hand-over is printed: the account may hold it"
+)
+
 #: Why a missing account that only a `profile:` or `role:` entry could admit
 #: is not created (UC-4 §3).
 PREDICATE_CREATES_NOTHING = (
@@ -144,8 +159,10 @@ class Delivered:
 
 
 #: Draws, delivers, then creates one personal account on its target's
-#: session, and says what it handed over. Raises where either fails.
-PersonalCreate = Callable[[Any, "AccountPlan"], Delivered]
+#: session, and says what it handed over. Raises where either fails. Before
+#: the create it appends what it delivered to the list it is given, so an
+#: interrupt during the create still leaves the hand-over with the caller.
+PersonalCreate = Callable[[Any, "AccountPlan", list[Delivered]], Delivered]
 
 
 @dataclass(frozen=True)
@@ -680,16 +697,18 @@ def _create(
     one: AccountPlan,
     secrets: Mapping[str, Secret],
     create_personal: PersonalCreate | None,
+    held: list[Delivered],
 ) -> Delivered | None:
     """The create step: the vault's ``current`` for an application account,
-    and a drawn, delivered password for a personal one."""
+    and a drawn, delivered password for a personal one. ``held`` receives a
+    personal account's hand-over before its create is issued."""
     if not one.personal:
         account = one.binding.account
         session.create_account(account, secrets[account.upper()], one.desired)
         return None
     if create_personal is None:
         raise RuntimeError("a personal account's create was reached with no step to run it")
-    return create_personal(session, one)
+    return create_personal(session, one, held)
 
 
 def _apply_account(
@@ -719,24 +738,31 @@ def _apply_account(
 
     steps: list[Step] = []
     delivered: Delivered | None = None
+    # A personal create's hand-over, kept from before its statement is issued.
+    held: list[Delivered] = []
     for index, action in enumerate(one.actions):
         try:
             if action.kind is ActionKind.CREATE:
-                delivered = _create(session, one, secrets, create_personal)
+                delivered = _create(session, one, secrets, create_personal, held)
                 issued = True
             else:
                 issued = session.apply_action(account, action, one.desired)
+        except LockError:
+            # A lock this run held was taken by another run (UC-2 §3.3): the
+            # caller stops the whole run, as `account reset-password` does.
+            raise
         except Exception as error:  # noqa: BLE001 -- the account's finding
             undelivered = isinstance(error, DeliveredNotCreatedError)
             cause = error.cause if isinstance(error, DeliveredNotCreatedError) else error
             reported = finding(cause)
+            sent = action.kind is ActionKind.CREATE and bool(getattr(cause, "password_sent", False))
             left = [step_detail(a, delivery=how) for a in one.actions[index:]]
             steps += [
                 Step(a.kind.value, step_detail(a, delivery=how), False) for a in one.actions[index:]
             ]
             detail = f"{reported.message}; not done: {', '.join(left)}"
             if undelivered:
-                detail = f"{detail}; {LOGS_IN_NOWHERE}"
+                detail = f"{detail}; {MAY_LOG_IN_NOWHERE if sent else LOGS_IN_NOWHERE}"
             receipt = error.receipt if isinstance(error, DeliveredNotCreatedError) else None
             return AccountResult(
                 account,
@@ -749,8 +775,7 @@ def _apply_account(
                 error=reported,
                 # A refused create may still have carried the password over
                 # the connection (DriverError.password_sent).
-                password_sent=action.kind is ActionKind.CREATE
-                and bool(getattr(cause, "password_sent", False)),
+                password_sent=sent,
                 # A grant that fails after the create leaves an account whose
                 # owner holds its password, so it is still handed over.
                 delivered=delivered,
@@ -774,6 +799,20 @@ def _apply_account(
             said = "the run was interrupted"
             if unknown:
                 said += " while the account was being created, so it may exist"
+            # A personal create interrupted after its delivery: the account
+            # may exist with the delivered password, so it is handed over.
+            delivered = delivered or (held[0] if held else None)
+            message = f"{said}; not done: {', '.join(left)}"
+            hint = "run `user apply` again: it finishes what is left"
+            if unknown and one.personal:
+                if delivered is not None:
+                    message = f"{message}; {INTERRUPTED_AFTER_DELIVERY}"
+                hint = (
+                    f"check whether {account} exists on {target}: where it does, its "
+                    "owner may hold the delivered password, or give it a new one with "
+                    f"`sopuli account reset-password --account {account} --target {target}`; "
+                    "where it does not, run `user apply` again"
+                )
             into.append(
                 AccountResult(
                     account,
@@ -782,12 +821,8 @@ def _apply_account(
                     any(step.applied for step in steps),
                     steps,
                     one.findings,
-                    detail=f"{said}; not done: {', '.join(left)}",
-                    error=Error(
-                        category="internal",
-                        message=f"{said}; not done: {', '.join(left)}",
-                        hint="run `user apply` again: it finishes what is left",
-                    ),
+                    detail=message,
+                    error=Error(category="internal", message=message, hint=hint),
                     password_sent=unknown,
                     outcome_unknown=unknown,
                     delivered=delivered,

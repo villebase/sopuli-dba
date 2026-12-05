@@ -1844,7 +1844,7 @@
         },
         "delivered": {
           "type": "string",
-          "description": "How the new password was handed over -- the UC-2 delivery *method*, never a value and never a destination (#441). `manual` records the method and no location, because the seen path's destination is a person by a route the tool did not carry, and UC-2 3.1's record draws the same distinction. Absent on a row that delivered nothing, which is every row a run refused. From 1.114 also `user apply`'s (UC-4 §5.2): the unseen method a personal account's first password was delivered by, on a row whose account the run created, whatever happened to its grants. Absent on every other `user apply` row."
+          "description": "How the new password was handed over -- the UC-2 delivery *method*, never a value and never a destination (#441). `manual` records the method and no location, because the seen path's destination is a person by a route the tool did not carry, and UC-2 3.1's record draws the same distinction. Absent on a row that delivered nothing, which is every row a run refused. From 1.114 also `user apply`'s (UC-4 §5.2): the unseen method a personal account's first password was delivered by, on a row whose account the run created, whatever happened to its grants, or may have created, where the run was interrupted during the create (`outcome_unknown`). Absent on every other `user apply` row."
         },
         "handover": {
           "type": "object",

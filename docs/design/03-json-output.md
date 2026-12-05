@@ -2664,7 +2664,10 @@ account owns segments.
 A personal account's `create` detail names the delivery method its first
 password goes by, on a dry run too (UC-4 §5.2). A row whose personal account
 the run created has `delivered` and `handover`, as `account reset-password`'s
-row has them, whatever happened to its grants. The retrieval credential is
+row has them, whatever happened to its grants. So has a row whose create was
+interrupted after the delivery (`outcome_unknown`): the account may exist with
+that password, so the token is handed over, and the error's hint names
+`account reset-password`. The retrieval credential is
 printed after the table, or to stderr under a machine format, and is never in
 the document (§4).
 

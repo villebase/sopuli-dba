@@ -1161,6 +1161,9 @@ first question is where their test database runs.
   statement the operator writes can list undeclared accounts. The tool lists
   nothing itself, and DDL is refused, so a write cannot change an account
   ([#1376](../decisions/log.md#1376), [#1658](../decisions/log.md#1658)).
+  On the writing side, `user apply` (UC-4) creates only an account that an
+  entry names in `accounts:`, never one a predicate would admit
+  ([#1742](../decisions/log.md#1742)).
 - **Breaking a lock is a verb, and it is not self-service.**
   `sopuli lock break <vault>:<path>` writes a `released` record over the held
   one, with `cas` set to the version it read. It never deletes the record: a

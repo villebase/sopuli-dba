@@ -3581,7 +3581,8 @@ attributes this run may enforce.
 default/temporary tablespaces, and neither is a key here. `PASSWORD_EXPIRE`
 handling is not an operation this use case has — clearing an expiry is what
 `apply` already does, and expiring one deliberately breaks an application
-account — and default/temporary tablespaces belong to UC-4, provisioning, because
+account — and default/temporary tablespaces belong to UC-4, provisioning
+(`../use-cases/uc-04-user-provisioning.md` §3), because
 assigning one moves no existing segment and so is a half-change during a rotation
 and the right thing during a create. UC-1 §5 has the argument for both; the
 roadmap in `docs/README.md` has the use cases they went to.
@@ -3612,9 +3613,10 @@ never an `ORA-02380` part way through an estate.
 **The tool assigns a profile and never creates or alters one.** `ALTER PROFILE`
 edits a shared object, so it reaches accounts nobody selected; §3 of
 `02-oracle-privileges.md` keeps the privilege off the service account, and Q4
-decided it: never, in any credential-sync verb. Creating and altering profiles is
-a question for UC-4, provisioning (see the roadmap in `docs/README.md`), and Q4
-leaves it open.
+decided it: never, in any credential-sync verb. UC-4, provisioning, never creates
+or alters one either. Its `user apply` gives a new account the profile named
+here, and adds no profile key of its own
+(`../use-cases/uc-04-user-provisioning.md` §3).
 
 **Naming a profile and naming a `--strategy` in one run is refused** where the
 assignment would actually move the account. A profile decides whether a rotation

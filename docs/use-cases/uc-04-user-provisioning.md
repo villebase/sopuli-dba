@@ -1,0 +1,644 @@
+# UC-4 — User provisioning
+
+Depends on: `../design/00-principles.md`, `../design/01-configuration.md`,
+`../design/02-oracle-privileges.md`, `../design/02-postgres-privileges.md`,
+`../design/02-mysql-privileges.md`, `../design/02-mariadb-privileges.md`,
+`../design/02-mssql-privileges.md`, `uc-01-app-credential-sync.md`,
+`uc-02-personal-account-passwords.md`, `uc-03-run-statement.md`
+
+This document specifies `sopuli user apply`. The command creates the declared
+accounts that are missing on the selected targets, grants them their declared
+roles, and sets the attributes an account gets when it is created. **UC-4 is
+specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server, and is not
+built on any of them.** The build starts with Oracle, then PostgreSQL. On
+MySQL, MariaDB and SQL Server UC-4 is specified only, and has no build issue.
+The umbrella issue is #1742. The Oracle parts are these:
+
+| Part | Issue |
+|---|---|
+| This document | #1743 |
+| The config keys `roles`, `roles_exact` and the Oracle creation attributes | not built (open: #1744) |
+| The planner, which compares the config with an account and lists the changes | not built (open: #1745) |
+| The Oracle statements and reads | not built (open: #1746) |
+| The deliver-then-DDL step, shared with `account reset-password` | not built (open: #1747) |
+| `user apply` for application accounts on Oracle | not built (open: #1748) |
+| `user apply` for personal accounts on Oracle | not built (open: #1749) |
+
+Until a part is built, the tool has no `user` command, and a missing account is
+`ACCOUNT_MISSING` (UC-1 §5), a state to report.
+
+---
+
+## 1. Summary
+
+**Goal.** A DBA sets up two kinds of account by hand today:
+
+- **Application accounts.** One application has accounts on several targets.
+  Each account gets its privileges only through roles, and each role holds
+  only what the application needs.
+- **Personal accounts.** Accounts for developers and testers, with limited
+  privileges, again only through roles.
+
+UC-1 already declares the application accounts and rotates their passwords.
+UC-2 already declares the personal accounts and resets their passwords. UC-4
+makes the tool create a declared account that is missing, and keep the roles it
+holds in line with the config.
+
+`user apply` does four things on each selected target:
+
+- it creates a declared account that does not exist;
+- it grants each declared role that the account lacks, and makes sure the role
+  is in effect at logon (§4);
+- where the entry sets `roles_exact: true`, it revokes the roles the config does
+  not list, except the product's built-in roles (§4);
+- it sets the attributes the product gives an account at creation, such as the
+  default tablespace on Oracle (§3).
+
+**Not in scope:**
+
+- **Roles.** The tool never creates, alters or drops a role, and never grants a
+  privilege to one. Roles already exist: a DBA or the application's migrations
+  make them. No object privilege appears in the config.
+- **Removing accounts.** UC-4 never drops or locks an account. A person's
+  account is locked with UC-2's `account suspend`, and dropped by hand. Locking
+  an entry marked retired, and revoking its roles, is a possible later step.
+  Dropping is not planned.
+- **A dedicated provisioning account.** UC-4 connects as the run-as account
+  only (§2). An account that can provision unattended is a possible later step.
+  Nothing in this design has to change for it.
+- **Profiles.** UC-4 assigns an existing profile. It never creates or alters
+  one (§3).
+- **The tool's own service account.** A DBA installs it with
+  `sql/oracle/00_install.sql`, as before ([#655](../decisions/log.md#655)).
+  UC-4 has no principal that would hold `SYSDBA`, so it has nothing to install
+  it with.
+
+**It fails even if it works when:**
+
+- it changes an account the config does not declare (invariant 5);
+- it writes a password to the vault, or reads one from the database
+  (invariant 6);
+- a run leaves an account created but missing a declared role, and the run's
+  result does not say so;
+- it grants a privilege to UC-1's service account, or connects as it
+  (ADR-001).
+
+The maintainer decided the verb, the roles, the connecting account and the
+scope in #1742. The rest of the design was decided in #1743. The reasons and
+the rejected options are in [#1742](../decisions/log.md#1742) and
+[#1743](../decisions/log.md#1743).
+
+---
+
+## 2. Who the tool connects as
+
+**The run-as account, never the service account.** `user apply` connects as
+the account that `run_as:` or `--as` names, as `sql run` does. UC-3 §2 has the
+rules for that account: the sources its password may come from, the prompt,
+the refusal of a typed password that a target refused, and the two checks that
+refuse UC-1's service account as the run-as account. They apply to `user apply`
+unchanged. The usual run-as account is the DBA's personal account.
+
+`user apply` never uses the `admin:` credential, and adds no grant to the
+service account. Creating an account and granting a role need privileges that
+ADR-001 keeps off the service account: on Oracle, `CREATE USER` and `ADMIN
+OPTION` on each role. The run-as account usually holds them already. Each
+product's section in §7 says what the run-as account needs.
+
+The audit record names the DBA who ran the command, because the DBA's own
+account made each change.
+
+---
+
+## 3. The config
+
+The existing entries gain keys. There is no third kind of account.
+
+The example below declares one application account and two personal accounts.
+None of these keys is built (open: #1744).
+
+```yaml
+applications:
+  - name: acme
+    targets: { group: app-pdbs }
+    accounts: [acme_app_user]
+    secret_template: "tenants/{tenant}#DB_CREDENTIALS/{account}"
+    policy: app-standard            # its account.profile sets the profile
+    roles: [acme_app_role]          # the roles each account must hold
+    roles_exact: true               # optional; default false
+    oracle:                         # Oracle creation attributes, optional
+      default_tablespace: acme_data
+      temporary_tablespace: temp
+      quota: { acme_data: unlimited }
+
+personal_accounts:
+  - accounts: [dev_alpha, dev_beta] # only named accounts can be created
+    targets: [appdb-dev-alpha]
+    policy: personal-standard       # its account.profile sets the profile
+    roles: [acme_read_role]
+```
+
+**The keys belong to an entry, not to an account.** An application entry has
+no per-account exceptions (C4, `../design/01-configuration.md` §2). An account
+that needs other roles or other attributes goes in an entry of its own. On an
+application entry, an override may set `roles`, and its list replaces the
+entry's list; it is not merged with it.
+
+| Key | On | Meaning |
+|---|---|---|
+| `roles` | an application entry, an override, a `personal_accounts:` entry | the roles each account of the entry must hold, in effect at logon |
+| `roles_exact` | the same entries, not an override | `true` revokes the roles the config does not list (§4). Default `false`. Refused without `roles` |
+| `oracle.default_tablespace` | an application entry, a `personal_accounts:` entry | the account's default tablespace |
+| `oracle.temporary_tablespace` | the same | the account's temporary tablespace |
+| `oracle.quota` | the same | a quota on each named tablespace: `unlimited`, or a size such as `500M` |
+
+The other products' keys are in their sections of §7. An `oracle:` key on an
+entry that binds a target of another product is refused when the file loads,
+as an `oracle:` block is today.
+
+**The profile has one source: the bound policy's `account.profile`**
+(`../design/01-configuration.md` §8, *`account:`*). UC-1's `creds apply`
+already assigns that profile. UC-4 adds no profile key of its own, so the two
+verbs can never undo each other's work.
+
+**A predicate creates nothing.** A personal entry that declares its accounts by
+`profile:` or `role:` matches only accounts that exist, so it can never admit a
+missing one. `roles` on such an entry is allowed: `user apply` grants the roles
+to the existing accounts it admits. A missing account that only a predicate
+could admit is reported `ACCOUNT_MISSING`, and is not created.
+
+The config schema gains these keys as optional keys, a minor bump
+(open: #1744).
+
+---
+
+## 4. `user apply`
+
+**Selection.** `user apply` takes the selectors of `creds apply`: application,
+target, group and account. A selection may hold application accounts and
+personal accounts. A run that would change a personal account needs the
+account named with `--account`, as every `account` verb does (UC-2 §2). Without
+it the run is a usage error, exit 2.
+
+**The plan.** For each account and target, the plan lists what the run will do,
+in this order:
+
+1. `create`, where the account does not exist;
+2. a `grant` for each declared role the account lacks;
+3. a `revoke` for each role the config does not list, only with `roles_exact`;
+4. a `default role` change, where a declared role is granted but not in effect
+   at logon;
+5. an `attribute` change for each attribute that differs on an existing
+   account.
+
+Or it lists nothing, where the account already matches the config. A new
+account's attributes are part of its `create`, not separate changes.
+
+**What counts as granted.** A role counts only when it is in effect at logon.
+A role that is granted but not in effect gives the account nothing until a
+session turns it on, so the account is not set up. On Oracle, a declared role
+must be a default role. On MySQL and MariaDB it must be a default role too.
+§7 gives each product's rule.
+
+**Roles the config does not list.** By default `user apply` adds only. It
+grants the missing declared roles, and keeps every other role the account
+holds. The result lists each extra role it kept, as `report privileges`
+already shows them. With `roles_exact: true` it revokes the extra roles, with
+two limits:
+
+- it never revokes a built-in role, such as Oracle's `CONNECT` or
+  PostgreSQL's `pg_*` roles. §7 lists them for each product;
+- it never revokes a privilege granted directly to the account, such as
+  Oracle's `CREATE SESSION`. The result reports each one.
+
+**An existing account.** `user apply` changes its roles and its attributes
+only. It never changes its password, and it never unlocks it or ends an
+expiry: that is UC-1's or UC-2's work. An attribute that would be a half-change
+on an account with data is reported and not changed. §7.1 has Oracle's case.
+
+**Plan-time refusals.** These refuse the whole run before anything changes on
+any target (invariant 4). The run exits 5, and the message names the target and
+what is missing:
+
+- a declared role, profile or tablespace that the target does not have;
+- a run-as account that lacks a privilege the run needs on that target, such
+  as the right to create an account or to grant one of the declared roles;
+- an application account to create whose vault document has no `current`
+  (§5.1);
+- an application account to create while its application has a staged
+  `pending` (§5.1);
+- a personal account to create where no unseen delivery method is allowed
+  (§5.2).
+
+A target of a product on which `user apply` is not built does not refuse the
+run. It is `SKIPPED` with `SOPULI-20006`, as in `sql run`, and nothing runs on
+it. A run where every target is skipped exits 5.
+
+**`--dry-run`** connects, reads each account and plans. It changes nothing,
+delivers nothing, takes no lock and writes no record. It refuses what the real
+run would refuse.
+
+**Safety settings.** `readonly` refuses the run. `max_targets` and
+`confirm_environments` apply as they do to `creds apply`. `user apply` takes
+`--confirm` and no `--force`: the checks of
+`../design/02-oracle-privileges.md` §4 apply to an existing account before
+any statement, and the run cannot waive them.
+
+---
+
+## 5. The first password
+
+### 5.1 An application account
+
+**The first password is the vault's `current`.** `user apply` reads it with
+the same SecretRef that `creds apply` reads, and creates the account with it.
+It never writes the vault. So there is no ordering problem between a vault
+write and `CREATE USER`, which is the problem [#655](../decisions/log.md#655)
+named for the service account.
+
+**No `current`, no create.** Where the vault document has no `current` for the
+account, the run is refused at plan time. The message names `creds generate
+--promote`, which seeds an absent `current` (UC-1 §4). `user apply` never seeds
+it itself: a password it drew and wrote would make it a second writer of the
+vault.
+
+**No create during a rotation.** Where the application has a staged `pending`,
+a create is refused at plan time, and the message says to finish the rotation
+first. An account created with `current` while a rotation is under way would
+join the rotation half way through (invariant 7). An account that already
+exists is not refused: `user apply` changes only its roles and attributes, and
+never its password.
+
+`user apply` takes no lock on the vault document, because it writes none. If a
+rotation stages a `pending` after the plan read the document, the new account
+holds `current`. The rotation's `creds apply` then sets `pending` on it as on
+any other target, and the promotion waits for it as UC-1 §5 says.
+
+### 5.2 A personal account
+
+**The first password is drawn from the entry's policy and delivered on UC-2's
+unseen path.** The delivery method is the one UC-2 uses for a reset
+(`../design/01-configuration.md` §1, *`delivery:`*), and its guards apply
+unchanged (UC-2 §6.6). The policy's length limit is checked against the target
+as for a reset (UC-2 §4.2).
+
+**The seen (`manual`) path is not offered for a create.** A create with
+`delivery.method: manual` is refused at plan time. So is a create where
+`safety.delivery.allowed_methods` allows no unseen method. The seen path exists
+for a person who is locked out and a site with no store. A new account has no
+owner waiting at the DBA's desk, and printing its first password would give the
+DBA a working password with no reason to.
+
+**The password is not expired.** Only the owner holds it, as after an unseen
+reset (UC-2 §4.1). This also avoids two products' limits: PostgreSQL has no
+way to expire a password at the next login, and on SQL Server `MUST_CHANGE`
+cannot go with a `HASHED` value (invariant 15).
+
+**The order is deliver, then create** (UC-2 §6.4: the step that cannot be
+undone goes last). Then the grants, then the record:
+
+1. draw the password, and deliver it;
+2. create the account with it;
+3. grant the declared roles;
+4. write UC-2 §3.1's metadata record.
+
+The run takes UC-2 §3.3's lock before it connects, as a reset does, so a reset
+of the same account cannot run at the same time. The record is the one a reset
+writes, so a later reset sees the account's history. Where no `reset_records:`
+block is configured, no record is written and no lock is taken, and the run
+warns at plan time, as a reset does (UC-2 §3.4).
+
+**An existing personal account** gets roles and attributes only. Nothing is
+drawn, delivered or recorded, and its password is untouched.
+
+---
+
+## 6. Order and failure
+
+Targets run one after another, sorted by name. On one target, the changes run
+in the plan's order (§4): create, grant, revoke, default role, attributes. Each
+statement commits on its own. There is no rollback across statements or across
+targets.
+
+**A grant that fails after the create.** The account exists with fewer roles
+than declared. The result names each role that was not granted, and the
+account is not counted as set up. A second run grants the rest.
+
+**A personal account.** The order of §5.2 decides what a failure leaves:
+
+| Fails | What is left | The next run |
+|---|---|---|
+| the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
+| the create, after the delivery | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
+| a grant, after the create | the account, with its owner holding its password, and fewer roles than declared | grants the rest, and does not touch the password |
+
+**A second run converges** (invariant 9). Every part of the target state is
+observable: whether the account exists, its roles, whether each is in effect,
+and its attributes. A second run over the same config reports `changed: false`
+and writes no mutation audit record. A personal account's password is drawn
+only when the account is created, so a second run draws none.
+
+**Exit codes.** A run where every account matches the config at the end exits
+`0`. A run where some accounts are set up and some are not exits `4`, and the
+result names what is left. A run where no account could be set up exits `1`.
+A plan-time refusal exits `5` (§4). An abort, a declined confirmation or
+Ctrl-C exits `8`, as for every verb.
+
+---
+
+## 7. Each product
+
+Each section says how an account is created and how the password stays off
+the server, which attributes an entry may set, what makes a role in effect,
+which roles `roles_exact` never revokes, and what the run-as account needs.
+
+Everything below is specified and not built. What a product's server does
+that this project has not measured carries a marker naming its entry in
+`../README.md` §*Verify before implementing*.
+
+### 7.1 Oracle
+
+**The create.** The tool issues `CREATE USER` directly, never inside a PL/SQL
+block (invariant 13), with the attributes in the same statement:
+
+```sql
+CREATE USER "ACME_APP_USER" IDENTIFIED BY "<password>"
+  DEFAULT TABLESPACE "ACME_DATA" TEMPORARY TABLESPACE "TEMP"
+  QUOTA UNLIMITED ON "ACME_DATA" PROFILE "ACME_APP_PROF"
+```
+
+The account's name is created in upper case, the spelling that an unquoted
+`CREATE USER acme_app_user` gives, so every later verb finds it by `upper()`.
+A role, tablespace or profile name is used in the spelling the dictionary
+gives back, as UC-1 does for a profile. A password that contains `"` is
+refused, never escaped (invariant 11), and generation never draws one. A
+common user, `C##…`, gets `CONTAINER=ALL`, as UC-1's `ALTER USER` does. What
+Oracle keeps of the `CREATE USER` text is not measured
+(unverified: uc4-oracle-create-text). Every statement is printed redacted, as
+`IDENTIFIED BY ***`.
+
+**The attributes.** `oracle.default_tablespace`,
+`oracle.temporary_tablespace` and `oracle.quota` (§3), and the profile from the
+policy's `account.profile`. On an existing account:
+
+- the temporary tablespace and a quota are changed with `ALTER USER`;
+- the profile is assigned with `ALTER USER … PROFILE`, as `creds apply` does;
+- the default tablespace is changed only where the account owns no segments.
+  `ALTER USER … DEFAULT TABLESPACE` moves no existing segment, so on an
+  account with data it looks done and is half done
+  ([#303](../decisions/log.md#303)). The result reports it instead, and a DBA
+  moves the segments by hand.
+
+**In effect at logon.** A declared role must be a default role. A new account
+has `DEFAULT ROLE ALL`, Oracle's default, so each role granted to it is in
+effect. On an existing account the tool reads `DBA_ROLE_PRIVS.DEFAULT_ROLE`.
+Where a declared role is not a default role, the tool issues
+`ALTER USER … DEFAULT ROLE` with the declared roles and, under add-only, the
+extra roles that were already default, so an extra role keeps its state.
+
+**Never revoked by `roles_exact`.** The roles that
+`DBA_ROLES.ORACLE_MAINTAINED` marks `Y`, such as `CONNECT` and `RESOURCE`.
+Where the target's `DBA_ROLES` has no such column, the tool cannot tell a
+built-in role from one granted by hand, so `roles_exact` is refused there at
+plan time. A system privilege granted directly, such as `CREATE SESSION`, is
+reported and never revoked. An account that has only its declared roles logs
+in only if one of them holds `CREATE SESSION`.
+
+**The run-as account** needs `CREATE USER`, `ADMIN OPTION` on each declared
+role or `GRANT ANY ROLE`, `ALTER USER` for an existing account, and reads of
+the dictionary views. `../design/02-oracle-privileges.md` §10 lists them. A
+DBA's personal account with the `DBA` role holds all of them.
+
+### 7.2 PostgreSQL
+
+**The create.** The driver computes the SCRAM-SHA-256 verifier on the client,
+through libpq, and sends it, as for a password change
+(`../design/02-postgres-privileges.md` §6, invariant 15):
+
+```sql
+CREATE ROLE "acme_app_user" LOGIN PASSWORD 'SCRAM-SHA-256$…'
+```
+
+PostgreSQL keeps a statement's text in its log, in `pg_stat_statements` and in
+`pg_stat_activity`, so the password never reaches the server. Whether the
+create statement leaves only the verifier there is not measured
+(unverified: uc4-pg-create-text).
+
+**The attributes.** None in this version. A role is created with `LOGIN` and
+no other attribute: no `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or
+`BYPASSRLS`, and no `VALID UNTIL`. `CONNECTION LIMIT` and `VALID UNTIL` can be
+added later as optional keys of a `postgres:` block. A cluster has no
+profiles, so a policy with `account.profile` is refused by the absent
+`profile_management` capability, exit 5, as `creds apply` refuses it.
+
+**In effect at logon.** A member uses a role's privileges without `SET ROLE`
+only through an inherited membership. From 16 the tool grants a declared role
+`WITH INHERIT TRUE`, and counts a membership whose `inherit_option` is false as
+not in effect. On 13 to 15 a membership is inherited when the member role has
+the `INHERIT` attribute, which a role has by default. The tool tells the
+releases apart by `pg_auth_members`' columns, never by a version number
+(`../design/02-postgres-privileges.md` §2.2).
+
+**Never revoked by `roles_exact`.** The predefined `pg_*` roles.
+
+**The run-as role** needs `CREATEROLE` to create a role, and from 16 `ADMIN
+OPTION` on each declared role to grant it. Whether that is all it needs, and
+whether it can revoke a membership that another role granted, is not measured
+(unverified: uc4-pg-run-as-grants). The tool refuses a superuser session as
+its service account (`../design/02-postgres-privileges.md` §1). Whether a
+superuser run-as role may run `user apply`, as it may run `sql run`, is a
+question for the PostgreSQL build.
+
+### 7.3 MySQL
+
+**The create.** The driver computes the `caching_sha2_password` hash on the
+client and sends it, as for a password change
+(`../design/02-mysql-privileges.md` §6, invariant 15):
+
+```sql
+CREATE USER `acme_app`@`10.%` IDENTIFIED WITH caching_sha2_password AS 0x…
+```
+
+MySQL keeps a statement that fails to parse in `performance_schema`'s history
+as sent, and a hex literal always parses. What the server keeps of this create
+statement is not measured (unverified: uc4-mysql-create-text).
+
+**The attributes.** The name is `user@host`, as the config already declares
+it: the host part is part of the name. The plugin is always
+`caching_sha2_password`, the only plugin the tool changes
+(`../design/02-mysql-privileges.md` §4). No other attribute in this version.
+MySQL has no profiles, so a policy with `account.profile` is refused by the
+absent `profile_management` capability, exit 5.
+
+**In effect at logon.** A granted role is not active at logon unless it is a
+default role. `user apply` makes each declared role a default role with
+`SET DEFAULT ROLE`, naming the declared roles and, under add-only, the extra
+roles that were already default. A role is an account, so it is named with its
+host: `acme_read_role@%`.
+
+**Never revoked by `roles_exact`.** The roles in `@@global.mandatory_roles`,
+which the server gives every account.
+
+**The run-as account** needs `CREATE USER` to create an account, and the right
+to grant each declared role: `WITH ADMIN OPTION` on the role, or `ROLE_ADMIN`.
+Which privilege `SET DEFAULT ROLE` needs for another account is not measured
+(unverified: uc4-mysql-run-as-grants).
+
+### 7.4 MariaDB
+
+**The create.** The driver computes the value that the account's plugin
+stores, and sends it, as for a password change
+(`../design/02-mariadb-privileges.md` §6, invariant 15):
+
+```sql
+CREATE USER `acme_app`@`10.%` IDENTIFIED VIA ed25519 USING '<value>'
+```
+
+MariaDB keeps every other form of the password in its logs and its statement
+history as sent, `CREATE USER … IDENTIFIED BY` among them. What the server
+keeps of this create statement is not measured
+(unverified: uc4-mariadb-create-text).
+
+**The attributes.** The name is `user@host`, as on MySQL. A new account has no
+plugin to read, so the entry names it in `mariadb.plugin`:
+`mysql_native_password` or `ed25519`, the plugins the driver computes a value
+for. The key has no default. An entry that would create a MariaDB account
+without it is refused at plan time. MariaDB has no profiles, so a policy with
+`account.profile` is refused by the absent `profile_management` capability,
+exit 5.
+
+**In effect at logon.** A granted role is not active at logon unless it is
+the account's default role, set with `SET DEFAULT ROLE … FOR`. MariaDB's
+documentation says an account has one default role, not a set
+(unverified: uc4-mariadb-default-role). If that holds, an entry that declares
+more than one role for a MariaDB target is refused at plan time. A DBA who
+wants several roles in effect grants them to one role, and declares that role.
+
+**Never revoked by `roles_exact`.** `PUBLIC`, which every account holds. A role
+`PUBLIC` holds is in effect for every account, and is not revoked from one.
+
+**The run-as account** needs `CREATE USER` to create an account, and `ADMIN
+OPTION` on each declared role to grant it. Which privilege `SET DEFAULT ROLE
+… FOR` needs for another account is not measured
+(unverified: uc4-mariadb-run-as-grants). MariaDB has no `SYSTEM_USER`, so
+nothing protects root from the run-as account
+(`../design/02-mariadb-privileges.md` §1). That is the run-as account's own
+power, not one the tool adds.
+
+### 7.5 SQL Server
+
+**The create.** The driver computes the `0x0200` or `0x0300` value on the
+client, as for a password change, and creates the login with it. Then it
+creates a database user for the login in each database the entry names
+(`../design/02-mssql-privileges.md` §6.2, invariant 15):
+
+```sql
+CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED
+CREATE USER [acme_app] FOR LOGIN [acme_app]
+```
+
+Each statement is a batch of its own, never inside `EXEC`. The server takes a
+`CREATE LOGIN` with a value the driver computed (`11_hash_version_probe.py`,
+HV3). What a server audit keeps of the create's text is not measured; for
+`ALTER LOGIN … HASHED` the audit's `BATCH_COMPLETED_GROUP` keeps the last half
+of the value's hex digits (unverified: uc4-mssql-create-text).
+
+**The attributes.** `mssql.databases`: the databases in which the login gets a
+user. `roles` names database roles, and each is granted in each of these
+databases, with `ALTER ROLE … ADD MEMBER`. Server roles are not in scope:
+guardrail 9 refuses a login with administrative grants as a managed account
+(`../design/02-mssql-privileges.md` §5). SQL Server has no profiles, so a
+policy with `account.profile` is refused by the absent `profile_management`
+capability, exit 5.
+
+**In effect at logon.** A database role's membership is in effect as soon as
+it is granted. There is no default-role step.
+
+**Never revoked by `roles_exact`.** `public` and the fixed database roles, such
+as `db_datareader` and `db_owner`. A fixed role that was granted by hand is
+reported.
+
+**The run-as login** needs `ALTER ANY LOGIN` to create the login, and in each
+database the right to create a user and to add a member to each declared role.
+Which permissions those are, and how a session that lands in `master` reaches
+another database, is not measured (unverified: uc4-mssql-run-as-grants).
+
+---
+
+## 8. Invariants, read for UC-4
+
+**Invariant 5: the config is the whitelist for changes.** `user apply` creates
+only an account that an entry names in `accounts:`. A predicate admits no
+account that does not exist yet (§3). It changes the roles and attributes of a
+declared account only. A personal account is changed only when it is named
+with `--account`.
+
+**Invariant 6: vault → database.** For an application account the tool reads
+`current` and never writes the vault (§5.1). For a personal account it writes
+only what UC-2's unseen reset writes: the delivery method's store, the
+metadata record and the lock (§5.2).
+
+**Invariant 7: promotion order.** A create is refused while a `pending` is
+staged (§5.1), so no target appears in the middle of a rotation.
+
+**Invariants 3 and 4: capabilities, refused at plan time.** Every refusal in
+§4 comes before anything changes on any target, and names the target and what
+is missing. The tool reads what each target has. It never branches on a
+version number.
+
+**Invariant 8: `--dry-run` and a plan.** The plan comes first, and
+`--dry-run` changes nothing (§4).
+
+**Invariant 9: idempotency.** `user apply` is convergent. A second run reports
+`changed: false` and writes no mutation audit record (§6).
+
+**Invariant 2: redaction.** A personal account's first password leaves the
+process only at the driver call and through the delivery method, as on UC-2's
+unseen reset. The plan, the text output and the run document hold `***` in
+its place. An application account's password comes from the vault and leaves
+only at the driver call.
+
+**Invariants 13 to 15.** The create follows the rules of a password change on
+each product: on Oracle the DDL is issued directly, never in PL/SQL; on
+PostgreSQL, MySQL, MariaDB and SQL Server the password never reaches the
+server (§7).
+
+**ADR-001.** The service account gains no grant, and `user apply` never
+connects as it (§2).
+
+**Audit.** The run document and the `jsonl` events are the record, as for
+the other verbs. Each change is one mutation audit record, which names the
+DBA's run-as account.
+
+---
+
+## 9. Output
+
+- **Text:** the plan, then one row for each account and target, with what was
+  created, granted, revoked and set, and the extra roles kept.
+- **JSON:** the run document, with a new `command` value, `user.apply`, and
+  per-target results that say what was created, granted, revoked and set. Each
+  result lists the extra roles kept under add-only, the direct privileges
+  found, and an attribute that was reported and not changed. This is a minor
+  run-schema bump, and a sample is checked against the schema (invariant 12)
+  (open: #1748).
+- **A personal account's create** records the hand-over in
+  `results[].handover`, as an unseen reset does (UC-2 §6.3).
+
+---
+
+## 10. Decisions
+
+| Question | Answer |
+|---|---|
+| One verb or several? | One convergent verb, `user apply` ([#1742](../decisions/log.md#1742)) |
+| What of roles the config does not list? | Kept and reported by default; revoked with `roles_exact: true`, never a built-in role, never a direct privilege (§4, [#1742](../decisions/log.md#1742)) |
+| Which account does the tool connect as? | The run-as account, never the service account (§2, [#1742](../decisions/log.md#1742)) |
+| Does UC-4 drop or lock accounts? | No. Create only ([#1742](../decisions/log.md#1742)) |
+| Does UC-4 create or alter profiles? | No. It assigns the policy's `account.profile` (§3, [#1743](../decisions/log.md#1743)) |
+| Does UC-4 install the service account? | No. A DBA runs `sql/oracle/00_install.sql` ([#1743](../decisions/log.md#1743)) |
+| Where does an application account's first password come from? | The vault's `current`. No `current`, or a staged `pending`, refuses a create (§5.1, [#1743](../decisions/log.md#1743)) |
+| How does a personal account get its first password? | On UC-2's unseen path: deliver, then create; not expired; the same record and lock. Never `manual` (§5.2, [#1743](../decisions/log.md#1743)) |
+| When does a role count as granted? | When it is in effect at logon (§4, [#1743](../decisions/log.md#1743)) |
+| What of a missing role, profile or tablespace? | The run is refused at plan time (§4, [#1743](../decisions/log.md#1743)) |
+| What of a default tablespace change on an account with segments? | Reported, not made (§7.1, [#1743](../decisions/log.md#1743)) |

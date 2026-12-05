@@ -938,9 +938,9 @@ def _binding_sections(config: Config) -> list[tuple[str, list[str]]]:
 
 
 def _binding_rows(bindings: Sequence[Binding]) -> list[str]:
-    """One row per binding. The EXTERNAL SECRET column (C18) is there only
-    where some binding of the application names one, so an estate without
-    Kubernetes reads as before."""
+    """One row per binding. The EXTERNAL SECRET column (C18) and the K8S SECRET
+    KEY column (C19) are there only where some binding of the application
+    names one, so an estate without Kubernetes reads as before."""
     columns = [
         Column("TARGET", _NAME),
         Column("ACCOUNT", _NAME),
@@ -951,6 +951,9 @@ def _binding_rows(bindings: Sequence[Binding]) -> list[str]:
     refreshes = any(binding.external_secret is not None for binding in bindings)
     if refreshes:
         columns.append(Column("EXTERNAL SECRET"))
+    writes = any(binding.kubernetes_secret is not None for binding in bindings)
+    if writes:
+        columns.append(Column("K8S SECRET KEY"))
     rows = []
     for binding in bindings:
         row = [
@@ -964,6 +967,13 @@ def _binding_rows(bindings: Sequence[Binding]) -> list[str]:
             ref = binding.external_secret
             row.append(
                 _or_dash(None if ref is None else f"{ref.context}:{ref.namespace}/{ref.name}")
+            )
+        if writes:
+            key = binding.kubernetes_secret
+            row.append(
+                _or_dash(
+                    None if key is None else f"{key.context}:{key.namespace}/{key.name}#{key.key}"
+                )
             )
         rows.append(row)
     return render_table(columns, rows)
@@ -1107,6 +1117,14 @@ def _binding_json(binding: Binding) -> dict[str, Any]:
             "context": ref.context,
             "namespace": ref.namespace,
             "name": ref.name,
+        }
+    if binding.kubernetes_secret is not None:
+        key = binding.kubernetes_secret
+        entry["kubernetes_secret"] = {
+            "context": key.context,
+            "namespace": key.namespace,
+            "name": key.name,
+            "key": key.key,
         }
     return entry
 

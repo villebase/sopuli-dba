@@ -31,7 +31,7 @@ the intended division.
 
 Regenerate the committed artefact with::
 
-    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.6.schema.json
+    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.7.schema.json
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ from sopuli.config import (
 #: `01-configuration.md` §9b says when it changes. What each shape accepts and
 #: refuses, and why, is in the function that builds it: its docstring or its
 #: ``description``.
-SCHEMA_VERSION = "5.6"
+SCHEMA_VERSION = "5.7"
 
 SCHEMA_FILENAME = f"sopuli-config-{SCHEMA_VERSION}.schema.json"
 
@@ -1073,7 +1073,7 @@ _ROLES: Schema = {
     "type": "array",
     "items": STRING,
     "description": (
-        "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an "
+        "The roles each account of the entry must hold (UC-4 §3). Added in 5.7. On an "
         "override the list replaces the entry's; it is not merged."
     ),
 }
@@ -1082,7 +1082,7 @@ _ROLES_EXACT: Schema = {
     "type": "boolean",
     "description": (
         "`true` revokes the roles the config does not list, except the product's "
-        "built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
+        "built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.7."
     ),
 }
 
@@ -1514,11 +1514,11 @@ def _application_targets() -> Schema:
 _CREATION_TYPES: dict[str, Schema] = {
     "default_tablespace": {
         **STRING,
-        "description": "The account's default tablespace (UC-4 §3). Added in 5.6.",
+        "description": "The account's default tablespace (UC-4 §3). Added in 5.7.",
     },
     "temporary_tablespace": {
         **STRING,
-        "description": "The account's temporary tablespace (UC-4 §3). Added in 5.6.",
+        "description": "The account's temporary tablespace (UC-4 §3). Added in 5.7.",
     },
     "quota": _map_of(
         {
@@ -1527,7 +1527,7 @@ _CREATION_TYPES: dict[str, Schema] = {
             "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
             "description": "`unlimited`, or a size such as `500M`.",
         },
-        description="A quota on each named tablespace (UC-4 §3). Added in 5.6.",
+        description="A quota on each named tablespace (UC-4 §3). Added in 5.7.",
         propertyNames={"minLength": 1},
     ),
 }
@@ -1573,15 +1573,28 @@ def _kubernetes_options() -> Schema:
         keys=kubernetes.KUBERNETES_KEYS,
         types={
             "context": {**STRING, "description": "A kubeconfig context, as kubectl lists it."},
-            "namespace": {**STRING, "description": "The ExternalSecret's namespace."},
+            "namespace": {
+                **STRING,
+                "description": "The namespace of the ExternalSecret or the Secret.",
+            },
             "external_secret": {**STRING, "description": "The ExternalSecret's name."},
+            "secret": {
+                **STRING,
+                "description": "The name of an existing Secret, where there is no ESO.",
+            },
+            "key": {
+                **STRING,
+                "description": "The key of the Secret's data that holds the password alone.",
+            },
         },
         min_properties=1,
         description=(
-            "The ExternalSecret that creds apply and creds rotate ask External Secrets "
-            "Operator to refresh after a promotion (C18). Each value may hold §7's "
-            "tokens. Once the entry and its matching overrides set any key, all three "
-            "are required."
+            "What creds apply and creds rotate tell Kubernetes after a promotion: "
+            "the ExternalSecret that External Secrets Operator is asked to refresh "
+            "(C18), or the key of an existing Secret that the tool sets to `current` "
+            "(C19). Each value may hold §7's tokens. Once the entry and its matching "
+            "overrides set any key, `context` and `namespace` are required, and "
+            "either `external_secret` or both `secret` and `key`."
         ),
     )
 

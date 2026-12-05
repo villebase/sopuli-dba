@@ -954,11 +954,12 @@ WARNINGS: MappingProxyType[str, str] = MappingProxyType(
             "whose change was sent. A login a person disabled is not changed."
         ),
         CREATED_DURING_ROTATION: (
-            "`user apply` created an application account, or under `--dry-run` would "
-            "create it, with the vault's `current` while the application's document has a "
-            "`pending` staged (UC-4 §5.1). `creds apply` sets `pending` on the new account "
-            "and confirms it, so the promotion still waits for every declared target. On "
-            "the account's result. A warning: the exit code does not change."
+            "`user apply` created an application account, may have created it before an "
+            "interrupt, or under `--dry-run` would create it, with the vault's `current` "
+            "while the application's document has a `pending` staged (UC-4 §5.1). `creds "
+            "apply` sets `pending` on the new account and confirms it, so the promotion "
+            "still waits for every declared target. On the account's result. A warning: the "
+            "exit code does not change."
         ),
         EXTERNAL_SECRET_NOT_REFRESHED: (
             "`creds apply` or `creds rotate` promoted a document, and `kubectl annotate` "

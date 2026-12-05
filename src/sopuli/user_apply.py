@@ -125,6 +125,19 @@ class AccountResult:
     error: Error | None = None
     #: Sentences for ``results[].warnings``, such as a staged `pending`.
     notes: list[str] = field(default_factory=list)
+    #: The create's statement carried the password to the server, whether or
+    #: not it succeeded: the connection's encryption is then reported
+    #: (SOPULI-W031). Not in the document.
+    password_sent: bool = False
+    #: The run was interrupted while the create was being issued, so the
+    #: account may exist: ``results[].outcome_unknown``.
+    outcome_unknown: bool = False
+
+    @property
+    def created(self) -> bool:
+        """Whether the account was created here, or may have been."""
+        issued = any(step.kind == "create" and step.applied for step in self.steps)
+        return issued or self.outcome_unknown
 
     @property
     def set_up(self) -> bool:
@@ -394,7 +407,11 @@ def _apply_account(
 ) -> AccountResult:
     account, target = one.binding.account, one.binding.target
     if one.refusal is not None:
-        return AccountResult(account, target, SKIPPED, False, detail=one.refusal)
+        # `creds apply`'s shape for a row the guardrails turn away: one `none`
+        # action, not applied, whose detail is the reason.
+        return AccountResult(
+            account, target, SKIPPED, False, [Step("none", one.refusal, False)], detail=one.refusal
+        )
     if preview:
         state = ACCOUNT_MISSING if one.creates else DRIFT if one.actions else IN_SYNC
         planned = [Step(a.kind.value, step_detail(a), False) for a in one.actions]
@@ -421,10 +438,23 @@ def _apply_account(
                 one.findings,
                 detail=f"{reported.message}; not done: {', '.join(left)}",
                 error=reported,
+                # A refused create may still have carried the password over
+                # the connection (DriverError.password_sent).
+                password_sent=action.kind is ActionKind.CREATE
+                and bool(getattr(error, "password_sent", False)),
             )
         except BaseException:
-            left = [step_detail(a) for a in one.actions[index:]]
-            steps += [Step(a.kind.value, step_detail(a), False) for a in one.actions[index:]]
+            # An interrupt while the create was being issued: the statement
+            # may have run, so the account may exist.
+            unknown = action.kind is ActionKind.CREATE
+            rest = one.actions[index + 1 :] if unknown else one.actions[index:]
+            left = [step_detail(a) for a in rest]
+            if unknown:
+                steps.append(Step(action.kind.value, f"{step_detail(action)}: may have run", False))
+            steps += [Step(a.kind.value, step_detail(a), False) for a in rest]
+            said = "the run was interrupted"
+            if unknown:
+                said += " while the account was being created, so it may exist"
             into.append(
                 AccountResult(
                     account,
@@ -433,12 +463,14 @@ def _apply_account(
                     any(step.applied for step in steps),
                     steps,
                     one.findings,
-                    detail=f"interrupted; not done: {', '.join(left)}",
+                    detail=f"{said}; not done: {', '.join(left)}",
                     error=Error(
                         category="internal",
-                        message=f"the run was interrupted; not done: {', '.join(left)}",
+                        message=f"{said}; not done: {', '.join(left)}",
                         hint="run `user apply` again: it finishes what is left",
                     ),
+                    password_sent=unknown,
+                    outcome_unknown=unknown,
                 )
             )
             raise

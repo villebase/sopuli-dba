@@ -27,10 +27,12 @@ from sopuli.config.model import Quota
 from sopuli.driver.protocol import (
     ACCOUNT_ALTERATION,
     ACCOUNT_CREATION,
+    ENCRYPTION_NONE,
     PROFILE_MANAGEMENT,
     ROLE_ADMIN,
     AuthenticationError,
     DriverError,
+    Encryption,
     Scope,
     UnsupportedCapabilityError,
     UserState,
@@ -143,6 +145,8 @@ class ProvisionSession(FakeSession):
         self.lacks = lacks
         self.matching = matching
         self.grant_error = grant_error
+        #: What `create_account` raises, before it records anything.
+        self.create_error: BaseException | None = None
         self.vendor_maintained = vendor_maintained
         self.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN, ACCOUNT_ALTERATION})
         #: What `accounts_matching` raises, such as a missing capability.
@@ -152,7 +156,12 @@ class ProvisionSession(FakeSession):
         self.observed: list[str] = []
 
     def scope(self) -> Scope:
-        return Scope(type="pdb", read_write=True, capabilities=self.capabilities)
+        return Scope(
+            type="pdb",
+            read_write=True,
+            capabilities=self.capabilities,
+            encryption=Encryption(method=ENCRYPTION_NONE, hint="require NNE or TLS"),
+        )
 
     def observe_account(self, account: str) -> Observed:
         self.observed.append(account)
@@ -184,6 +193,8 @@ class ProvisionSession(FakeSession):
         return self.matching
 
     def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        if self.create_error is not None:
+            raise self.create_error
         self.created.append((account, secret.reveal()))
         self.accounts[account.upper()] = converged(roles=())
 
@@ -715,7 +726,11 @@ def test_an_account_the_guardrails_turn_away_is_skipped(
     assert exit_of(text) == ExitCode.FAILURE, text.output
     assert "turned away:" in click.unstyle(text.stdout)
     (row,) = loaded["results"]
-    assert (row["state"], row["changed"], row["actions"]) == ("SKIPPED", False, [])
+    assert (row["state"], row["changed"]) == ("SKIPPED", False)
+    # `creds apply`'s shape: one `none` action, not applied, with the reason.
+    (action,) = row["actions"]
+    assert (action["kind"], action["applied"]) == ("none", False)
+    assert action["detail"] == "the database reports this account as its own"
     assert loaded["exit_code"] == ExitCode.FAILURE
     assert estate["sessions"]["appdb-alpha"].changes == []
 
@@ -891,3 +906,51 @@ def test_the_plan_is_shown_before_a_run_as_password_is_asked_for(
     assert result.exit_code == ExitCode.SUCCESS, result.output
     assert events[0].startswith("Plan:"), events
     assert "login" in events[1:]
+    # No question is asked, so stderr has the plan once.
+    assert sum(1 for one in events if one.startswith("Plan:")) == 1, events
+
+
+def test_a_refused_create_that_sent_the_password_says_how_it_crossed(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A create the server refused after the statement crossed still sent the
+    password, so SOPULI-W031 names the unencrypted connection."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    session = ProvisionSession("appdb-alpha")
+    refused = DriverError("ORA-28003: password verification failed", code="ORA-28003")
+    refused.password_sent = True
+    session.create_error = refused
+    estate["sessions"]["appdb-alpha"] = session
+
+    result = apply(write_config, "--target", "appdb-alpha", json_out=True)
+
+    loaded = document(result)
+    (row,) = loaded["results"]
+    assert (row["state"], row["changed"]) == ("ERROR", False)
+    assert "outcome_unknown" not in row
+    codes = [one.get("code") for one in loaded["diagnostics"]]
+    assert "SOPULI-W031" in codes
+
+
+def test_an_interrupt_during_the_create_says_it_may_have_run(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Ctrl-C while the `CREATE USER` is out: the account may exist, so the
+    row says the outcome is unknown, and SOPULI-W031 and SOPULI-W081 apply."""
+    seed(estate, "appdb-alpha", current=CURRENT, pending=PENDING)
+    session = ProvisionSession("appdb-alpha")
+    session.create_error = KeyboardInterrupt()
+    estate["sessions"]["appdb-alpha"] = session
+
+    result = apply(write_config, "--target", "appdb-alpha", json_out=True)
+
+    assert result.exit_code == ExitCode.ABORTED, result.output
+    loaded = document(result)
+    (row,) = loaded["results"]
+    assert (row["state"], row["changed"], row["outcome_unknown"]) == ("ERROR", False, True)
+    create, grant = row["actions"]
+    assert (create["kind"], create["applied"]) == ("create", False)
+    assert "may have run" in create["detail"]
+    assert (grant["kind"], grant["applied"]) == ("grant", False)
+    assert [one["code"] for one in row["warnings"]] == ["SOPULI-W081"]
+    assert "SOPULI-W031" in [one.get("code") for one in loaded["diagnostics"]]

@@ -7052,8 +7052,10 @@ def user_apply_command(
             [render_plan(plan, noun="account"), user_apply_view.render_steps(planned)]
         )
         # A question shows the plan with its steps, even where the plan as the
-        # config gives it was shown before a password was typed.
-        document.plan_shown = False
+        # config gives it was shown before a password was typed. Without a
+        # question, nothing prints it to stderr again.
+        if demand is not None:
+            document.plan_shown = False
         _ask_environments(plan, run, demand, action=action, noun="account")
         try:
             for one in sorted(connections, key=lambda each: each.target.name):
@@ -7078,7 +7080,7 @@ def user_apply_command(
                     # Before anything else, an interrupt included: a create
                     # issued here sent a password over this connection.
                     results += done
-                    if any(_created(row) for row in done):
+                    if any(row.created or row.password_sent for row in done):
                         sent.append((name, one.session.scope().encryption))
         except BaseException:
             # Ctrl-C part way: an account may already be created, so what was
@@ -7104,11 +7106,6 @@ def user_apply_command(
     return "\n".join([f"{document.plan_text}\n\n{body}", *told])
 
 
-def _created(row: user_apply.AccountResult) -> bool:
-    """Whether the run issued this account's create."""
-    return any(step.kind == "create" and step.applied for step in row.steps)
-
-
 def _note_rotations(
     results: Sequence[user_apply.AccountResult], notes: Mapping[tuple[str, str], str]
 ) -> None:
@@ -7119,7 +7116,7 @@ def _note_rotations(
         note = notes.get((row.target, row.account.upper()))
         if note is None or note in row.notes:
             continue
-        if _created(row) or row.state == check_states.ACCOUNT_MISSING:
+        if row.created or row.state == check_states.ACCOUNT_MISSING:
             row.notes.append(note)
 
 

@@ -71,6 +71,8 @@ def build_result(one: AccountResult) -> dict[str, Any]:
         ]
     if one.error is not None:
         entry["error"] = one.error.to_dict()
+    if one.outcome_unknown:
+        entry["outcome_unknown"] = True
     return entry
 
 

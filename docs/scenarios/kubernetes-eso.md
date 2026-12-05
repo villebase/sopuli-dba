@@ -155,7 +155,7 @@ They describe a staged `pending`, and the promotion clears them with it. When
 something is staged, `origin` says whether the tool drew the password or an
 external system supplied it. `rollover` marks a `pending` that
 `creds rotate --strategy rollover` staged. `reached` records, on MariaDB, the
-targets where the login that confirms a change was made.
+targets where the first login after a change was spent, and whether it passed.
 [UC-1 §3](../use-cases/uc-01-app-credential-sync.md) has the details. ESO has
 no use for any of them.
 
@@ -438,7 +438,7 @@ python test/k8s_eso_probe.py
 ```
 
 Run on 2026-12-05 against Kubernetes 1.36.1 (the cluster built into Docker
-Desktop), ESO 2.10.0, and sopuli from `main` after 0.95.0. The last part of
+Desktop), ESO 2.10.0, and sopuli at commit `3a29921b`. The last part of
 what it printed — the setup before this is Vault, ESO and the vault role being
 created:
 

@@ -590,12 +590,14 @@ WRITING_CONFIG = CONFIG + (
 )
 
 
-def fake_cluster(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], list[list[str]]]:
-    """kubectl against one Secret in `acme-alpha` whose key holds `LIVE`."""
+def fake_cluster(
+    monkeypatch: pytest.MonkeyPatch, held: str = LIVE
+) -> tuple[dict[str, Any], list[list[str]]]:
+    """kubectl against one Secret in `acme-alpha` whose key holds ``held``."""
     cluster: dict[str, Any] = {
         "kind": "Secret",
         "metadata": {"name": "acme-db", "namespace": "acme-alpha", "resourceVersion": "1"},
-        "data": {"DB_PASSWORD": base64.b64encode(LIVE.encode()).decode()},
+        "data": {"DB_PASSWORD": base64.b64encode(held.encode()).decode()},
     }
     calls: list[list[str]] = []
 
@@ -634,6 +636,31 @@ def test_a_rotation_sets_the_secret_key_to_the_promoted_password(
     held = base64.b64decode(cluster["data"]["DB_PASSWORD"]).decode()
     assert held == promoted["acme_web_user"]
     assert held != LIVE
+
+
+def test_a_rotation_repairs_a_key_one_failed_write_behind(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key still holds `previous`, which an earlier failed write left
+    there. The rotation reads it in the vault, so it writes the key."""
+    earlier = "Quiet-Lantern-Harbor-2"
+    cluster, _ = fake_cluster(monkeypatch, held=earlier)
+    documents = {
+        path: {**body, "previous": {"acme_web_user": earlier}}
+        for path, body in _two_targets().items()
+    }
+    harness = estate(documents=documents)
+
+    result = run(
+        runner, write_config(WRITING_CONFIG), "--select", "tenant=alpha", "--output", "json"
+    )
+
+    assert result.exit_code == ExitCode.SUCCESS
+    promoted = stored(harness["store"], "apps/acme/appdb-alpha")["DB_CREDENTIALS"]
+    assert base64.b64decode(cluster["data"]["DB_PASSWORD"]).decode() == promoted["acme_web_user"]
 
 
 def test_a_read_back_that_disagrees_writes_no_secret_key(

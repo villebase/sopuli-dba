@@ -14488,7 +14488,8 @@ def _write_kubernetes_secrets(
     applied: Sequence[_Applied],
     promotions: Mapping[LockKey, _Promotion],
     *,
-    documents: Mapping[LockKey, Any] | None = None,
+    documents: Mapping[LockKey, Any],
+    repair: bool = True,
     doubted: frozenset[LockKey] = frozenset(),
 ) -> dict[KubernetesSecretRef, SecretWrite]:
     """Set each Secret key the run's documents name to its `current` (C19).
@@ -14500,9 +14501,10 @@ def _write_kubernetes_secrets(
     What `current` is after the run: the promoted value where the document
     was promoted, and otherwise the value the vault already held. That second
     case is the repair: a key a failed write left on the old password is set
-    on the next `creds apply`. ``documents`` are the documents as the run read
-    them, which give `previous` there. `creds rotate` passes none, so it
-    writes only after its own promotions: repairing is `creds apply`'s job.
+    on the next `creds apply`. `creds rotate` passes ``repair=False``, so it
+    writes only after its own promotions. ``documents`` are the documents as
+    the run read them, which give each account's `previous`, a value the key
+    may hold before the write.
 
     Held back, with ``SOPULI-W079``, without running kubectl: a document whose
     promotion write failed, since the vault's `current` is then unknown, and
@@ -14525,6 +14527,9 @@ def _write_kubernetes_secrets(
         if key in doubted:
             held[ref] = "the vault's read-back did not show the promoted password"
             continue
+        promoted = promotion is not None and promotion.version is not None
+        if not promoted and not repair:
+            continue
         want = _wanted_in_secret(record, promotion, documents)
         if want is not None:
             wanted[ref] = want
@@ -14535,7 +14540,7 @@ def _write_kubernetes_secrets(
 
 
 def _wanted_in_secret(
-    record: _Applied, promotion: _Promotion | None, documents: Mapping[LockKey, Any] | None
+    record: _Applied, promotion: _Promotion | None, documents: Mapping[LockKey, Any]
 ) -> Wanted | None:
     """`current` after the run, and the other passwords the key may hold before
     the write, or ``None`` where this row says nothing about `current`.
@@ -14552,8 +14557,6 @@ def _wanted_in_secret(
     if promotion is not None and promotion.version is not None:
         known = tuple(one for one in (source.replaces, earlier) if one is not None)
         return Wanted(source.value, known=known)
-    if documents is None:
-        return None
     # Not promoted: `current` is what the vault held. A run that read `current`
     # applied it; one that read `pending` or `previous` carries it as
     # `replaces`.
@@ -14563,9 +14566,9 @@ def _wanted_in_secret(
     return Wanted(current, known=() if earlier is None else (earlier,))
 
 
-def _previous_as_read(record: _Applied, documents: Mapping[LockKey, Any] | None) -> Secret | None:
+def _previous_as_read(record: _Applied, documents: Mapping[LockKey, Any]) -> Secret | None:
     """The account's `previous` in the document as the run read it, or ``None``."""
-    if documents is None or record.binding.secret is None:
+    if record.binding.secret is None:
         return None
     stored = documents.get(_lock_key(record.binding))
     if stored is None:
@@ -16045,7 +16048,11 @@ def creds_rotate(
             # this run's promotion and its write of the key (C19).
             if refusal is None and sequence.stolen is None:
                 writes = _write_kubernetes_secrets(
-                    sequence.applied, sequence.promotions, doubted=sequence.doubted
+                    sequence.applied,
+                    sequence.promotions,
+                    documents=sequence.read,
+                    repair=False,
+                    doubted=sequence.doubted,
                 )
     except LockDeniedError as denied:
         _record_locks(document, manager, denied=denied)
@@ -16287,6 +16294,9 @@ class _Rotation:
     failures: int = 0
     staged_json: list[dict[str, Any]] = field(default_factory=list)
     staged_rows: list[tuple[Candidate, str, str]] = field(default_factory=list)
+    #: The documents as read after staging, which give each account's
+    #: `previous` to the Secret write (C19).
+    read: dict[LockKey, Any] = field(default_factory=dict)
     applied: list[_Applied] = field(default_factory=list)
     promotions: dict[LockKey, _Promotion] = field(default_factory=dict)
     disagreed: tuple[str, ...] = ()
@@ -16425,6 +16435,7 @@ def _rotate_estate(
     # Re-read: staging bumped every version this run wrote, and the promotion at
     # step 7 compare-and-sets against the version it is promoting from.
     documents = _read_documents(keys, stores, run=run)
+    into.read = documents
     sources = _sources(rotating, documents, stage=None)
 
     # Steps 5 and 6. The guardrail pass is the decision above, from step 3's

@@ -276,6 +276,50 @@ def test_the_old_passwords_are_cleaned_too() -> None:
     assert b64(OLD.reveal()) not in (result.error or "")
 
 
+def test_json_escaped_passwords_and_other_keys_are_cleaned() -> None:
+    """A webhook that quotes the object back may JSON-escape a password, and
+    the Secret's other keys are credentials too."""
+    quoted = Secret('qu"ote\\d-Pa55')
+    cluster = Cluster(
+        secret_object(DB_PASSWORD=OLD.reveal(), OTHER="kept-secret"),
+        replace_code=1,
+        stderr=f"denied: {json.dumps(quoted.reveal())} other {b64('kept-secret')}\n",
+    )
+
+    (result,) = write(cluster, prod=Wanted(quoted, known=(OLD,)))
+
+    assert json.dumps(quoted.reveal())[1:-1] not in (result.error or "")
+    assert b64("kept-secret") not in (result.error or "")
+
+
+def test_a_key_whose_value_is_not_a_string_is_refused() -> None:
+    document = secret_object()
+    document["data"]["DB_PASSWORD"] = None
+    cluster = Cluster(document)
+
+    (result,) = write(cluster, prod=Wanted(NEW))
+
+    assert "not a password the vault knows" in (result.error or "")
+    assert cluster.sent == []
+
+
+def test_a_replace_that_timed_out_may_have_been_written() -> None:
+    class SlowReplace(Cluster):
+        def __call__(self, argv: list[str], stdin: bytes | None) -> Completed:
+            if "replace" in argv:
+                raise subprocess.TimeoutExpired(argv, TIMEOUT_SECONDS)
+            return super().__call__(argv, stdin)
+
+    cluster = SlowReplace(secret_object(DB_PASSWORD=OLD.reveal()))
+
+    (result,) = write(cluster, prod=Wanted(NEW, known=(OLD,)))
+
+    assert result.error == (
+        f"kubectl replace did not finish in {TIMEOUT_SECONDS} seconds, so the key may or "
+        "may not have been written"
+    )
+
+
 def test_a_replace_that_cannot_start_was_still_attempted() -> None:
     """The get ran, so kubectl was run for the key."""
 

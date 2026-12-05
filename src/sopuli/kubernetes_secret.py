@@ -107,6 +107,10 @@ class _RefusedError(Exception):
     """One key cannot be written, for the reason in the message."""
 
 
+class _ReplaceTimeoutError(subprocess.TimeoutExpired):
+    """``kubectl replace`` ran out of time, after the server may have taken it."""
+
+
 def describe(ref: KubernetesSecretRef) -> str:
     """How messages and results name the key."""
     return f"key {ref.key!r} of Secret {ref.namespace}/{ref.name} on context {ref.context}"
@@ -175,9 +179,17 @@ def write_all(
             continue
         try:
             result = _write_one(run, kubectl, ref, wanted[ref])
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as expired:
             timed_out.add(ref.context)
-            result = SecretWrite(ref, error=f"kubectl did not finish in {TIMEOUT_SECONDS} seconds")
+            error = f"kubectl did not finish in {TIMEOUT_SECONDS} seconds"
+            if isinstance(expired, _ReplaceTimeoutError):
+                # The server may have taken the write before kubectl was
+                # stopped. The next `creds apply` reads the key and says.
+                error = (
+                    f"kubectl replace did not finish in {TIMEOUT_SECONDS} seconds, so the "
+                    "key may or may not have been written"
+                )
+            result = SecretWrite(ref, error=error)
         except OSError as error:
             result = SecretWrite(
                 ref,
@@ -209,6 +221,7 @@ def _write_one(run: Runner, kubectl: str, ref: KubernetesSecretRef, want: Wanted
         _check_replaceable(document, held, want)
     except _RefusedError as refused:
         return SecretWrite(ref, error=str(refused))
+    secrets = (*secrets, *_data_values(document))
     if held:
         secrets = (*secrets, *_forms(held))
 
@@ -218,6 +231,8 @@ def _write_one(run: Runner, kubectl: str, ref: KubernetesSecretRef, want: Wanted
     except OSError as error:
         # After the get ran, so kubectl was run for this key.
         return SecretWrite(ref, error=f"kubectl could not be started: {error.strerror or error}")
+    except subprocess.TimeoutExpired as expired:
+        raise _ReplaceTimeoutError(expired.cmd, expired.timeout) from None
     if put.returncode != 0:
         return SecretWrite(
             ref, error=f"kubectl replace exited {put.returncode}: {_clean(put.stderr, secrets)}"
@@ -226,14 +241,29 @@ def _write_one(run: Runner, kubectl: str, ref: KubernetesSecretRef, want: Wanted
 
 
 def _forms(*values: Secret) -> tuple[str, ...]:
-    """Each value as text and as base64, the two forms kubectl's output could
-    quote it in."""
+    """Each value as text, as JSON escapes it, and as base64: the forms
+    kubectl's output, or a webhook's message, could quote it in."""
     forms: list[str] = []
     for value in values:
         text = value.reveal()
         if text:
-            forms.extend((text, base64.b64encode(text.encode("utf-8")).decode("ascii")))
+            forms.extend(
+                (
+                    text,
+                    json.dumps(text)[1:-1],
+                    base64.b64encode(text.encode("utf-8")).decode("ascii"),
+                )
+            )
     return tuple(forms)
+
+
+def _data_values(document: dict[str, Any]) -> tuple[str, ...]:
+    """The Secret's ``data`` values as kubectl printed them, base64. They are
+    other credentials, and a webhook's message could quote them too."""
+    data = document.get("data")
+    if not isinstance(data, dict):
+        return ()
+    return tuple(value for value in data.values() if isinstance(value, str) and value)
 
 
 def _object(stdout: bytes) -> dict[str, Any]:
@@ -257,8 +287,11 @@ def _held(document: dict[str, Any], ref: KubernetesSecretRef) -> Secret | None:
             "add it to the Secret, or name the key that holds the password"
         )
     raw = data[ref.key]
+    if not isinstance(raw, str):
+        # Not a value Kubernetes stores, so not one to read as empty.
+        return None
     try:
-        decoded = base64.b64decode(raw if isinstance(raw, str) else "", validate=True)
+        decoded = base64.b64decode(raw, validate=True)
         return Secret(decoded.decode("utf-8"))
     except (binascii.Error, UnicodeDecodeError):
         return None
@@ -331,6 +364,10 @@ def _run(argv: list[str], stdin: bytes | None) -> Completed:
     # cut short, which the caller reads as output that is not a Secret.
     for reader in readers:
         reader.join(timeout=max(0.0, deadline - time.monotonic()))
+    if any(reader.is_alive() for reader in readers):
+        # Output not read in time is not whole, and reading it as whole would
+        # report the wrong cause.
+        raise subprocess.TimeoutExpired(argv, TIMEOUT_SECONDS)
     return Completed(
         returncode,
         b"".join(out),

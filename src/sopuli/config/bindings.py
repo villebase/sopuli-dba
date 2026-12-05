@@ -38,12 +38,14 @@ from collections.abc import Mapping, Sequence
 from sopuli.config.applications import ACCOUNT_TOKEN
 from sopuli.config.errors import ROOT, ConfigError, KeyPath
 from sopuli.config.expansion import declared_at
-from sopuli.config.kubernetes import resolve_external_secret
+from sopuli.config.kubernetes import resolve_kubernetes
 from sopuli.config.model import (
     Application,
     Binding,
     Config,
     ExpandedTarget,
+    ExternalSecretRef,
+    KubernetesSecretRef,
     Override,
     as_dict,
 )
@@ -112,6 +114,7 @@ def build_bindings(config: Config) -> tuple[Binding, ...]:
     _check_one_account_per_password(bindings, where=where)
     check_stages_do_not_collide(bindings, config, where=where)
     _check_one_policy_per_password(bindings, where=where)
+    _check_one_password_per_secret_key(bindings, where=where)
     return tuple(bindings)
 
 
@@ -173,6 +176,45 @@ def _check_one_user_per_target(
                 hint=_one_place_hint(key, other_key),
             )
         earlier.append((binding, key))
+
+
+def _check_one_password_per_secret_key(
+    bindings: Sequence[Binding], *, where: Mapping[str | None, KeyPath]
+) -> None:
+    """One key of one Kubernetes Secret holds one password (C19).
+
+    Several bindings may name the same key when they share one password: one
+    account on several targets, with no target label in its ref. The key is
+    then written once. Two bindings that name it with two passwords are
+    refused, because each promotion would overwrite the other's, and the
+    application would hold whichever was written last.
+
+    Passwords are compared as :func:`_check_one_user_per_target` compares
+    places, with stores as the file states them.
+    """
+    seen: dict[KubernetesSecretRef, tuple[Binding, PasswordKey | None]] = {}
+    for binding in bindings:
+        ref = binding.kubernetes_secret
+        if ref is None:
+            continue
+        key = declared_password_key(binding)
+        if ref not in seen:
+            seen[ref] = (binding, key)
+            continue
+        other, other_key = seen[ref]
+        if other_key == key:
+            continue
+        raise ConfigError(
+            f"key {ref.key!r} of Secret {ref.namespace}/{ref.name} on context "
+            f"{ref.context!r} would hold two passwords, in {_declared_in(other, binding)}: "
+            f"{_place(other)} for {other.account!r} on target {other.target!r}, and "
+            f"{_place(binding)} for {binding.account!r} on target {binding.target!r}",
+            at=where.get(binding.application, ROOT),
+            hint=(
+                "give each password a key of its own, such as one with `{account}` or "
+                "`{tenant}` in it"
+            ),
+        )
 
 
 def _place(binding: Binding) -> str:
@@ -471,7 +513,7 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
             _check_store_declared(secret, config, at=where)
             _check_has_somewhere_to_resolve_from(secret, store, config, at=where)
             _check_stageable(secret, store, config, at=where)
-            external_secret = resolve_external_secret(
+            kubernetes = resolve_kubernetes(
                 application,
                 patches,
                 _tokens(application, account, expanded),
@@ -487,7 +529,12 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
                     secret=secret,
                     vault=store,
                     policy=policy if policy is not None else config.defaults.policy,
-                    external_secret=external_secret,
+                    external_secret=(
+                        kubernetes if isinstance(kubernetes, ExternalSecretRef) else None
+                    ),
+                    kubernetes_secret=(
+                        kubernetes if isinstance(kubernetes, KubernetesSecretRef) else None
+                    ),
                 )
             )
     return bound

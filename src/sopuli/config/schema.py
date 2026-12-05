@@ -31,7 +31,7 @@ the intended division.
 
 Regenerate the committed artefact with::
 
-    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.5.schema.json
+    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.6.schema.json
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ from sopuli.config import (
 #: `01-configuration.md` §9b says when it changes. What each shape accepts and
 #: refuses, and why, is in the function that builds it: its docstring or its
 #: ``description``.
-SCHEMA_VERSION = "5.5"
+SCHEMA_VERSION = "5.6"
 
 SCHEMA_FILENAME = f"sopuli-config-{SCHEMA_VERSION}.schema.json"
 
@@ -1505,15 +1505,28 @@ def _kubernetes_options() -> Schema:
         keys=kubernetes.KUBERNETES_KEYS,
         types={
             "context": {**STRING, "description": "A kubeconfig context, as kubectl lists it."},
-            "namespace": {**STRING, "description": "The ExternalSecret's namespace."},
+            "namespace": {
+                **STRING,
+                "description": "The namespace of the ExternalSecret or the Secret.",
+            },
             "external_secret": {**STRING, "description": "The ExternalSecret's name."},
+            "secret": {
+                **STRING,
+                "description": "The name of an existing Secret, where there is no ESO.",
+            },
+            "key": {
+                **STRING,
+                "description": "The key of the Secret's data that holds the password alone.",
+            },
         },
         min_properties=1,
         description=(
-            "The ExternalSecret that creds apply and creds rotate ask External Secrets "
-            "Operator to refresh after a promotion (C18). Each value may hold §7's "
-            "tokens. Once the entry and its matching overrides set any key, all three "
-            "are required."
+            "What creds apply and creds rotate tell Kubernetes after a promotion: "
+            "the ExternalSecret that External Secrets Operator is asked to refresh "
+            "(C18), or the key of an existing Secret that the tool sets to `current` "
+            "(C19). Each value may hold §7's tokens. Once the entry and its matching "
+            "overrides set any key, `context` and `namespace` are required, and "
+            "either `external_secret` or both `secret` and `key`."
         ),
     )
 

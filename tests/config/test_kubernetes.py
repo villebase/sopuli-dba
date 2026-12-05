@@ -1,4 +1,5 @@
-"""An application's ``kubernetes:`` block: the ExternalSecret ESO refreshes (C18).
+"""An application's ``kubernetes:`` block: the ExternalSecret ESO refreshes (C18),
+or the key of a Secret the tool writes (C19).
 
 Tier 0: the block is read, merged with the overrides key by key, expanded per
 account and target, and checked as Kubernetes names, all without I/O.
@@ -12,7 +13,7 @@ import pytest
 
 from sopuli.config.errors import ConfigError
 from sopuli.config.loading import build_config
-from sopuli.config.model import Binding, ExternalSecretRef
+from sopuli.config.model import Binding, ExternalSecretRef, KubernetesSecretRef
 
 VAULTS: dict[str, Any] = {"vault-dev": {"type": "hashicorp"}, "vault-test": {"type": "hashicorp"}}
 
@@ -194,7 +195,7 @@ def test_an_unresolved_token_is_refused() -> None:
 
 
 def test_an_unknown_key_is_refused() -> None:
-    error = refusal(kubernetes={**BLOCK, "secret": "acme-db"})
+    error = refusal(kubernetes={**BLOCK, "secret_name": "acme-db"})
 
     assert str(error.at).startswith("applications[0].kubernetes")
 
@@ -203,3 +204,110 @@ def test_an_empty_block_is_refused() -> None:
     error = refusal(kubernetes={})
 
     assert "at least one key" in str(error)
+
+
+# ------------------------------------------------- one key of a Secret (C19) ---
+
+SECRET_BLOCK: dict[str, Any] = {
+    "context": "{env}-cluster",
+    "namespace": "acme-{tenant}",
+    "secret": "acme-db",
+    "key": "{account}",
+}
+
+
+def secret_refs(**entry: Any) -> dict[str, KubernetesSecretRef | None]:
+    return {binding.target: binding.kubernetes_secret for binding in bind(**entry)}
+
+
+def test_a_secret_and_key_resolve_per_target() -> None:
+    bindings = bind(kubernetes=SECRET_BLOCK)
+
+    assert {binding.target: binding.kubernetes_secret for binding in bindings} == {
+        "appdb-dev-alpha": KubernetesSecretRef(
+            "dev-cluster", "acme-alpha", "acme-db", "acme_web_user"
+        ),
+        "appdb-test-alpha": KubernetesSecretRef(
+            "test-cluster", "acme-alpha", "acme-db", "acme_web_user"
+        ),
+        "appdb-test-gamma": KubernetesSecretRef(
+            "test-cluster", "acme-gamma", "acme-db", "acme_web_user"
+        ),
+    }
+    assert {binding.external_secret for binding in bindings} == {None}
+
+
+def test_an_external_secret_binding_names_no_secret() -> None:
+    assert set(secret_refs(kubernetes=BLOCK).values()) == {None}
+
+
+def test_a_block_with_a_secret_and_no_key_is_refused() -> None:
+    error = refusal(kubernetes={"context": "dev-cluster", "namespace": "acme", "secret": "x"})
+
+    assert "`key`" in str(error)
+    assert "`external_secret`" not in str(error).split(" for target")[0]
+
+
+def test_an_external_secret_and_a_secret_together_are_refused() -> None:
+    """ESO would put its own value back over the tool's write."""
+    error = refusal(kubernetes={**BLOCK, "secret": "acme-db", "key": "password"})
+
+    assert "both an ExternalSecret and a Secret" in str(error)
+    assert str(error.at) == "applications[0].kubernetes"
+
+
+def test_an_override_cannot_turn_an_external_secret_into_a_secret() -> None:
+    """Overrides patch key by key, so the entry's ExternalSecret is still set."""
+    error = refusal(
+        kubernetes=BLOCK,
+        overrides=[{"where": {"env": "dev"}, "kubernetes": {"secret": "x", "key": "y"}}],
+    )
+
+    assert "both an ExternalSecret and a Secret" in str(error)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("secret", "{account}"),
+        ("secret", "Acme-db"),
+        ("key", "db password"),
+        ("key", "db/password"),
+        ("key", "x" * 254),
+    ],
+)
+def test_a_secret_name_or_key_kubernetes_refuses_is_refused(key: str, value: str) -> None:
+    error = refusal(kubernetes={**SECRET_BLOCK, key: value})
+
+    assert "Kubernetes accepts" in str(error)
+    assert str(error.at) == f"applications[0].kubernetes.{key}"
+
+
+def test_a_key_may_hold_capitals_dots_and_underscores() -> None:
+    resolved = secret_refs(kubernetes={**SECRET_BLOCK, "key": "DB_PASSWORD.v1-{tenant}"})
+
+    assert resolved["appdb-dev-alpha"] is not None
+    assert resolved["appdb-dev-alpha"].key == "DB_PASSWORD.v1-alpha"
+
+
+def test_one_key_with_two_passwords_is_refused() -> None:
+    """alpha on dev and alpha on test are two documents in two stores."""
+    error = refusal(
+        kubernetes={"context": "one", "namespace": "acme", "secret": "acme-db", "key": "pw"}
+    )
+
+    assert "would hold two passwords" in str(error)
+    assert "'appdb-dev-alpha'" in str(error)
+    assert "'appdb-test-alpha'" in str(error)
+
+
+def test_one_key_with_one_shared_password_is_accepted() -> None:
+    """One account on two targets with no target label in its ref is one password."""
+    resolved = secret_refs(
+        targets=["appdb-test-alpha", "appdb-test-gamma"],
+        secret_template=None,
+        secret="acme/db#password",
+        kubernetes={"context": "one", "namespace": "acme", "secret": "acme-db", "key": "pw"},
+    )
+
+    assert set(resolved.values()) == {KubernetesSecretRef("one", "acme", "acme-db", "pw")}

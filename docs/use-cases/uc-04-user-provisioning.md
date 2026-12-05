@@ -216,7 +216,10 @@ in this order:
 3. a `grant` for each declared role the account lacks;
 4. a `revoke` for each role the config does not list, only with `roles_exact`;
 5. a `default role` change, where a declared role is granted but not in effect
-   at logon;
+   at logon. The step is checked after the grants, because the views cannot
+   show whether an account's default is `ALL`. So an account whose default is
+   `ALL` keeps `ALL`, and a dry run shows the step as "if the grant leaves the
+   role out";
 6. an `attribute` change for each attribute that differs on an existing
    account.
 
@@ -232,7 +235,8 @@ must be a default role. On MySQL and MariaDB it must be a default role too.
 **Roles the config does not list.** By default `user apply` adds only. It
 grants the missing declared roles, and keeps every other role the account
 holds. The result lists each extra role it kept, as `report privileges`
-already shows them. With `roles_exact: true` it revokes the extra roles, with
+already shows them, except the built-in roles (Oracle-maintained on Oracle),
+which are not listed as extras. With `roles_exact: true` it revokes the extra roles, with
 two limits:
 
 - it never revokes a built-in role, such as Oracle's `CONNECT` or
@@ -468,7 +472,9 @@ policy's `account.profile`. On an existing account:
 has `DEFAULT ROLE ALL`, Oracle's default, so each role granted to it is in
 effect. On an existing account the tool reads `DBA_ROLE_PRIVS.DEFAULT_ROLE`.
 Where a declared role is not a default role, the tool issues
-`ALTER USER … DEFAULT ROLE`. The statement replaces the whole default set, so
+`ALTER USER … DEFAULT ROLE`. It checks after the grants, so an account whose
+default is `ALL` keeps `ALL`, and a dry run shows the step as "if the grant
+leaves the role out". The built-in roles are not listed as extras. The statement replaces the whole default set, so
 it names the declared roles and every role the run keeps that is already
 default: the built-in roles under `roles_exact`, and the built-in and extra
 roles under add-only. So a kept role keeps its state. An account that has

@@ -12,7 +12,7 @@ the same statement, so a missing account yields no ``attribute`` action.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from sopuli.config.model import Quota
@@ -49,7 +49,7 @@ class Observed:
     quotas: tuple[Quota, ...]
     owns_segments: bool
     maintained_roles: frozenset[str]
-    profile: str | None = None
+    profile: str | None
 
 
 @dataclass(frozen=True)
@@ -77,11 +77,19 @@ class Action:
     """One step. ``subject`` is a role, ``account`` (create), ``roles``
     (default_role) or an attribute name such as ``default_tablespace`` or
     ``quota.<TABLESPACE>``. A ``default_role`` value is the full sorted set,
-    joined with ``,``."""
+    joined with ``,``.
+
+    ``conditional`` marks a ``default_role`` step with no value: the plan grants
+    a role to an existing account, and whether the grant leaves it out of the
+    default set shows only afterwards. The executor re-reads the account after
+    the grants, calls :func:`default_roles_after`, and issues the statement only
+    if that returns a value. A ``default_role`` with a value and ``conditional``
+    false is planned now, and the executor still re-reads after the grants."""
 
     kind: ActionKind
     subject: str
     value: str | None
+    conditional: bool = False
 
 
 @dataclass(frozen=True)
@@ -109,23 +117,31 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
     findings: list[Finding] = []
     actions: list[Action] = []
 
-    actions += [Action(ActionKind.GRANT, r, None) for r in sorted(wanted - set(held))]
+    new_grants = sorted(wanted - set(held))
+    actions += [Action(ActionKind.GRANT, r, None) for r in new_grants]
 
     if desired.exact:
-        revoked = [r for r in extras if r not in maintained]
-        kept = {r for r in extras if r in maintained}
-        actions += [Action(ActionKind.REVOKE, r, None) for r in revoked]
+        actions += [Action(ActionKind.REVOKE, r, None) for r in extras if r not in maintained]
     else:
-        revoked = []
-        kept = set(extras)
         findings += [Finding(EXTRA_ROLE, r) for r in extras if r not in maintained]
 
-    # ALTER USER ... DEFAULT ROLE replaces the whole set, so it names the declared
-    # roles and every kept role that is already default (UC-4 §7.1).
-    target = wanted | {r for r in kept if held[r]}
-    current = {r for r, default in held.items() if default and r not in revoked}
-    if target != current:
-        actions.append(Action(ActionKind.DEFAULT_ROLE, "roles", ",".join(sorted(target))))
+    # The default-role step. A declared role already held and not default plans
+    # the statement now. A role this run grants is checked after the grant: the
+    # views cannot show whether the account's default is ALL, and a fixed list
+    # would replace ALL, so the executor re-reads and calls default_roles_after.
+    value = default_roles_after(desired, observed)
+    if new_grants:
+        after = replace(
+            observed,
+            roles=(*observed.roles, *(RoleGrantState(r, False) for r in new_grants)),
+        )
+        if value is None:
+            actions.append(Action(ActionKind.DEFAULT_ROLE, "roles", None, conditional=True))
+        else:
+            value = default_roles_after(desired, after)
+            actions.append(Action(ActionKind.DEFAULT_ROLE, "roles", value))
+    elif value is not None:
+        actions.append(Action(ActionKind.DEFAULT_ROLE, "roles", value))
 
     findings += [Finding(DIRECT_PRIVILEGE, p) for p in sorted(observed.direct_privileges)]
 
@@ -146,10 +162,53 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
             actions.append(
                 Action(ActionKind.ATTRIBUTE, "default_tablespace", desired.default_tablespace)
             )
-    have = {q.tablespace.upper(): q.limit.upper() for q in observed.quotas}
+    have = {q.tablespace.upper(): quota_bytes(q.limit) for q in observed.quotas}
     for q in sorted(desired.quotas, key=lambda q: q.tablespace.upper()):
         ts = q.tablespace.upper()
-        if have.get(ts) != q.limit.upper():
+        if ts not in have or have[ts] != quota_bytes(q.limit):
             actions.append(Action(ActionKind.ATTRIBUTE, f"quota.{ts}", q.limit))
 
     return tuple(actions), tuple(findings)
+
+
+_UNITS = {"K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4}
+
+
+def quota_bytes(limit: str) -> int | None:
+    """A quota limit in bytes; ``None`` means unlimited.
+
+    ``unlimited`` and ``-1`` (``DBA_TS_QUOTAS.MAX_BYTES``) are unlimited. A
+    suffix ``K``, ``M``, ``G`` or ``T`` is a power of 1024, and a bare number is
+    bytes. Anything else raises ``ValueError``.
+    """
+    text = limit.strip().upper()
+    if text in ("UNLIMITED", "-1"):
+        return None
+    if text[-1:] in _UNITS and text[:-1].isdigit():
+        return int(text[:-1]) * _UNITS[text[-1]]
+    if text.isdigit():
+        return int(text)
+    raise ValueError(f"not a quota limit: {limit!r}")
+
+
+def default_roles_after(desired: Desired, observed: Observed) -> str | None:
+    """The default-role set the account must have, or ``None`` if none is needed.
+
+    ``observed`` is the account as it stands, so a driver calls this again after
+    the grants. ``None`` means every declared role the account holds is already a
+    default role. A declared role the account does not hold is ignored: it is not
+    granted yet. Otherwise the value is the full sorted set, joined with ``,``,
+    because ``ALTER USER ... DEFAULT ROLE`` replaces the whole set: the declared
+    roles held, plus the kept roles that are already default. Under add-only a
+    kept role is every other role held. Under ``exact`` it is only an
+    Oracle-maintained role, as the rest are revoked.
+    """
+    wanted = {r.upper() for r in desired.roles}
+    held = {g.role: g.default for g in observed.roles}
+    mine = wanted & set(held)
+    if all(held[r] for r in mine):
+        return None
+    maintained = {r.upper() for r in observed.maintained_roles}
+    extras = set(held) - wanted
+    kept = {r for r in extras if r in maintained} if desired.exact else extras
+    return ",".join(sorted(mine | {r for r in kept if held[r]}))

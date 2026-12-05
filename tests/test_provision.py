@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import dataclasses
+
+import pytest
+
 from sopuli.config.model import Quota
 from sopuli.provision import (
     Action,
@@ -10,7 +14,9 @@ from sopuli.provision import (
     Finding,
     Observed,
     RoleGrantState,
+    default_roles_after,
     plan,
+    quota_bytes,
 )
 
 CREATE = Action(ActionKind.CREATE, "account", None)
@@ -169,3 +175,84 @@ def test_matching_quota_and_profile_plan_nothing() -> None:
     desired = _desired(profile="acme_prof", quotas=(Quota("acme_data", "unlimited"),))
     observed = _observed(profile="ACME_PROF", quotas=(Quota("ACME_DATA", "UNLIMITED"),))
     assert plan(desired, observed) == ((), ())
+
+
+def test_new_grant_on_existing_account_default_role_is_conditional() -> None:
+    observed = _observed(roles=())
+    assert plan(_desired(), observed) == (
+        (
+            Action(ActionKind.GRANT, "ACME_APP_ROLE", None),
+            Action(ActionKind.DEFAULT_ROLE, "roles", None, conditional=True),
+        ),
+        (),
+    )
+
+
+def test_new_grant_and_held_not_default_plans_one_valued_action() -> None:
+    desired = _desired(roles=frozenset({"ACME_APP_ROLE", "ACME_B_ROLE"}))
+    observed = _observed(roles=(RoleGrantState("ACME_APP_ROLE", False),))
+    assert plan(desired, observed) == (
+        (
+            Action(ActionKind.GRANT, "ACME_B_ROLE", None),
+            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,ACME_B_ROLE"),
+        ),
+        (),
+    )
+
+
+def test_default_roles_after_none_when_grant_made_it_default() -> None:
+    reread = _observed(roles=(RoleGrantState("ACME_APP_ROLE", True),))
+    assert default_roles_after(_desired(), reread) is None
+
+
+def test_default_roles_after_list_mode_adds_new_role() -> None:
+    desired = _desired(roles=frozenset({"ACME_APP_ROLE", "ACME_B_ROLE"}))
+    reread = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", True),
+            RoleGrantState("ACME_B_ROLE", False),
+            RoleGrantState("HAND_ROLE", True),
+        )
+    )
+    assert default_roles_after(desired, reread) == "ACME_APP_ROLE,ACME_B_ROLE,HAND_ROLE"
+
+
+def test_default_roles_after_ignores_role_not_held() -> None:
+    assert default_roles_after(_desired(), _observed(roles=())) is None
+
+
+@pytest.mark.parametrize(
+    ("wanted", "have"),
+    [
+        ("1G", "1024M"),
+        ("500M", "524288000"),
+        ("unlimited", "-1"),
+        ("unlimited", "UNLIMITED"),
+    ],
+)
+def test_equal_quotas_converge(wanted: str, have: str) -> None:
+    desired = _desired(quotas=(Quota("acme_data", wanted),))
+    observed = _observed(quotas=(Quota("ACME_DATA", have),))
+    assert plan(desired, observed) == ((), ())
+
+
+def test_different_quota_plans_attribute() -> None:
+    desired = _desired(quotas=(Quota("acme_data", "1G"),))
+    observed = _observed(quotas=(Quota("ACME_DATA", "524288000"),))
+    assert plan(desired, observed) == (
+        (Action(ActionKind.ATTRIBUTE, "quota.ACME_DATA", "1G"),),
+        (),
+    )
+
+
+def test_quota_bytes() -> None:
+    assert quota_bytes("2K") == 2048
+    assert quota_bytes("1T") == 1024**4
+    assert quota_bytes("-1") is None
+    with pytest.raises(ValueError, match="not a quota limit"):
+        quota_bytes("lots")
+
+
+def test_observed_requires_profile() -> None:
+    names = {f.name for f in dataclasses.fields(Observed) if f.default is dataclasses.MISSING}
+    assert "profile" in names

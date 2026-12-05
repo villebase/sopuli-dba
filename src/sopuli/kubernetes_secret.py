@@ -42,7 +42,9 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sopuli.config.errors import ConfigError
 from sopuli.config.model import KubernetesSecretRef
+from sopuli.exit_codes import ExitCode
 from sopuli.kubernetes_refresh import (
     TIMEOUT_SECONDS,
     find_kubectl,
@@ -101,6 +103,28 @@ class Completed:
 #: Runs one kubectl call: the argument list, and the bytes for its stdin or
 #: ``None``. Raises :class:`subprocess.TimeoutExpired` past the limit.
 Runner = Callable[[list[str], "bytes | None"], Completed]
+
+
+class KubectlNotFoundError(ConfigError):
+    """The run would write a Secret's key, and `kubectl` is not on PATH (#1711).
+
+    Exit 5, at plan time, before any database or vault change. Found only after
+    the promotion, the write would fail and leave the application on the old
+    password (C19), so the run is refused, as invariant 4 refuses a missing
+    capability.
+    """
+
+    exit_code = ExitCode.UNSUPPORTED_CAPABILITY
+    category = "capability"
+
+    def __init__(self, writes: Sequence[str]) -> None:
+        super().__init__(
+            f"kubectl was not found on PATH, and this run would set {', '.join(writes)}",
+            hint=(
+                "install kubectl, or put the directory that holds it on PATH; "
+                "`--dry-run` shows the plan without it"
+            ),
+        )
 
 
 class _RefusedError(Exception):

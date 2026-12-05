@@ -3558,6 +3558,18 @@ def _reset_actions(
     return (*done, (_RESET_STATEMENTS[after], False, failed.message))
 
 
+class _DriverPartialError(Exception):
+    """A `PartialAccountChangeError` that the driver's reset call raised.
+
+    `_reset_one` builds a partial row only for this one: the same error from
+    anywhere else is a fault, and becomes the generic ERROR row.
+    """
+
+    def __init__(self, error: PartialAccountChangeError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 def _partial_reset(
     error: PartialAccountChangeError,
     *,
@@ -3607,8 +3619,10 @@ def _reset_one(
     printing: a password shown to a DBA has been shown, and one printed without
     having been set tells them something false, which they will then pass on. So
     the value on the screen is the account's password by the time anybody reads
-    it. The unseen path prefers the other order, and gets it when a method that
-    delivers elsewhere lands.
+    it. The unseen path takes the other order: the hand-over first, because the
+    change ends the old password, then the change. `sopuli.handover.deliver_then`
+    runs that order, and this function calls it on both paths: with no backend it
+    only draws and runs the change.
 
     **The password is drawn after the state is read**, not before: the byte limit
     the policy is validated against is a property of the target, and a
@@ -3800,7 +3814,7 @@ def _reset_one(
                 )
             except PartialAccountChangeError as error:
                 if not any(one.action == PASSWORD_SET for one in error.completed):
-                    raise
+                    raise _DriverPartialError(error) from error
                 partial = error
                 return error.completed
 
@@ -3843,9 +3857,11 @@ def _reset_one(
             # the hand-over comes first.
             #
             # Compare the failures, which is how §6.4 argues it. Delivery fails
-            # here and the DDL never runs: the store holds a value that
-            # authenticates nothing and **the person's old password still
-            # works**, so nobody is worse off. The other order fails the other
+            # here and the DDL never runs: nothing has changed and **the
+            # person's old password still works**, so nobody is worse off. A
+            # change that fails after the delivery leaves the store holding a
+            # value that authenticates nothing, and the old password works
+            # still. The other order fails the other
             # way -- an account with a password nobody holds, and the person who
             # could not log in now cannot be helped by themselves either.
             #
@@ -3860,30 +3876,35 @@ def _reset_one(
                 on_delivered=_delivered,
             )
             changes = handed.changes
-        except PartialAccountChangeError as error:
-            # The unlock committed and the set did not. The
+        except _DriverPartialError as marked:
+            # The driver's call raised this, and only that call (`_change`
+            # marks it): the unlock committed and the set did not. The
             # account's password is what it was, so on the unseen path the
             # token already made retrieves a value that authenticates
             # nothing -- 6.4's recoverable failure -- and nothing is handed
             # over. What the row must not do is say nothing changed.
             # Nothing was set, so flags written for it come out (§6.3).
             try:
+                original = marked.error
+                partial_note: str | None = None
                 if kept is not None and wrote_flags:
-                    _unrecord_flags(
-                        kept, error, path=record_at, account=account, target=target.name
+                    partial_note = _unrecord_flags(
+                        kept, original, path=record_at, account=account, target=target.name
                     )
                     wrote_flags = False
+                row = _partial_reset(
+                    original,
+                    account=account,
+                    target=target.name,
+                    status=status,
+                    started=started,
+                )
                 return replace(
-                    _partial_reset(
-                        error,
-                        account=account,
-                        target=target.name,
-                        status=status,
-                        started=started,
-                    ),
+                    row,
+                    detail=f"{row.detail} -- {partial_note}" if partial_note else row.detail,
                     overridden=overridden,
                     caveats=caveats,
-                    encryption=sent if _carried(error) else None,
+                    encryption=sent if _carried(original) else None,
                     audited=audited,
                     left_behind=receipt.left_behind if receipt is not None else None,
                 )

@@ -2,11 +2,11 @@
 
 The order is the point of this module. On an unseen path the irreversible step
 is the database change, because it ends the old password, so the hand-over
-comes first. A delivery that fails raises before ``ddl`` runs: the store holds
-a value that authenticates nothing and the old password still works. A change
-that fails after a delivery raises as ``ddl`` raised it. The caller learns the
-receipt through ``on_delivered``, which runs before ``ddl``, and keeps it from
-there, so it can report that the store holds a value that logs in nowhere.
+comes first. A delivery that fails raises before ``ddl`` runs: nothing has
+changed and the old password still works. A change that fails after a delivery
+raises as ``ddl`` raised it, and the store then holds a value that
+authenticates nothing. The caller learns the receipt through ``on_delivered``,
+which runs before ``ddl``, and keeps it from there, so it can report that.
 
 Nothing here reads a secret's value. The password is drawn, passed to the
 backend and passed to ``ddl``, and each of those is a permitted site of its own.

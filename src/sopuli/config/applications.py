@@ -26,6 +26,7 @@ from sopuli.config.errors import ROOT, ConfigError, KeyPath
 from sopuli.config.fields import (
     label_selector,
     mapping,
+    optional_bool,
     optional_string,
     reject_unknown_keys,
     sequence,
@@ -33,7 +34,7 @@ from sopuli.config.fields import (
     string_list,
 )
 from sopuli.config.kubernetes import build_kubernetes
-from sopuli.config.model import Application, OracleOptions, Override, TargetSelector
+from sopuli.config.model import Application, OracleOptions, Override, Quota, TargetSelector
 from sopuli.config.secret_refs import parse_secret_ref
 
 #: What the inline form may carry at the top level -- the four keys §1's skeleton
@@ -59,13 +60,36 @@ APPLICATION_KEYS = (
     "oracle",
     "kubernetes",
     "overrides",
+    "roles",
+    "roles_exact",
 )
 
 #: What an `overrides:` entry may patch. `accounts` is absent on purpose --
-#: see `_build_override`.
-OVERRIDE_KEYS = ("where", "vault", "secret", "secret_template", "policy", "oracle", "kubernetes")
+#: see `_build_override`. `roles_exact` is absent too: whether an entry revokes
+#: is the entry's decision, and an override replaces the list only (UC-4 §3).
+OVERRIDE_KEYS = (
+    "where",
+    "vault",
+    "secret",
+    "secret_template",
+    "policy",
+    "oracle",
+    "kubernetes",
+    "roles",
+)
 
-ORACLE_KEYS = ("container_clause",)
+#: The creation attributes of UC-4 §3, which only an application entry and a
+#: `personal_accounts:` rule take.
+CREATION_KEYS = ("default_tablespace", "temporary_tablespace", "quota")
+
+#: An application entry's `oracle:` block.
+ORACLE_KEYS = ("container_clause", *CREATION_KEYS)
+
+#: An override's `oracle:` block: how `ALTER USER` is written, nothing more.
+OVERRIDE_ORACLE_KEYS = ("container_clause",)
+
+#: A quota limit: `unlimited`, or a size with an optional unit (UC-4 §3).
+QUOTA_LIMIT = re.compile(r"(?i)(?:unlimited|[0-9]+[KMGT]?)")
 
 #: The way out of both C4 refusals: an application entry has no per-account
 #: exceptions, so an account with different settings gets an entry of its own.
@@ -166,9 +190,11 @@ def _build_entry(raw: Any, *, at: KeyPath, named: bool) -> Application:
         secret=secret,
         secret_template=secret_template,
         policy=optional_string(entry, "policy", at=at),
-        oracle=_build_oracle(entry.get("oracle"), at=at.key("oracle")),
+        oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=ORACLE_KEYS),
         kubernetes=build_kubernetes(entry.get("kubernetes"), at=at.key("kubernetes")),
         overrides=_build_overrides(entry.get("overrides"), at=at.key("overrides")),
+        roles=build_roles(entry, at=at),
+        roles_exact=build_roles_exact(entry, at=at),
     )
 
     _require_distinguishable_accounts(application, at=at)
@@ -307,12 +333,73 @@ def build_target_selector(raw: Any, *, at: KeyPath) -> TargetSelector:
     return TargetSelector(match=label_selector(selector["match"], at=at.key("match")))
 
 
-def _build_oracle(raw: Any, *, at: KeyPath) -> OracleOptions:
+def build_roles(entry: dict[str, Any], *, at: KeyPath) -> tuple[str, ...]:
+    """`roles:` on an entry (UC-4 §3). Public: `personal_accounts:` takes it too.
+
+    A role written twice is refused, compared by ``upper()`` as every name is.
+    """
+    if "roles" not in entry:
+        return ()
+    where = at.key("roles")
+    roles = string_list(entry["roles"], at=where)
+    seen: dict[str, int] = {}
+    for index, role in enumerate(roles):
+        first = seen.setdefault(role.upper(), index)
+        if first != index:
+            raise ConfigError(
+                f"duplicate role {role!r}",
+                at=where.index(index),
+                hint=f"already declared at index {first} as {roles[first]!r}",
+            )
+    return roles
+
+
+def build_roles_exact(entry: dict[str, Any], *, at: KeyPath) -> bool:
+    """`roles_exact:`, which needs roles to be exact about (UC-4 §3)."""
+    exact = optional_bool(entry, "roles_exact", at=at)
+    if exact and not entry.get("roles"):
+        raise ConfigError(
+            "`roles_exact: true` needs `roles:`",
+            at=at.key("roles_exact"),
+            hint=(
+                "with no roles listed it would revoke every role the account holds; "
+                "list the roles to keep, or delete `roles_exact:`"
+            ),
+        )
+    return bool(exact)
+
+
+def build_oracle(raw: Any, *, at: KeyPath, allowed: tuple[str, ...]) -> OracleOptions:
+    """An `oracle:` block that takes the keys in ``allowed`` and no others."""
     if raw is None:
         return OracleOptions()
     options = mapping(raw, at=at)
-    reject_unknown_keys(options, allowed=ORACLE_KEYS, at=at)
-    return OracleOptions(container_clause=optional_string(options, "container_clause", at=at))
+    reject_unknown_keys(options, allowed=allowed, at=at)
+    return OracleOptions(
+        container_clause=optional_string(options, "container_clause", at=at),
+        default_tablespace=optional_string(options, "default_tablespace", at=at),
+        temporary_tablespace=optional_string(options, "temporary_tablespace", at=at),
+        quota=_build_quota(options.get("quota"), at=at.key("quota")),
+    )
+
+
+def _build_quota(raw: Any, *, at: KeyPath) -> tuple[Quota, ...]:
+    """`quota: { TABLESPACE: LIMIT }`, in document order."""
+    if raw is None:
+        return ()
+    entries = mapping(raw, at=at)
+    quotas = []
+    for tablespace, limit in entries.items():
+        where = at.key(str(tablespace))
+        text = string(limit, at=where)
+        if QUOTA_LIMIT.fullmatch(text) is None:
+            raise ConfigError(
+                f"quota limit {text!r} is neither `unlimited` nor a size",
+                at=where,
+                hint="write `unlimited`, or digits with an optional K, M, G or T, such as `500M`",
+            )
+        quotas.append(Quota(tablespace=str(tablespace), limit=text))
+    return tuple(quotas)
 
 
 def _build_overrides(raw: Any, *, at: KeyPath) -> tuple[Override, ...]:
@@ -375,8 +462,9 @@ def _build_override(raw: Any, *, at: KeyPath) -> Override:
         secret=secret,
         secret_template=secret_template,
         policy=optional_string(patch, "policy", at=at),
-        oracle=_build_oracle(patch.get("oracle"), at=at.key("oracle")),
+        oracle=build_oracle(patch.get("oracle"), at=at.key("oracle"), allowed=OVERRIDE_ORACLE_KEYS),
         kubernetes=build_kubernetes(patch.get("kubernetes"), at=at.key("kubernetes")),
+        roles=build_roles(patch, at=at) if "roles" in patch else None,
     )
 
 

@@ -61,6 +61,7 @@ from sopuli.config.personal_accounts import build_personal_accounts, reject_cros
 from sopuli.config.policies import build_policies
 from sopuli.config.products import (
     check_personal_mysql_accounts,
+    check_personal_oracle_attributes,
     check_products,
     check_report_mysql_accounts,
 )
@@ -628,6 +629,7 @@ def build_config(
     # silently selecting nothing and producing no bindings at all.
     warnings = check_references(config)
     check_personal_mysql_accounts(config)
+    check_personal_oracle_attributes(config)
     report_warnings = check_report_mysql_accounts(config)
     config = replace(config, bindings=build_bindings(config))
     check_admin_refs(config)

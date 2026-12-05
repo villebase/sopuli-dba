@@ -31,7 +31,7 @@ the intended division.
 
 Regenerate the committed artefact with::
 
-    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.5.schema.json
+    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.6.schema.json
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ from sopuli.config import (
 #: `01-configuration.md` §9b says when it changes. What each shape accepts and
 #: refuses, and why, is in the function that builds it: its docstring or its
 #: ``description``.
-SCHEMA_VERSION = "5.5"
+SCHEMA_VERSION = "5.6"
 
 SCHEMA_FILENAME = f"sopuli-config-{SCHEMA_VERSION}.schema.json"
 
@@ -1069,6 +1069,23 @@ def _runtime_oracle() -> Schema:
 
 # ------------------------------------------------------------ applications ---
 
+_ROLES: Schema = {
+    "type": "array",
+    "items": STRING,
+    "description": (
+        "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an "
+        "override the list replaces the entry's; it is not merged."
+    ),
+}
+
+_ROLES_EXACT: Schema = {
+    "type": "boolean",
+    "description": (
+        "`true` revokes the roles the config does not list, except the product's "
+        "built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
+    ),
+}
+
 #: The keys an application entry and an inline (top-level) binding share. Built
 #: once so the two shapes cannot describe the same key differently -- §1 calls the
 #: inline form "exactly sugar for a single unnamed application entry".
@@ -1083,6 +1100,8 @@ _APPLICATION_TYPES: dict[str, Schema] = {
     "oracle": _ref("oracle_options"),
     "kubernetes": _ref("kubernetes_options"),
     "overrides": _ref("overrides"),
+    "roles": _ROLES,
+    "roles_exact": _ROLES_EXACT,
 }
 
 
@@ -1118,6 +1137,9 @@ def _personal_account() -> Schema:
             },
             "targets": _ref("application_targets"),
             "policy": {**STRING, "description": "The name of an entry in `policies:`."},
+            "roles": _ROLES,
+            "roles_exact": _ROLES_EXACT,
+            "oracle": _ref("personal_oracle_options"),
         },
         description=(
             "Accounts belonging to people, which a DBA resets and hands over (UC-2). "
@@ -1489,13 +1511,58 @@ def _application_targets() -> Schema:
     }
 
 
+_CREATION_TYPES: dict[str, Schema] = {
+    "default_tablespace": {
+        **STRING,
+        "description": "The account's default tablespace (UC-4 §3). Added in 5.6.",
+    },
+    "temporary_tablespace": {
+        **STRING,
+        "description": "The account's temporary tablespace (UC-4 §3). Added in 5.6.",
+    },
+    "quota": _map_of(
+        {
+            "type": "string",
+            # ECMA 262 has no inline flag, so the case-insensitive match is spelled out.
+            "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
+            "description": "`unlimited`, or a size such as `500M`.",
+        },
+        description="A quota on each named tablespace (UC-4 §3). Added in 5.6.",
+    ),
+}
+
+
 def _oracle_options() -> Schema:
     return _object(
         keys=applications.ORACLE_KEYS,
+        types={"container_clause": STRING, **_CREATION_TYPES},
+        description=(
+            "How `ALTER USER` is written for these accounts, and the attributes `user "
+            "apply` gives an account it creates. Not a target's `oracle:` block, which "
+            "says which container to connect to."
+        ),
+    )
+
+
+def _override_oracle_options() -> Schema:
+    return _object(
+        keys=applications.OVERRIDE_ORACLE_KEYS,
         types={"container_clause": STRING},
         description=(
-            "How `ALTER USER` is written for these accounts. Not a target's `oracle:` "
-            "block, which says which container to connect to."
+            "How `ALTER USER` is written for these accounts. An override takes no "
+            "creation attribute: those belong to the entry (UC-4 §3)."
+        ),
+    )
+
+
+def _personal_oracle_options() -> Schema:
+    return _object(
+        keys=applications.CREATION_KEYS,
+        types=_CREATION_TYPES,
+        description=(
+            "The attributes `user apply` gives a personal account it creates (UC-4 §3). "
+            "There is no `container_clause`: a personal account is not rotated by "
+            "`ALTER USER … CONTAINER`."
         ),
     )
 
@@ -1534,8 +1601,9 @@ def _override() -> Schema:
             "secret": SECRET_REF,
             "secret_template": SECRET_REF,
             "policy": {**STRING, "description": "The name of an entry in `policies:`."},
-            "oracle": _ref("oracle_options"),
+            "oracle": _ref("override_oracle_options"),
             "kubernetes": _ref("kubernetes_options"),
+            "roles": _ROLES,
         },
         required=("where",),
         description=(
@@ -1684,6 +1752,8 @@ def build_schema() -> Schema:
             "accounts": _accounts(),
             "application_targets": _application_targets(),
             "oracle_options": _oracle_options(),
+            "override_oracle_options": _override_oracle_options(),
+            "personal_oracle_options": _personal_oracle_options(),
             "kubernetes_options": _kubernetes_options(),
             "overrides": _overrides(),
             "override": _override(),

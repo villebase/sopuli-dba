@@ -54,6 +54,7 @@ from sopuli.config.products import (
     named,
     refuse_a_bare_mysql_account,
     refuse_a_container_clause,
+    refuse_oracle_attributes,
 )
 from sopuli.config.references import PRODUCTION, dangling
 from sopuli.config.secret_refs import (
@@ -455,6 +456,9 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
     for expanded in select(config, application.targets):
         patches = _patches_for(application, expanded)
         refuse_a_container_clause(expanded, application, patches, at=at)
+        refuse_oracle_attributes(
+            expanded, application.oracle, who=named(application), at=at.key("oracle")
+        )
         ref, where = _ref_for(application, patches, at=at)
         vault = _effective(application.vault, patches, key="vault")
         policy = _effective(application.policy, patches, key="policy")

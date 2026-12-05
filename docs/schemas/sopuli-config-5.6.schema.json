@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.5.schema.json",
+  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.6.schema.json",
   "title": "sopuli-dba configuration",
   "type": "object",
   "description": "A sopuli-dba configuration file (docs/design/01-configuration.md).\n\nStructural only, and deliberately so. It describes key names, types, closed sets, required keys, and rejects unknown keys -- which is what makes editor completion and P3's \"a typo in a credential tool must never be silently ignored\" work while somebody is typing.\n\nThe rules it does not express are enforced by `sopuli config validate`, whose errors name the offending key: the inline form and `applications:` are mutually exclusive; `secret` and `secret_template` are mutually exclusive; two accounts may not resolve to one secret ref; `require:` may not exceed `length:` or ask for specials a charset does not have; `allow:` belongs to `charset: custom`; an `auth:` block may carry only the keys its own `method:` takes; every vault, policy, group, profile and target name written anywhere must be declared in the section that declares it; a `for_each` must use one inner dimension throughout; a profile may not set a key that would change scope; a `reports.accounts` rule needs `login:`, `settings:`, `oracle.profile` or `postgresql.valid_until`, names each account once across the rules, and may not give an application account an `oracle.profile`; and a `reports.oracle.profiles` name appears once. A file this schema accepts may still be refused there.",
@@ -1016,6 +1016,21 @@
           "type": "string",
           "minLength": 1,
           "description": "The name of an entry in `policies:`."
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
+        },
+        "roles_exact": {
+          "type": "boolean",
+          "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
+        },
+        "oracle": {
+          "$ref": "#/$defs/personal_oracle_options"
         }
       }
     },
@@ -1507,6 +1522,18 @@
         },
         "overrides": {
           "$ref": "#/$defs/overrides"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
+        },
+        "roles_exact": {
+          "type": "boolean",
+          "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
         }
       }
     },
@@ -1561,12 +1588,68 @@
     },
     "oracle_options": {
       "type": "object",
-      "description": "How `ALTER USER` is written for these accounts. Not a target's `oracle:` block, which says which container to connect to.",
+      "description": "How `ALTER USER` is written for these accounts, and the attributes `user apply` gives an account it creates. Not a target's `oracle:` block, which says which container to connect to.",
       "additionalProperties": false,
       "properties": {
         "container_clause": {
           "type": "string",
           "minLength": 1
+        },
+        "default_tablespace": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The account's default tablespace (UC-4 §3). Added in 5.6."
+        },
+        "temporary_tablespace": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The account's temporary tablespace (UC-4 §3). Added in 5.6."
+        },
+        "quota": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
+            "description": "`unlimited`, or a size such as `500M`."
+          },
+          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6."
+        }
+      }
+    },
+    "override_oracle_options": {
+      "type": "object",
+      "description": "How `ALTER USER` is written for these accounts. An override takes no creation attribute: those belong to the entry (UC-4 §3).",
+      "additionalProperties": false,
+      "properties": {
+        "container_clause": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "personal_oracle_options": {
+      "type": "object",
+      "description": "The attributes `user apply` gives a personal account it creates (UC-4 §3). There is no `container_clause`: a personal account is not rotated by `ALTER USER … CONTAINER`.",
+      "additionalProperties": false,
+      "properties": {
+        "default_tablespace": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The account's default tablespace (UC-4 §3). Added in 5.6."
+        },
+        "temporary_tablespace": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The account's temporary tablespace (UC-4 §3). Added in 5.6."
+        },
+        "quota": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
+            "description": "`unlimited`, or a size such as `500M`."
+          },
+          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6."
         }
       }
     },
@@ -1633,10 +1716,18 @@
           "description": "The name of an entry in `policies:`."
         },
         "oracle": {
-          "$ref": "#/$defs/oracle_options"
+          "$ref": "#/$defs/override_oracle_options"
         },
         "kubernetes": {
           "$ref": "#/$defs/kubernetes_options"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
         }
       }
     }

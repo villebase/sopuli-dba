@@ -27,7 +27,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from sopuli.config.applications import account_owners, build_target_selector
+from sopuli.config.applications import (
+    CREATION_KEYS,
+    account_owners,
+    build_oracle,
+    build_roles,
+    build_roles_exact,
+    build_target_selector,
+)
 from sopuli.config.errors import ROOT, ConfigError, KeyPath
 from sopuli.config.fields import (
     mapping,
@@ -38,7 +45,16 @@ from sopuli.config.fields import (
 )
 from sopuli.config.model import Application, PersonalAccountRule
 
-PERSONAL_ACCOUNT_KEYS = ("accounts", "profile", "role", "targets", "policy")
+PERSONAL_ACCOUNT_KEYS = (
+    "accounts",
+    "profile",
+    "role",
+    "targets",
+    "policy",
+    "roles",
+    "roles_exact",
+    "oracle",
+)
 
 #: The three ways an entry says *which* accounts, of which it may use exactly
 #: one. Ordered as the reference documents them, since a message lists them.
@@ -96,6 +112,9 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
         role=optional_string(entry, "role", at=at),
         targets=build_target_selector(entry.get("targets"), at=at.key("targets")),
         policy=optional_string(entry, "policy", at=at),
+        roles=build_roles(entry, at=at),
+        roles_exact=build_roles_exact(entry, at=at),
+        oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=CREATION_KEYS),
     )
 
 

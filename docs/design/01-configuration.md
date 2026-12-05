@@ -11,7 +11,7 @@ Put the binding keys at the top level and the file reads like a straightforward
 target list. This is the shape most users will ever need.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.5.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.6.schema.json
 version: 1
 
 vaults: {}          # named secret stores
@@ -487,7 +487,7 @@ PDB per tenant across three environments, HashiCorp Vault as master. It needs no
 `applications:` section.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.5.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.6.schema.json
 version: 1
 
 runtime:
@@ -812,9 +812,11 @@ sopuli creds rotate --app acme --select env=dev    # --app is an accepted alias
 | `vault` | store name; defaults to the target's vault, then `defaults.vault` |
 | `secret` / `secret_template` | SecretRef, literal or templated (§7). Mutually exclusive: one entry uses one of them |
 | `policy` | policy name |
-| `oracle` | vendor-specific options, e.g. `container_clause` |
+| `oracle` | vendor-specific options: `container_clause`, and UC-4's creation attributes `default_tablespace`, `temporary_tablespace` and `quota`. See *`roles:` and the creation attributes* below |
+| `roles` | the roles each account of the entry must hold. Optional. See *`roles:` and the creation attributes* below |
+| `roles_exact` | `true` revokes the roles the config does not list. Optional, default `false`; refused without `roles` |
 | `kubernetes` | the ExternalSecret that reads this entry's documents: `context`, `namespace` and `external_secret`. Optional. See *`kubernetes:` on an application* below |
-| `overrides` | list of `{ where: {labels}, ...keys }` patches applied to matching targets. `where` is required, and the patchable keys are `vault`, `secret`, `secret_template`, `policy`, `oracle` and `kubernetes` — **not `accounts`**, see §10 |
+| `overrides` | list of `{ where: {labels}, ...keys }` patches applied to matching targets. `where` is required, and the patchable keys are `vault`, `secret`, `secret_template`, `policy`, `oracle` (`container_clause` only), `kubernetes` and `roles` — **not `accounts`**, see §10 |
 
 `where:` matches **labels**, so it reaches generated targets by their dimension
 values and explicit ones by the `labels:` they declare. `environment` is a field
@@ -834,6 +836,7 @@ Resolution, once a target is selected — implemented in `sopuli/config/bindings
 | `vault` | the ref's own `vault:` prefix if it has one, else the last matching override's, else the entry's, else the target's, else `defaults.vault` |
 | `policy` | the last matching override's, else the entry's, else `defaults.policy` |
 | `kubernetes` | key by key: each key from the last matching override that sets it, else the entry's. The tokens are then expanded per account and target |
+| `roles` | the last matching override's list, else the entry's. The list replaces; it is not merged |
 
 This is the chain the file itself describes. The `SOPULI_*` and command-line
 layers above it are P3's and belong to the precedence resolver, not here — a
@@ -900,6 +903,30 @@ ExternalSecrets ([kubernetes-eso.md](../scenarios/kubernetes-eso.md) §5). A fai
 and the exit code does not change. `--dry-run` lists each ExternalSecret under the plan, and
 `config show --resolved` shows it beside each binding. The block was added in
 config schema 5.5 (#1705).
+
+### `roles:` and the creation attributes
+
+`sopuli user apply` (UC-4, [#1742](../decisions/log.md#1742)) reads these keys.
+They were added in config schema 5.6 (#1744). They belong to an entry and never
+to one account: an account that needs other roles or other attributes goes in an
+entry of its own (C4).
+
+| Key | On | Meaning |
+|---|---|---|
+| `roles` | an application entry, an override, a `personal_accounts:` entry | the roles each account must hold. A name is compared by `upper()`, and a role written twice is refused. On an override the list replaces the entry's |
+| `roles_exact` | an application entry, a `personal_accounts:` entry; not an override | `true` revokes the roles the config does not list (UC-4 §4). Default `false`. Refused without a non-empty `roles` |
+| `oracle.default_tablespace`, `oracle.temporary_tablespace` | an application entry, a `personal_accounts:` entry | the tablespaces of an account `user apply` creates or changes |
+| `oracle.quota` | the same | a mapping of tablespace to limit: `unlimited`, or digits with an optional `K`, `M`, `G` or `T`, such as `500M`. Case does not matter. A limit is text, so `100` is written `"100"` |
+
+`roles` may sit on a `personal_accounts:` entry that declares its accounts by
+`profile:` or `role:`. The `oracle:` block of a personal entry takes the three
+attributes and no `container_clause`, and an override's `oracle:` block takes
+`container_clause` only.
+
+The three attributes are refused when the file loads if the entry binds a target
+of another product, as `container_clause` is. `roles` is allowed on every product.
+`config validate` does not check that a role or a tablespace exists: `user apply`
+does, at plan time, as UC-4 §4 says.
 
 ---
 
@@ -4076,7 +4103,7 @@ error message for a file this long.
 ## 9b. The published schema
 
 P3 requires a published JSON Schema. It is
-[`docs/schemas/sopuli-config-5.5.schema.json`](../schemas/sopuli-config-5.5.schema.json),
+[`docs/schemas/sopuli-config-5.6.schema.json`](../schemas/sopuli-config-5.6.schema.json),
 Draft 2020-12, and it exists for the editor rather than for the tool: pointed at
 from a YAML language server, it gives completion and inline errors while somebody
 is editing a 130-line file, which is worth more than the validation itself.
@@ -4087,7 +4114,7 @@ the same constants the builders validate with — `TARGET_KEYS`, `VAULT_TYPES`,
 a section's keys and its type table disagree. Regenerate with:
 
 ```
-python -m sopuli.config.schema > docs/schemas/sopuli-config-5.5.schema.json
+python -m sopuli.config.schema > docs/schemas/sopuli-config-5.6.schema.json
 ```
 
 `tests/config/test_schema.py` fails when the committed file is not what the model
@@ -4133,7 +4160,8 @@ match instead:
 | `postgres.sslrootcert` only with `sslmode: verify-ca` or `verify-full` | yes |
 | `mysql.ssl_ca` and `mariadb.ssl_ca` only with `ssl_mode: VERIFY_CA` or `VERIFY_IDENTITY` | yes |
 | `mssql.trust_server_certificate` and `mssql.host_name_in_certificate` only with `encrypt: mandatory`, `mssql.server_certificate` only with `encrypt: strict`, and `host_name_in_certificate` not beside `trust_server_certificate: true` | yes |
-| an application's `oracle: container_clause` may not bind to a target of another product | yes |
+| an application's `oracle: container_clause` may not bind to a target of another product, and neither may `oracle.default_tablespace`, `oracle.temporary_tablespace` or `oracle.quota` of an application or a personal-accounts entry | yes |
+| `roles_exact: true` needs a non-empty `roles`, and a role is not written twice | yes |
 | two accounts may not resolve to one secret ref | yes |
 | `require:` may not exceed `length:`, or ask for specials a charset lacks | yes |
 | `allow:` belongs to `charset: custom` | §8 |
@@ -4174,7 +4202,7 @@ A schema nothing is pointed at is a file in a directory. The association is made
 from the config file itself, with a comment on the first line:
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.5.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.6.schema.json
 version: 1
 ```
 
@@ -4185,7 +4213,7 @@ description the generator wrote for it, and an unknown key is underlined where i
 was typed.
 
 **The path is relative to the YAML file**, not to the repository. Copy the schema
-next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.5.schema.json`
+next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.6.schema.json`
 is as valid as the form above.
 
 **The `$id` inside the schema is an identifier, not an address.** It reads like a
@@ -4432,6 +4460,12 @@ notices until a rotation.
   application that binds to a target of any product but Oracle → error. A role
   or an account there belongs to the whole cluster, server or instance, so
   there is no container
+- an application's or a `personal_accounts:` entry's `oracle: default_tablespace`,
+  `temporary_tablespace` or `quota` on an entry that binds to a target of any
+  product but Oracle → error, for the same reason: the key would load and do
+  nothing
+- `roles_exact: true` with no `roles:`, or an empty list → error, since it would
+  revoke every role; and a role written twice in one list → error
 - `admin.auth: external` beside a `username:` → error rather than the username
   being ignored. The wallet decides who connects, and a file that appears to name
   the connecting account while the wallet names another is worth stopping for

@@ -35,15 +35,48 @@ def as_dict(pairs: Pairs) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
-class OracleOptions:
-    """``oracle:`` on an application entry (§3).
+class Quota:
+    """One tablespace's quota in an ``oracle: quota:`` block (UC-4 §3).
 
-    Only ``container_clause`` is documented, so only it is modelled -- an
-    untyped bag would accept ``container_clase: ALL`` and silently do nothing,
-    which is the failure §10 exists to prevent.
+    ``limit`` is ``unlimited`` or a size such as ``500M``, as written. The
+    pattern is :data:`sopuli.config.applications.QUOTA_LIMIT`.
+    """
+
+    tablespace: str
+    limit: str
+
+
+@dataclass(frozen=True)
+class OracleOptions:
+    """``oracle:`` on an application entry or a personal-accounts rule (§3).
+
+    Only documented keys are modelled -- an untyped bag would accept
+    ``container_clase: ALL`` and silently do nothing, which is the failure §10
+    exists to prevent. ``container_clause`` belongs to an application entry and
+    its overrides; the three creation attributes (UC-4 §3) belong to an
+    application entry and a personal-accounts rule. Each builder accepts only
+    its own keys.
     """
 
     container_clause: str | None = None
+    default_tablespace: str | None = None
+    temporary_tablespace: str | None = None
+    quota: tuple[Quota, ...] = ()
+
+    @property
+    def has_creation_attributes(self) -> bool:
+        """True when any of UC-4's Oracle-only creation attributes is set."""
+        return bool(self.default_tablespace or self.temporary_tablespace or self.quota)
+
+    def first_creation_attribute(self) -> str | None:
+        """The key of the first creation attribute set, for a message."""
+        if self.default_tablespace is not None:
+            return "default_tablespace"
+        if self.temporary_tablespace is not None:
+            return "temporary_tablespace"
+        if self.quota:
+            return "quota"
+        return None
 
 
 @dataclass(frozen=True)
@@ -113,6 +146,9 @@ class Override:
     policy: str | None = None
     oracle: OracleOptions = field(default_factory=OracleOptions)
     kubernetes: KubernetesOptions = field(default_factory=KubernetesOptions)
+    #: ``None`` says nothing; a tuple, even an empty one, replaces the entry's
+    #: ``roles`` (UC-4 §3). It is never merged with it.
+    roles: tuple[str, ...] | None = None
 
     @property
     def secret_ref(self) -> str | None:
@@ -145,6 +181,9 @@ class Application:
     oracle: OracleOptions = field(default_factory=OracleOptions)
     kubernetes: KubernetesOptions = field(default_factory=KubernetesOptions)
     overrides: tuple[Override, ...] = ()
+    #: The roles each account of the entry must hold, as written (UC-4 §3).
+    roles: tuple[str, ...] = ()
+    roles_exact: bool = False
 
     @property
     def is_inline(self) -> bool:
@@ -1027,6 +1066,11 @@ class PersonalAccountRule:
     role: str | None = None
     targets: TargetSelector = field(default_factory=TargetSelector)
     policy: str | None = None
+    #: UC-4 §3. Allowed beside a predicate: ``user apply`` grants the roles to
+    #: the existing accounts the predicate admits, and creates none.
+    roles: tuple[str, ...] = ()
+    roles_exact: bool = False
+    oracle: OracleOptions = field(default_factory=OracleOptions)
 
     @property
     def is_predicate(self) -> bool:
@@ -1439,3 +1483,42 @@ class Config:
     runtime: Runtime = field(default_factory=Runtime)
     #: Non-fatal findings, in the order they were made. Empty for a clean file.
     warnings: tuple[ConfigWarning, ...] = ()
+
+
+def declared_roles(config: Config, account: str, target: str) -> tuple[frozenset[str], bool]:
+    """The roles the config declares for one account on one target (UC-4 §3).
+
+    Upper-cased, which is how a name is matched everywhere (invariant 5), and the
+    entry's ``roles_exact`` flag. The first entry that declares the account on the
+    target answers: one user is bound to one place (invariant 5). An override that
+    matches the target replaces the entry's ``roles`` outright, the last match
+    winning, and is not merged with them. An account no entry declares, or that
+    no entry binds to the target, has no roles and a ``False`` flag. A ``profile:``
+    or ``role:`` predicate lists no names, so a rule written that way is not
+    consulted: its accounts come from the database.
+
+    Pure, like the rest of this module. The selection helpers are imported here
+    because :mod:`sopuli.config.selection` imports this module.
+    """
+    from sopuli.config.selection import matches, select
+
+    wanted = account.upper()
+    for rule in config.personal_accounts:
+        if wanted not in (name.upper() for name in rule.accounts):
+            continue
+        if any(expanded.name == target for expanded in select(config, rule.targets)):
+            return frozenset(role.upper() for role in rule.roles), rule.roles_exact
+
+    for application in config.applications:
+        if wanted not in (name.upper() for name in application.accounts):
+            continue
+        bound = {expanded.name: expanded for expanded in select(config, application.targets)}
+        expanded = bound.get(target)
+        if expanded is None:
+            continue
+        roles = application.roles
+        for override in application.overrides:
+            if override.roles is not None and matches(expanded.target, override.where):
+                roles = override.roles
+        return frozenset(role.upper() for role in roles), application.roles_exact
+    return frozenset(), False

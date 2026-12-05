@@ -164,6 +164,38 @@ def test_profile_predicate_policy_profile_mismatch_refused() -> None:
     assert "APP_USERS" in message
 
 
+def test_profile_predicate_policy_profile_mismatch_with_only_a_quota_refused() -> None:
+    message = refused(
+        document(
+            policies=policies("APP_USERS"),
+            personal_accounts=[
+                {
+                    "profile": "DEV_USERS",
+                    "policy": "personal-standard",
+                    "oracle": {"quota": {"users": "1G"}},
+                }
+            ],
+        )
+    )
+
+    assert "personal_accounts[0]" in message
+    assert "APP_USERS" in message
+
+
+def test_the_user_apply_entry_definition() -> None:
+    config = build_config(
+        document(
+            personal_accounts=[
+                {"accounts": ["a"]},
+                {"accounts": ["b"], "roles": ["r"]},
+                {"accounts": ["c"], "oracle": {"default_tablespace": "users"}},
+            ]
+        )
+    )
+
+    assert [rule.is_user_apply_entry for rule in config.personal_accounts] == [False, True, True]
+
+
 def test_profile_predicate_policy_profile_mismatch_without_roles_loads() -> None:
     config = build_config(
         document(
@@ -259,7 +291,7 @@ def test_an_override_takes_no_creation_attribute() -> None:
     assert "default_tablespace" in message
 
 
-@pytest.mark.parametrize("limit", ["5 GB", "5GB", "-1", "", "unlimit"])
+@pytest.mark.parametrize("limit", ["5 GB", "5GB", "-1", "", "unlimit", "100K", "unlımited"])
 def test_quota_limit_rejects_bad_size(limit: str) -> None:
     message = refused(application(oracle={"quota": {"acme_data": limit}}))
 

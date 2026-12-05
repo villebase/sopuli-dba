@@ -181,11 +181,13 @@ table says.
 `profile:`, a policy whose `account.profile` names another profile would move
 each admitted account off the profile that admits it, and so out of the
 declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
-from its policy's `account.profile`, where the entry declares `roles`. An entry
-without `roles` is not a `user apply` entry: `user apply` neither grants roles
-to its accounts nor assigns them a profile, so the check leaves it alone and a
-UC-2 config that loads today keeps loading. The policy is the entry's `policy:`, or `defaults.policy`. A policy with no
-`account.profile` does not conflict. The comparison is by `upper()`, as the
+from its policy's `account.profile`, where the entry is a `user apply` entry.
+A `user apply` entry is an entry that declares non-empty `roles` or any Oracle
+creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`). An
+entry with neither is not one: `user apply` neither grants roles to its
+accounts nor assigns them a profile, so the check leaves it alone and a UC-2
+config that loads today keeps loading. The policy is the entry's `policy:`, or
+`defaults.policy`. A policy with no `account.profile` does not conflict. The comparison is by `upper()`, as the
 profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as

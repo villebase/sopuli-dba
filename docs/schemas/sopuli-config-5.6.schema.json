@@ -1745,7 +1745,8 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
+          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged.",
+          "minItems": 1
         }
       }
     }

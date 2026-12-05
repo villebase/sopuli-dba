@@ -97,7 +97,8 @@ ORACLE_KEYS = ("container_clause", *CREATION_KEYS)
 OVERRIDE_ORACLE_KEYS = ("container_clause",)
 
 #: A quota limit: `unlimited`, or a size with an optional unit (UC-4 §3).
-QUOTA_LIMIT = re.compile(r"(?i)(?:unlimited|[0-9]+[KMGT]?)")
+#: ASCII only: under `(?i)` alone, the Kelvin sign and the dotless i would match.
+QUOTA_LIMIT = re.compile(r"(?:unlimited|[0-9]+[KMGT]?)", re.ASCII | re.IGNORECASE)
 
 #: The way out of both C4 refusals: an application entry has no per-account
 #: exceptions, so an account with different settings gets an entry of its own.

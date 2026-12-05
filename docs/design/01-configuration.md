@@ -4170,7 +4170,7 @@ match instead:
 | `roles` and `roles_exact` may not bind to a target of another product than Oracle, and an override's `roles` is never empty | yes |
 | a tablespace name in `oracle.quota` is not empty | yes |
 | a `personal_accounts:` entry with `roles_exact: true` and a `role:` predicate lists that role in `roles` (by `upper()`) | yes |
-| a `profile:` predicate entry that declares `roles` has a policy (`policy:`, else `defaults.policy`) that sets no `account.profile`, or the same one (by `upper()`) | yes |
+| a `profile:` predicate entry that is a `user apply` entry (non-empty `roles` or any Oracle creation attribute) has a policy (`policy:`, else `defaults.policy`) that sets no `account.profile`, or the same one (by `upper()`) | yes |
 | a tablespace is not named twice in one `oracle.quota`, by `upper()` | yes |
 | two accounts may not resolve to one secret ref | yes |
 | `require:` may not exceed `length:`, or ask for specials a charset lacks | yes |
@@ -4483,11 +4483,13 @@ notices until a rotation.
 - a `personal_accounts:` entry with `roles_exact: true` and a `role:` predicate
   whose role is not in `roles` → error, since it would revoke the role that
   declares the entry. An empty `roles` is refused first, by the rule above
-- a `personal_accounts:` entry declared by `profile:` that has `roles`, whose
-  policy (its `policy:`, else `defaults.policy`) has an `account.profile` other
-  than that profile → error, since `user apply` would move the accounts off the
-  profile that admits them. An entry without `roles` is not checked. Names
-  compare by `upper()`
+- a `personal_accounts:` entry declared by `profile:` that is a `user apply`
+  entry, whose policy (its `policy:`, else `defaults.policy`) has an
+  `account.profile` other than that profile → error, since `user apply` would
+  move the accounts off the profile that admits them. A `user apply` entry is an
+  entry that declares non-empty `roles` or any Oracle creation attribute
+  (`default_tablespace`, `temporary_tablespace`, `quota`); an entry with neither
+  is not checked. Names compare by `upper()`
 - a tablespace named twice in one `oracle.quota`, compared by `upper()` → error
 - `admin.auth: external` beside a `username:` → error rather than the username
   being ignored. The wallet decides who connects, and a file that appears to name

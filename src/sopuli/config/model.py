@@ -1078,6 +1078,15 @@ class PersonalAccountRule:
         return not self.accounts
 
     @property
+    def is_user_apply_entry(self) -> bool:
+        """Whether `user apply` acts on this entry (UC-4 §3).
+
+        An entry that declares non-empty ``roles`` or any Oracle creation
+        attribute (``default_tablespace``, ``temporary_tablespace``, ``quota``).
+        """
+        return bool(self.roles) or self.oracle.has_creation_attributes
+
+    @property
     def label(self) -> str:
         """How to refer to this entry in a message."""
         if self.profile is not None:

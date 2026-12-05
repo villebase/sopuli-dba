@@ -129,17 +129,18 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
 
 
 def check_profile_predicates(config: Config) -> None:
-    """A `profile:` entry with `roles` may not have a policy on another profile.
+    """A `profile:` entry `user apply` acts on may not have a policy on another profile.
 
-    UC-4 §3. An entry without `roles` is not one `user apply` acts on, so it is
-    not checked: a UC-2 config that loads today keeps loading. The policy is
-    the entry's `policy:`, else `defaults.policy`, read from the file alone.
-    A policy that sets no `account.profile`, or a name `policies:` does not
-    hold, has no conflict to find here.
+    UC-4 §3. An entry that is not a `user apply` entry (see
+    ``PersonalAccountRule.is_user_apply_entry``) is not checked: a UC-2 config
+    that loads today keeps loading. The policy is the entry's `policy:`, else
+    `defaults.policy`, read from the file alone. A policy that sets no
+    `account.profile`, or a name `policies:` does not hold, has no conflict to
+    find here.
     """
     for index, rule in enumerate(config.personal_accounts):
-        # Only an entry with `roles` is one `user apply` acts on (UC-4 §3).
-        if rule.profile is None or not rule.roles:
+        # Only an entry `user apply` acts on is checked (UC-4 §3).
+        if rule.profile is None or not rule.is_user_apply_entry:
             continue
         name = rule.policy or config.defaults.policy
         policy = next((p for p in config.policies if p.name == name), None)

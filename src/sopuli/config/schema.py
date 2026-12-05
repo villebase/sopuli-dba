@@ -1604,7 +1604,7 @@ def _override() -> Schema:
             "policy": {**STRING, "description": "The name of an entry in `policies:`."},
             "oracle": _ref("override_oracle_options"),
             "kubernetes": _ref("kubernetes_options"),
-            "roles": _ROLES,
+            "roles": {**_ROLES, "minItems": 1},
         },
         required=("where",),
         description=(

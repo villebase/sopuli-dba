@@ -7003,8 +7003,9 @@ the register.
 - **Decided:** 2026-12-05, #1743
 - **Question:** the rest of UC-4's design, after #1742: profiles, the service
   account's install, a missing role, profile or tablespace, each kind of
-  account's first password, when a role counts as granted, and a default
-  tablespace on an account with data.
+  account's first password, when a role counts as granted, a default
+  tablespace on an account with data, and whether `user apply` takes
+  `--force`.
 - **Decision:**
   1. Profiles are assigned, never created or altered. The profile comes only
      from the bound policy's `account.profile`, which `creds apply` already
@@ -7027,11 +7028,17 @@ the register.
      segments is reported, and not made.
   8. The keys `roles`, `roles_exact` and the per-product attributes belong to
      an entry, not to an account, as C4 requires.
+  9. `user apply` takes no `--force`. The guardrail checks of
+     `02-oracle-privileges.md` §4 apply to an existing account, and the run
+     cannot waive them.
 - **Why:** 1: one source means `creds apply` and `user apply` can never undo
   each other, and Q4's reason, that a profile is shared, holds for UC-4 too.
   2: with no provisioning principal, nothing in UC-4 would hold `SYSDBA`.
-  3: a refusal on the twentieth target after nineteen creates leaves an estate
-  half set up, as [#301](#301) found for a profile. 4: `user apply` never
+  3: invariant 4 says a command that needs an unavailable capability fails at
+  plan time, so the command refuses as a whole and changes nothing anywhere.
+  That also keeps a fleet from ending half set up: a refusal on the twentieth
+  target after nineteen creates leaves an estate half provisioned, as
+  [#301](#301) found for a profile. 4: `user apply` never
   writes the vault, so there is no order to choose between a vault write and
   `CREATE USER`, the problem #655 named; a create during a rotation would
   join it half way (invariant 7). 5: a new account has no owner locked out at
@@ -7043,7 +7050,13 @@ the register.
   account nothing at logon, so reporting it as done would be false.
   7: `ALTER USER … DEFAULT TABLESPACE` moves no segment, so on an account with
   data it is a half-change ([#303](#303)). 8: C4 refused per-account
-  exceptions, and a second entry costs nothing to write.
+  exceptions, and a second entry costs nothing to write. 9: elsewhere
+  `--force` waives checks 2 to 5 and 7 so that a DBA can rotate an unusual
+  account's password ([P3](#p3)). Here it would let a role be granted to, or
+  revoked from, `SYS`, an account that holds `DBA`, or the tool's own, which
+  is rare enough for a DBA to do by hand, and a waiver would let one wrong
+  config line do it. The plan-time refusals are invariant 4's, and invariant
+  5's whitelist is never waived, so a flag would have nothing else to waive.
 - **Rejected:**
   - 1: a `profile:` key on the entry: a second source that `creds apply` would
     undo. Creating or altering profiles in UC-4: a profile is shared.
@@ -7058,3 +7071,6 @@ the register.
     the privileges the config says it has.
   - 7: changing the default tablespace anyway: the account's data stays where
     it was, and nothing in the output would say so.
+  - 9: a `--force` that waives checks 2 to 5 and 7 and the plan-time
+    refusals: the refusals are invariant 4's, and the checks guard the
+    accounts a mistaken config line must not reach.

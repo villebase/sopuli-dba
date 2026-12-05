@@ -167,7 +167,8 @@ missing one. `roles` on such an entry is allowed: `user apply` grants the roles
 to the existing accounts it admits. A missing account that only a predicate
 could admit is reported `ACCOUNT_MISSING`, and is not created.
 
-The config schema gains these keys as optional keys, a minor bump
+The config schema gains these keys, including each product's block (§7), as
+optional keys, a minor bump
 (open: #1744).
 
 ---
@@ -240,9 +241,25 @@ run would refuse.
 
 **Safety settings.** `readonly` refuses the run. `max_targets` and
 `confirm_environments` apply as they do to `creds apply`. `user apply` takes
-`--confirm` and no `--force`: the checks of
+`--confirm` and no `--force`. The checks of
 `../design/02-oracle-privileges.md` §4 apply to an existing account before
-any statement, and the run cannot waive them.
+any statement, and the run cannot waive them. Elsewhere `--force` waives
+checks 2 to 5 and 7 so that a DBA can rotate an unusual account's password. A
+`--force` here would waive them so that a role could be granted to, or revoked
+from, such an account, such as `SYS` or one that holds `DBA`. It is not
+offered: a role change on such an account is rare enough for a DBA to make by
+hand, and a waiver would let one wrong config line change it. The plan-time
+refusals above are invariant 4's, and no flag waives them. Invariant 5's
+whitelist is never waived either. The reasons are in
+[#1743](../decisions/log.md#1743).
+
+**A declared role that check 4 refuses.** `roles:` may name `DBA`, `PDB_DBA`,
+`CDB_DBA`, `AUDIT_ADMIN` or a role of the same power on another product.
+Granting one makes an account that check 4 of
+`../design/02-oracle-privileges.md` §4 then refuses for every other verb,
+`creds apply` and the `account` verbs among them. Whether `user apply` may
+grant such a role is an open question (UC-4 §11). Until it is decided, `user apply`
+refuses such a role at plan time, exit 5, and grants nothing on any target.
 
 ---
 
@@ -341,7 +358,9 @@ only when the account is created, so a second run draws none.
 **Exit codes.** A run where every account matches the config at the end exits
 `0`. A run where some accounts are set up and some are not exits `4`, and the
 result names what is left. A run where no account could be set up exits `1`.
-A plan-time refusal exits `5` (§4). An abort, a declined confirmation or
+A plan-time refusal exits `5` (§4). A run-as login that a target refuses
+stops the run before any change, with exit `6`, P5's code for an
+authentication failure, as in `sql run`. An abort, a declined confirmation or
 Ctrl-C exits `8`, as for every verb.
 
 ---
@@ -446,8 +465,9 @@ OPTION` on each declared role to grant it. Whether that is all it needs, and
 whether it can revoke a membership that another role granted, is not measured
 (unverified: uc4-pg-run-as-grants). The tool refuses a superuser session as
 its service account (`../design/02-postgres-privileges.md` §1). Whether a
-superuser run-as role may run `user apply`, as it may run `sql run`, is a
-question for the PostgreSQL build.
+superuser run-as role may run `user apply`, as it may run `sql run`, is an
+open question (UC-4 §11). Until it is decided, `user apply` refuses a superuser
+run-as session on PostgreSQL at plan time.
 
 ### 7.3 MySQL
 
@@ -642,3 +662,16 @@ DBA's run-as account.
 | When does a role count as granted? | When it is in effect at logon (§4, [#1743](../decisions/log.md#1743)) |
 | What of a missing role, profile or tablespace? | The run is refused at plan time (§4, [#1743](../decisions/log.md#1743)) |
 | What of a default tablespace change on an account with segments? | Reported, not made (§7.1, [#1743](../decisions/log.md#1743)) |
+| Does `user apply` take `--force`? | No (§4, [#1743](../decisions/log.md#1743)) |
+
+---
+
+## 11. Open questions
+
+These wait for the maintainer. Until each is decided, the tool refuses rather
+than guesses.
+
+| # | Question | Until it is decided |
+|---|---|---|
+| — | May `roles:` name a role that guardrail check 4 refuses, such as `DBA`, `PDB_DBA`, `CDB_DBA` or `AUDIT_ADMIN` (§4)? Granting one makes an account that every other verb refuses. (open: #1742) | `user apply` refuses such a role at plan time, exit 5 |
+| — | May a PostgreSQL superuser be the run-as role for `user apply`, as it may for `sql run` (§7.2)? The tool refuses a superuser as its service account. (open: #1742) | `user apply` refuses a superuser run-as session on PostgreSQL at plan time |

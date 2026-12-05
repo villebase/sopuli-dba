@@ -167,6 +167,12 @@ missing one. `roles` on such an entry is allowed: `user apply` grants the roles
 to the existing accounts it admits. A missing account that only a predicate
 could admit is reported `ACCOUNT_MISSING`, and is not created.
 
+**`roles_exact` keeps a `role:` predicate's own role.** On an entry declared
+by `role:`, `roles_exact` would revoke the role that admits the account, and
+the account would then leave the declared set. So the loader refuses, exit 9,
+an entry with `roles_exact: true` whose `role:` is not in its `roles`
+(open: #1744).
+
 The config schema gains these keys, including each product's block (§7), as
 optional keys, a minor bump
 (open: #1744).
@@ -223,17 +229,18 @@ what is missing:
 
 - a declared role, profile or tablespace that the target does not have;
 - a run-as account that lacks a privilege the run needs on that target, such
-  as the right to create an account or to grant one of the declared roles;
+  as the right to create an account, or to grant or revoke one of the roles
+  the run would grant or revoke;
+- a declared role that guardrail check 4 refuses (below);
 - an application account to create whose vault document has no `current`
   (§5.1);
-- an application account to create while its application has a staged
-  `pending` (§5.1);
 - a personal account to create where no unseen delivery method is allowed
-  (§5.2).
+  (§5.2);
+- a selected target of a product on which `user apply` is not built, with
+  `SOPULI-20006`. Nothing runs on any target, so a run never leaves one product
+  set up and another not.
 
-A target of a product on which `user apply` is not built does not refuse the
-run. It is `SKIPPED` with `SOPULI-20006`, as in `sql run`, and nothing runs on
-it. A run where every target is skipped exits 5.
+§7 adds each product's own refusals.
 
 **`--dry-run`** connects, reads each account and plans. It changes nothing,
 delivers nothing, takes no lock and writes no record. It refuses what the real
@@ -257,9 +264,10 @@ whitelist is never waived either. The reasons are in
 `CDB_DBA`, `AUDIT_ADMIN` or a role of the same power on another product.
 Granting one makes an account that check 4 of
 `../design/02-oracle-privileges.md` §4 then refuses for every other verb,
-`creds apply` and the `account` verbs among them. Whether `user apply` may
-grant such a role is an open question (UC-4 §11). Until it is decided, `user apply`
+`creds apply` and the `account` verbs among them. So `user apply` always
 refuses such a role at plan time, exit 5, and grants nothing on any target.
+Nothing waives the refusal: UC-4 never hands out an administrative role. The
+maintainer decided this in [#1743](../decisions/log.md#1743).
 
 ---
 
@@ -279,17 +287,20 @@ account, the run is refused at plan time. The message names `creds generate
 it itself: a password it drew and wrote would make it a second writer of the
 vault.
 
-**No create during a rotation.** Where the application has a staged `pending`,
-a create is refused at plan time, and the message says to finish the rotation
-first. An account created with `current` while a rotation is under way would
-join the rotation half way through (invariant 7). An account that already
-exists is not refused: `user apply` changes only its roles and attributes, and
-never its password.
+**A create during a rotation.** Where the application has a staged `pending`,
+`user apply` still creates the account, with `current`. Refusing it would
+leave the two verbs waiting on each other: the promotion waits for every
+declared target to confirm `pending` (UC-1 §5), and a missing account cannot
+confirm. The result says that a `pending` is staged, and tells the operator to
+run `creds apply`. That run sets `pending` on the new account and confirms it,
+so the promotion gate works as before, and nothing is promoted before every
+target has confirmed (invariant 7). An account that already exists gets its
+roles and attributes only: `user apply` never changes a password.
 
 `user apply` takes no lock on the vault document, because it writes none. If a
 rotation stages a `pending` after the plan read the document, the new account
-holds `current`. The rotation's `creds apply` then sets `pending` on it as on
-any other target, and the promotion waits for it as UC-1 §5 says.
+holds `current`, and the next `creds apply` sets `pending` on it in the same
+way.
 
 ### 5.2 A personal account
 
@@ -360,8 +371,10 @@ only when the account is created, so a second run draws none.
 result names what is left. A run where no account could be set up exits `1`.
 A plan-time refusal exits `5` (§4). A run-as login that a target refuses
 stops the run before any change, with exit `6`, P5's code for an
-authentication failure, as in `sql run`. An abort, a declined confirmation or
-Ctrl-C exits `8`, as for every verb.
+authentication failure, as in `sql run`. A personal account's create that
+finds UC-2's lock held by another run exits `7`, before it connects, as a
+reset does (UC-2 §3.3). An abort, a declined confirmation or Ctrl-C exits
+`8`, as for every verb.
 
 ---
 
@@ -412,8 +425,11 @@ policy's `account.profile`. On an existing account:
 has `DEFAULT ROLE ALL`, Oracle's default, so each role granted to it is in
 effect. On an existing account the tool reads `DBA_ROLE_PRIVS.DEFAULT_ROLE`.
 Where a declared role is not a default role, the tool issues
-`ALTER USER … DEFAULT ROLE` with the declared roles and, under add-only, the
-extra roles that were already default, so an extra role keeps its state.
+`ALTER USER … DEFAULT ROLE`. The statement replaces the whole default set, so
+it names the declared roles and every role the run keeps that is already
+default: the built-in roles under `roles_exact`, and the built-in and extra
+roles under add-only. So a kept role keeps its state. An account that has
+`CREATE SESSION` only through `CONNECT` can still log in.
 
 **Never revoked by `roles_exact`.** The roles that
 `DBA_ROLES.ORACLE_MAINTAINED` marks `Y`, such as `CONNECT` and `RESOURCE`.
@@ -423,9 +439,11 @@ plan time. A system privilege granted directly, such as `CREATE SESSION`, is
 reported and never revoked. An account that has only its declared roles logs
 in only if one of them holds `CREATE SESSION`.
 
-**The run-as account** needs `CREATE USER`, `ADMIN OPTION` on each declared
-role or `GRANT ANY ROLE`, `ALTER USER` for an existing account, and reads of
-the dictionary views. `../design/02-oracle-privileges.md` §10 lists them. A
+**The run-as account** needs `CREATE USER`, `ADMIN OPTION` or `GRANT ANY
+ROLE` for each role the run would grant or revoke, `ALTER USER` for an
+existing account, and reads of the dictionary views. A revoke under
+`roles_exact` needs the same right as a grant, so the plan checks it for each
+role it would revoke, and refuses at plan time where it is missing. `../design/02-oracle-privileges.md` §10 lists them. A
 DBA's personal account with the `DBA` role holds all of them.
 
 ### 7.2 PostgreSQL
@@ -454,20 +472,22 @@ profiles, so a policy with `account.profile` is refused by the absent
 only through an inherited membership. From 16 the tool grants a declared role
 `WITH INHERIT TRUE`, and counts a membership whose `inherit_option` is false as
 not in effect. On 13 to 15 a membership is inherited when the member role has
-the `INHERIT` attribute, which a role has by default. The tool tells the
-releases apart by `pg_auth_members`' columns, never by a version number
+the `INHERIT` attribute, which a role has by default. On those releases an
+existing account with `NOINHERIT` would never have a declared role in effect,
+so the plan refuses that account at plan time and names `NOINHERIT`. The tool
+does not change the attribute: the config does not declare it. The tool tells
+the releases apart by `pg_auth_members`' columns, never by a version number
 (`../design/02-postgres-privileges.md` §2.2).
 
 **Never revoked by `roles_exact`.** The predefined `pg_*` roles.
 
-**The run-as role** needs `CREATEROLE` to create a role, and from 16 `ADMIN
-OPTION` on each declared role to grant it. Whether that is all it needs, and
-whether it can revoke a membership that another role granted, is not measured
-(unverified: uc4-pg-run-as-grants). The tool refuses a superuser session as
-its service account (`../design/02-postgres-privileges.md` §1). Whether a
-superuser run-as role may run `user apply`, as it may run `sql run`, is an
-open question (UC-4 §11). Until it is decided, `user apply` refuses a superuser
-run-as session on PostgreSQL at plan time.
+**The run-as role** must be a role with `CREATEROLE` that is not a
+superuser, and must hold `ADMIN OPTION` on each role it grants or revokes. A
+superuser run-as session is refused at plan time, as the tool refuses a
+superuser everywhere else (`../design/02-postgres-privileges.md` §1). The
+maintainer decided this in [#1743](../decisions/log.md#1743). Whether that is
+all the role needs, on 13 to 18, and whether it can revoke a membership that
+another role granted, is not measured (unverified: uc4-pg-run-as-grants).
 
 ### 7.3 MySQL
 
@@ -492,15 +512,20 @@ absent `profile_management` capability, exit 5.
 
 **In effect at logon.** A granted role is not active at logon unless it is a
 default role. `user apply` makes each declared role a default role with
-`SET DEFAULT ROLE`, naming the declared roles and, under add-only, the extra
-roles that were already default. A role is an account, so it is named with its
-host: `acme_read_role@%`.
+`SET DEFAULT ROLE`. The statement replaces the whole default set, so it names
+the declared roles and every role the run keeps that is already default, as
+on Oracle. A role is an account, so it is named with its host:
+`acme_read_role@%`. With the server variable `activate_all_roles_on_login`
+on, every granted role is active at logon, default or not. The tool still
+sets the default roles, so the account stays set up if the variable is
+turned off.
 
 **Never revoked by `roles_exact`.** The roles in `@@global.mandatory_roles`,
 which the server gives every account.
 
 **The run-as account** needs `CREATE USER` to create an account, and the right
-to grant each declared role: `WITH ADMIN OPTION` on the role, or `ROLE_ADMIN`.
+to grant or revoke each role the run would grant or revoke: `WITH ADMIN
+OPTION` on the role, or `ROLE_ADMIN`.
 Which privilege `SET DEFAULT ROLE` needs for another account is not measured
 (unverified: uc4-mysql-run-as-grants).
 
@@ -533,12 +558,16 @@ documentation says an account has one default role, not a set
 (unverified: uc4-mariadb-default-role). If that holds, an entry that declares
 more than one role for a MariaDB target is refused at plan time. A DBA who
 wants several roles in effect grants them to one role, and declares that role.
+Setting the declared role replaces the account's default role. So under
+add-only, where the account's default role is an extra role, the plan refuses
+that account at plan time and names the role, instead of taking it out of
+effect.
 
 **Never revoked by `roles_exact`.** `PUBLIC`, which every account holds. A role
 `PUBLIC` holds is in effect for every account, and is not revoked from one.
 
 **The run-as account** needs `CREATE USER` to create an account, and `ADMIN
-OPTION` on each declared role to grant it. Which privilege `SET DEFAULT ROLE
+OPTION` on each role the run would grant or revoke. Which privilege `SET DEFAULT ROLE
 … FOR` needs for another account is not measured
 (unverified: uc4-mariadb-run-as-grants). MariaDB has no `SYSTEM_USER`, so
 nothing protects root from the run-as account
@@ -598,8 +627,10 @@ with `--account`.
 only what UC-2's unseen reset writes: the delivery method's store, the
 metadata record and the lock (§5.2).
 
-**Invariant 7: promotion order.** A create is refused while a `pending` is
-staged (§5.1), so no target appears in the middle of a rotation.
+**Invariant 7: promotion order.** A create while a `pending` is staged uses
+`current`, and the promotion still waits until `creds apply` has set and
+confirmed `pending` on the new account too (§5.1). So nothing is promoted
+before every declared target has confirmed.
 
 **Invariants 3 and 4: capabilities, refused at plan time.** Every refusal in
 §4 comes before anything changes on any target, and names the target and what
@@ -657,21 +688,11 @@ DBA's run-as account.
 | Does UC-4 drop or lock accounts? | No. Create only ([#1742](../decisions/log.md#1742)) |
 | Does UC-4 create or alter profiles? | No. It assigns the policy's `account.profile` (§3, [#1743](../decisions/log.md#1743)) |
 | Does UC-4 install the service account? | No. A DBA runs `sql/oracle/00_install.sql` ([#1743](../decisions/log.md#1743)) |
-| Where does an application account's first password come from? | The vault's `current`. No `current`, or a staged `pending`, refuses a create (§5.1, [#1743](../decisions/log.md#1743)) |
+| Where does an application account's first password come from? | The vault's `current`. No `current` refuses a create. With a staged `pending` the create goes ahead with `current`, and the result says to run `creds apply` (§5.1, [#1743](../decisions/log.md#1743)) |
 | How does a personal account get its first password? | On UC-2's unseen path: deliver, then create; not expired; the same record and lock. Never `manual` (§5.2, [#1743](../decisions/log.md#1743)) |
 | When does a role count as granted? | When it is in effect at logon (§4, [#1743](../decisions/log.md#1743)) |
 | What of a missing role, profile or tablespace? | The run is refused at plan time (§4, [#1743](../decisions/log.md#1743)) |
 | What of a default tablespace change on an account with segments? | Reported, not made (§7.1, [#1743](../decisions/log.md#1743)) |
 | Does `user apply` take `--force`? | No (§4, [#1743](../decisions/log.md#1743)) |
-
----
-
-## 11. Open questions
-
-These wait for the maintainer. Until each is decided, the tool refuses rather
-than guesses.
-
-| # | Question | Until it is decided |
-|---|---|---|
-| — | May `roles:` name a role that guardrail check 4 refuses, such as `DBA`, `PDB_DBA`, `CDB_DBA` or `AUDIT_ADMIN` (§4)? Granting one makes an account that every other verb refuses. (open: #1742) | `user apply` refuses such a role at plan time, exit 5 |
-| — | May a PostgreSQL superuser be the run-as role for `user apply`, as it may for `sql run` (§7.2)? The tool refuses a superuser as its service account. (open: #1742) | `user apply` refuses a superuser run-as session on PostgreSQL at plan time |
+| May `roles:` name a role that guardrail check 4 refuses, such as `DBA`? | No. Always refused at plan time, and nothing waives it (§4, [#1743](../decisions/log.md#1743)) |
+| Which role runs `user apply` on PostgreSQL? | A role with `CREATEROLE` that is not a superuser, with `ADMIN OPTION` on each role it grants or revokes (§7.2, [#1743](../decisions/log.md#1743)) |

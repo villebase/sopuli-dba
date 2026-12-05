@@ -1886,7 +1886,7 @@ The run-as account needs these privileges. A DBA's personal account with the
 | Privilege | What it is for |
 |---|---|
 | `CREATE USER` | creating an account, with its default and temporary tablespace, its quota and its profile in the same statement |
-| `ADMIN OPTION` on each declared role, or `GRANT ANY ROLE` | granting a declared role, and, with `roles_exact`, revoking a role granted by hand |
+| `ADMIN OPTION` on each role the run grants or revokes, or `GRANT ANY ROLE` | granting a declared role, and, with `roles_exact`, revoking a role granted by hand. A revoke needs the same right as a grant, so the plan checks it for each role it would revoke as well as each it would grant |
 | `ALTER USER` | changing an existing account: its default roles, its tablespaces, its quota and its profile |
 | `SELECT` on `DBA_ROLES`, `DBA_TABLESPACES` and `DBA_PROFILES` | checking at plan time that each declared role, tablespace and profile exists, and which roles `ORACLE_MAINTAINED` marks |
 | `SELECT` on `DBA_USERS`, `DBA_ROLE_PRIVS`, `DBA_SYS_PRIVS`, `DBA_TS_QUOTAS` and `DBA_SEGMENTS` | reading an account: whether it exists, its roles and which are default, its direct privileges, its tablespaces and quotas, and whether it owns segments |

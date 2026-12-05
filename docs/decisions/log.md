@@ -7004,8 +7004,9 @@ the register.
 - **Question:** the rest of UC-4's design, after #1742: profiles, the service
   account's install, a missing role, profile or tablespace, each kind of
   account's first password, when a role counts as granted, a default
-  tablespace on an account with data, and whether `user apply` takes
-  `--force`.
+  tablespace on an account with data, whether `user apply` takes `--force`,
+  a declared role that guardrail check 4 refuses, and the PostgreSQL run-as
+  role.
 - **Decision:**
   1. Profiles are assigned, never created or altered. The profile comes only
      from the bound policy's `account.profile`, which `creds apply` already
@@ -7017,8 +7018,10 @@ the register.
      refuses the run at plan time, before anything is created anywhere.
   4. An application account's first password is the vault's `current`. A
      missing `current` refuses a create, and the message names `creds generate
-     --promote`; `user apply` never seeds it. A create is refused while the
-     application has a staged `pending`.
+     --promote`; `user apply` never seeds it. While the application has a
+     staged `pending`, a create still goes ahead with `current`, and the
+     result tells the operator to run `creds apply`, which sets `pending` on
+     the new account and confirms it.
   5. A personal account is created only on an unseen delivery path, never
      `manual`. The create follows UC-2's unseen reset: deliver, then create;
      the password is not expired; the same metadata record and lock.
@@ -7031,6 +7034,13 @@ the register.
   9. `user apply` takes no `--force`. The guardrail checks of
      `02-oracle-privileges.md` §4 apply to an existing account, and the run
      cannot waive them.
+  10. The maintainer's: a declared role that guardrail check 4 refuses, such
+      as `DBA`, `PDB_DBA`, `CDB_DBA` or `AUDIT_ADMIN`, is always refused at
+      plan time, exit 5. Nothing waives it. UC-4 never hands out an
+      administrative role.
+  11. The maintainer's: on PostgreSQL the run-as role for `user apply` is a
+      role with `CREATEROLE` that is not a superuser, with `ADMIN OPTION` on
+      each role it grants or revokes. A superuser is refused.
 - **Why:** 1: one source means `creds apply` and `user apply` can never undo
   each other, and Q4's reason, that a profile is shared, holds for UC-4 too.
   2: with no provisioning principal, nothing in UC-4 would hold `SYSDBA`.
@@ -7040,8 +7050,11 @@ the register.
   target after nineteen creates leaves an estate half provisioned, as
   [#301](#301) found for a profile. 4: `user apply` never
   writes the vault, so there is no order to choose between a vault write and
-  `CREATE USER`, the problem #655 named; a create during a rotation would
-  join it half way (invariant 7). 5: a new account has no owner locked out at
+  `CREATE USER`, the problem #655 named. Refusing a create during a rotation
+  would leave the two verbs waiting on each other: the promotion waits for
+  every declared target to confirm `pending` (UC-1 §5), and a missing account
+  cannot confirm. Created with `current`, the account takes `pending` at the
+  next `creds apply`, so invariant 7 holds. 5: a new account has no owner locked out at
   the DBA's desk, so the seen path's reason does not apply. Delivering first
   means a failed create leaves no one locked out. No expiry also avoids
   PostgreSQL's missing expiry and SQL Server's `MUST_CHANGE`, which a `HASHED`
@@ -7057,6 +7070,11 @@ the register.
   is rare enough for a DBA to do by hand, and a waiver would let one wrong
   config line do it. The plan-time refusals are invariant 4's, and invariant
   5's whitelist is never waived, so a flag would have nothing else to waive.
+  10: an account that holds such a role is one check 4 then refuses for
+  every other verb, and provisioning should not make administrators.
+  11: the tool refuses a superuser everywhere else
+  (`02-postgres-privileges.md` §1), and from 16 `CREATEROLE` with `ADMIN
+  OPTION` reaches only the roles it is given.
 - **Rejected:**
   - 1: a `profile:` key on the entry: a second source that `creds apply` would
     undo. Creating or altering profiles in UC-4: a profile is shared.
@@ -7064,6 +7082,8 @@ the register.
     the estate half set up by design.
   - 4: drawing a password and seeding `current`: it makes `user apply` a
     second writer of the vault, with the ordering problem #655 named.
+    Refusing a create while a `pending` is staged: neither the create nor
+    the promotion could then finish.
   - 5: the seen path for a create: it shows a DBA a working password for an
     account whose owner is not waiting. Expiring the first password: two
     products cannot carry it.
@@ -7074,3 +7094,7 @@ the register.
   - 9: a `--force` that waives checks 2 to 5 and 7 and the plan-time
     refusals: the refusals are invariant 4's, and the checks guard the
     accounts a mistaken config line must not reach.
+  - 10: granting such a role, or leaving the question open with a refusal
+    until it was decided.
+  - 11: a superuser run-as role, as `sql run` allows: it holds every
+    privilege, so nothing would limit what one wrong config line reaches.

@@ -937,6 +937,12 @@ the named Secrets. A key that was not written is `SOPULI-W079`, and the run
 exits 4. `--dry-run` lists each key under the plan, and `config show
 --resolved` shows it beside each binding.
 
+The tool looks for `kubectl` while it builds the plan, where a selected
+binding has the block (#1711). If it is not on `PATH`, a run that would write
+a Secret's key is refused with exit 5, before any database or vault change. A
+`--dry-run`, or a run that would only ask ESO to refresh, gets
+`SOPULI-W080` instead, and goes on.
+
 The block was added in config schema 5.5 (#1705), and `secret` and `key` in
 5.6 (#1704).
 

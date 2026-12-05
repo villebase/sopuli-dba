@@ -792,6 +792,17 @@ run exits 4 where it would have exited 0. It is also raised, without running
 read-back disagreed. Each row whose application names a key, and whose
 `current` the run knows, gets a `kubernetes_secret_write` action.
 
+**Before anything changes: look for `kubectl`** (#1711)
+
+Both kinds of block need `kubectl`, and the tool looks for it while it builds
+the plan. If it is not on `PATH`, a run with a Secret write is refused with
+exit 5, before the first login, because the write would otherwise fail after
+the promotion and leave the application on the old password. This is
+invariant 4's rule for a missing capability. A `--dry-run` with a Secret
+write, and any run whose blocks only name ExternalSecrets, get `SOPULI-W080`
+and go on. A real run then raises `SOPULI-W078` for each ExternalSecret after
+the promotion, as before, since C18's refresh never changes a run's outcome.
+
 These rules decide what `apply` does with each account:
 
 - **The database is asked before it is changed.** Invariant 9 makes `apply` a

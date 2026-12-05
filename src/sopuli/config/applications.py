@@ -47,7 +47,15 @@ from sopuli.config.secret_refs import parse_secret_ref
 #: one-file-one-meaning reason. An inline application therefore applies to all
 #: targets, which is the documented default anyway; needing any of those keys is
 #: the point at which a file moves to the `applications:` form.
-INLINE_KEYS = ("accounts", "secret", "secret_template", "policy", "overrides")
+INLINE_KEYS = (
+    "accounts",
+    "secret",
+    "secret_template",
+    "policy",
+    "overrides",
+    "roles",
+    "roles_exact",
+)
 
 APPLICATION_KEYS = (
     "name",
@@ -389,12 +397,14 @@ def _build_quota(raw: Any, *, at: KeyPath) -> tuple[Quota, ...]:
         return ()
     entries = mapping(raw, at=at)
     quotas: list[Quota] = []
-    for tablespace, limit in entries.items():
-        where = at.key(str(tablespace))
-        first = next((q for q in quotas if q.tablespace.upper() == str(tablespace).upper()), None)
+    for key, limit in entries.items():
+        # The name goes through `string`, so a null or empty one is refused.
+        tablespace = string(key, at=at)
+        where = at.key(tablespace)
+        first = next((q for q in quotas if q.tablespace.upper() == tablespace.upper()), None)
         if first is not None:
             raise ConfigError(
-                f"duplicate quota for tablespace {str(tablespace)!r}",
+                f"duplicate quota for tablespace {tablespace!r}",
                 at=where,
                 hint=f"already declared as {first.tablespace!r}; names compare by upper()",
             )
@@ -405,7 +415,7 @@ def _build_quota(raw: Any, *, at: KeyPath) -> tuple[Quota, ...]:
                 at=where,
                 hint="write `unlimited`, or digits with an optional K, M, G or T, such as `500M`",
             )
-        quotas.append(Quota(tablespace=str(tablespace), limit=text))
+        quotas.append(Quota(tablespace=tablespace, limit=text))
     return tuple(quotas)
 
 
@@ -453,6 +463,19 @@ def _build_override(raw: Any, *, at: KeyPath) -> Override:
                         "label: here it would patch every account on them"
                     ),
                 )
+
+    if "roles" in patch and not build_roles(patch, at=at):
+        # The entry's `roles_exact` would then revoke every role, which the
+        # entry itself may not ask for (UC-4 §3).
+        raise ConfigError(
+            "an override may not empty `roles:`",
+            at=at.key("roles"),
+            hint=(
+                "an override cannot remove every role, because the entry's `roles_exact` "
+                "would then revoke them all. List the roles, or give the account an entry "
+                "of its own"
+            ),
+        )
 
     secret = optional_string(patch, "secret", at=at)
     secret_template = optional_string(patch, "secret_template", at=at)

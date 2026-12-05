@@ -1497,6 +1497,12 @@ def declared_roles(config: Config, account: str, target: str) -> tuple[frozenset
     or ``role:`` predicate lists no names, so a rule written that way is not
     consulted: its accounts come from the database.
 
+    This covers the rules that *name* the account. A name declared twice is
+    refused when the file loads (invariant 5), but a predicate's overlap with
+    another rule can only be settled against a database, so the loader cannot
+    refuse it. The caller (`user apply`) must refuse an account that more than
+    one rule with ``roles`` admits on a target.
+
     Pure, like the rest of this module. The selection helpers are imported here
     because :mod:`sopuli.config.selection` imports this module.
     """

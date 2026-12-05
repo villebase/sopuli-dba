@@ -924,7 +924,12 @@ attributes and no `container_clause`, and an override's `oracle:` block takes
 `container_clause` only.
 
 The three attributes are refused when the file loads if the entry binds a target
-of another product, as `container_clause` is. `roles` is allowed on every product.
+of another product, as `container_clause` is. So are `roles` and `roles_exact`,
+and an override's `roles` that matches such a target: role names are compared by
+`upper()`, and the role names of PostgreSQL, MySQL and MariaDB are case-sensitive.
+A product's keys load once its `user apply` is built. An override may not set
+`roles: []`, because the entry's `roles_exact` would then revoke every role.
+The inline form takes `roles` and `roles_exact` at the top level.
 `config validate` does not check that a role or a tablespace exists: `user apply`
 does, at plan time, as UC-4 §4 says.
 
@@ -4162,6 +4167,8 @@ match instead:
 | `mssql.trust_server_certificate` and `mssql.host_name_in_certificate` only with `encrypt: mandatory`, `mssql.server_certificate` only with `encrypt: strict`, and `host_name_in_certificate` not beside `trust_server_certificate: true` | yes |
 | an application's `oracle: container_clause` may not bind to a target of another product, and neither may `oracle.default_tablespace`, `oracle.temporary_tablespace` or `oracle.quota` of an application or a personal-accounts entry | yes |
 | `roles_exact: true` needs a non-empty `roles`, and a role is not written twice | yes |
+| `roles` and `roles_exact` may not bind to a target of another product than Oracle, and an override's `roles` is never empty | yes |
+| a tablespace name in `oracle.quota` is not empty | yes |
 | a `personal_accounts:` entry with `roles_exact: true` and a `role:` predicate lists that role in `roles` (by `upper()`) | yes |
 | a `profile:` predicate entry that declares `roles` has a policy (`policy:`, else `defaults.policy`) that sets no `account.profile`, or the same one (by `upper()`) | yes |
 | a tablespace is not named twice in one `oracle.quota`, by `upper()` | yes |
@@ -4467,6 +4474,10 @@ notices until a rotation.
   `temporary_tablespace` or `quota` on an entry that binds to a target of any
   product but Oracle → error, for the same reason: the key would load and do
   nothing
+- `roles` or `roles_exact` on an entry that binds a target of any product but
+  Oracle → error, since `user apply` is built on Oracle only. An override with
+  `roles: []` → error, since `roles_exact` would revoke every role. A null or
+  empty tablespace name in `oracle.quota` → error
 - `roles_exact: true` with no `roles:`, or an empty list → error, since it would
   revoke every role; and a role written twice in one list → error
 - a `personal_accounts:` entry with `roles_exact: true` and a `role:` predicate

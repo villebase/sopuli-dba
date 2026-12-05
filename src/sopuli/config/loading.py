@@ -115,6 +115,8 @@ TOP_LEVEL_KEYS = (
     "secret_template",
     "policy",
     "overrides",
+    "roles",
+    "roles_exact",
     # UC-2's personal accounts, which are a declaration and not a binding (H1).
     # Beside the application keys rather than among them: nothing masters one, so
     # it shares no key with the form above.

@@ -1528,6 +1528,7 @@ _CREATION_TYPES: dict[str, Schema] = {
             "description": "`unlimited`, or a size such as `500M`.",
         },
         description="A quota on each named tablespace (UC-4 §3). Added in 5.6.",
+        propertyNames={"minLength": 1},
     ),
 }
 

@@ -93,6 +93,18 @@
     "overrides": {
       "$ref": "#/$defs/overrides"
     },
+    "roles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
+    },
+    "roles_exact": {
+      "type": "boolean",
+      "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
+    },
     "personal_accounts": {
       "type": "array",
       "items": {
@@ -1612,7 +1624,10 @@
             "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
             "description": "`unlimited`, or a size such as `500M`."
           },
-          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6."
+          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6.",
+          "propertyNames": {
+            "minLength": 1
+          }
         }
       }
     },
@@ -1649,7 +1664,10 @@
             "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
             "description": "`unlimited`, or a size such as `500M`."
           },
-          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6."
+          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6.",
+          "propertyNames": {
+            "minLength": 1
+          }
         }
       }
     },

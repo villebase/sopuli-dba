@@ -322,12 +322,97 @@ def test_oracle_attributes_on_oracle_beside_a_cluster_are_fine() -> None:
     assert config.applications[0].oracle.default_tablespace == "acme_data"
 
 
-def test_roles_are_allowed_on_a_postgresql_binding() -> None:
-    config = build_config(
+def test_roles_are_refused_on_a_postgresql_binding() -> None:
+    message = refused(
         document(targets=[CLUSTER], applications=[{**APPLICATION, "roles": ["acme_app_role"]}])
     )
 
+    assert "applications[0].roles" in message
+    assert "'pg-dev'" in message
+    assert "Oracle" in message
+
+
+def test_a_personal_rules_roles_are_refused_on_a_postgresql_target() -> None:
+    message = refused(
+        document(
+            targets=[CLUSTER],
+            personal_accounts=[{"accounts": ["dev_alpha"], "roles": ["acme_read_role"]}],
+        )
+    )
+
+    assert "personal_accounts[0].roles" in message
+    assert "'pg-dev'" in message
+
+
+def test_an_override_roles_are_refused_on_a_postgresql_target() -> None:
+    override = {"where": {"tier": "db"}, "roles": ["acme_app_role"]}
+    message = refused(
+        document(
+            targets=[{**CLUSTER, "labels": {"tier": "db"}}],
+            applications=[{**APPLICATION, "overrides": [override]}],
+        )
+    )
+
+    assert "overrides[0].roles" in message
+
+
+def test_roles_on_oracle_beside_a_cluster_are_fine() -> None:
+    config = build_config(
+        document(
+            targets=[ORACLE, CLUSTER],
+            applications=[
+                {**APPLICATION, "targets": ["appdb-dev-alpha"], "roles": ["acme_app_role"]}
+            ],
+        )
+    )
+
     assert config.applications[0].roles == ("acme_app_role",)
+
+
+def test_an_override_cannot_empty_roles() -> None:
+    message = refused(
+        application(
+            roles=["acme_app_role"],
+            roles_exact=True,
+            overrides=[{"where": {"tier": "app"}, "roles": []}],
+        )
+    )
+
+    assert "applications[0].overrides[0].roles" in message
+    assert "every role" in message
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_a_quota_tablespace_name_must_not_be_empty(key: str | None) -> None:
+    message = refused(application(oracle={"quota": {key: "10M"}}))
+
+    assert "applications[0].oracle.quota" in message
+
+
+def test_the_schema_requires_a_quota_tablespace_name() -> None:
+    path = Path(__file__).resolve().parents[2] / "docs" / "schemas" / SCHEMA_FILENAME
+    schema = json.loads(path.read_text(encoding="utf-8"))
+
+    assert schema["$defs"]["oracle_options"]["properties"]["quota"]["propertyNames"] == {
+        "minLength": 1
+    }
+
+
+def test_the_inline_form_takes_roles() -> None:
+    config = build_config(
+        {
+            "version": 1,
+            "vaults": VAULTS,
+            "targets": [ORACLE],
+            "accounts": ["acme_app_user"],
+            "secret_template": "acme/{target}/{account}#password",
+            "roles": ["acme_app_role"],
+            "roles_exact": True,
+        }
+    )
+
+    assert config.applications[0].roles == ("acme_app_role",)
+    assert config.applications[0].roles_exact is True
 
 
 def test_declared_roles_for_an_application_account() -> None:
@@ -383,10 +468,13 @@ def test_declared_roles_for_an_account_the_config_does_not_declare() -> None:
 
 
 def test_declared_roles_on_a_target_the_entry_does_not_bind() -> None:
+    other = {**ORACLE, "name": "appdb-dev-beta"}
     config = build_config(
         document(
-            targets=[ORACLE, CLUSTER],
-            applications=[{**APPLICATION, "targets": ["pg-dev"], "roles": ["acme_app_role"]}],
+            targets=[ORACLE, other],
+            applications=[
+                {**APPLICATION, "targets": ["appdb-dev-beta"], "roles": ["acme_app_role"]}
+            ],
         )
     )
 

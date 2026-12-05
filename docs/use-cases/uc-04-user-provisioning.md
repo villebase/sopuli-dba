@@ -115,7 +115,10 @@ account made each change.
 The existing entries gain keys. There is no third kind of account.
 
 The example below declares one application account and two personal accounts.
-The Oracle keys are built (#1744); the other products' keys are not.
+The Oracle keys are built (#1744); the other products' keys are not. `roles`
+and `roles_exact` load on entries that bind Oracle targets only, until each
+product's build lifts that: an entry that binds another product's target is
+refused when the file loads, exit 9. An override may not empty `roles`.
 
 ```yaml
 applications:

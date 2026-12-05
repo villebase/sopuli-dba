@@ -2633,9 +2633,11 @@ rotations in progress must not count these, and `check` correctly finds no
 `default_role`, `attribute`
 
 `create`, `grant`, `revoke`, `default_role` and `attribute` (from run schema
-1.112) are `user apply`'s steps (UC-4 §4), in the order it runs them. Each
-appears in `plan.units[].intent`, `revoke` only where an entry sets
-`roles_exact`, and in `results[].actions[]`, one action per step, with a
+1.112) are `user apply`'s steps (UC-4 §4), in the order it runs them. A unit's
+`plan.units[].intent` lists the kinds of the steps planned for that account
+once every account is read, and is `none` for an account that matches the
+config or that the guardrails turn away. Each step is also in
+`results[].actions[]`, one action per step, with a
 `detail` that names the role or the attribute. There, `applied` is whether the
 run issued the statement. A `default_role` step re-reads the account after the
 grants and issues nothing where every declared role is already a default role,

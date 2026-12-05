@@ -4202,8 +4202,8 @@ A dry run connects, reads the account and lists each step:
 $ sopuli --config user-apply.yaml user apply --dry-run
 Plan: 1 account x 1 target = 1 account   [dev]
 
-ACCOUNT           TARGET    INTENT                                  SECRET
-acme_report_user  free-pdb  create, grant, default_role, attribute  vault-dev:acme/dev/acme-reports
+ACCOUNT           TARGET    INTENT         SECRET
+acme_report_user  free-pdb  create, grant  vault-dev:acme/dev/acme-reports
 
 ACCOUNT           TARGET    STEP
 acme_report_user  free-pdb  create the account with the vault's `current`
@@ -4216,7 +4216,7 @@ would change 1 of 1 accounts
 ```
 
 The tablespace and the quota are part of the create. The real run prints the
-same plan to stderr before it changes anything, then the result:
+same plan, then the result:
 
 ```
 $ sopuli --config user-apply.yaml user apply
@@ -4230,11 +4230,19 @@ acme_report_user  free-pdb  CREATED  created the account with the vault's `curre
   free-pdb: a password was sent over a connection that is not encrypted: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
 ```
 
-Run it again. The account matches the config, so nothing changes:
+Run it again. The account matches the config, so the plan's intent is `none`
+and nothing changes:
 
 ```
 $ sopuli --config user-apply.yaml user apply
-...
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT           TARGET    INTENT  SECRET
+acme_report_user  free-pdb  none    vault-dev:acme/dev/acme-reports
+
+ACCOUNT           TARGET    STEP
+acme_report_user  free-pdb  nothing to change
+
 ACCOUNT           TARGET    STATE    DETAIL
 acme_report_user  free-pdb  IN_SYNC  nothing to change
 

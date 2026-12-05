@@ -6972,39 +6972,54 @@ def user_apply_command(
         attended=run.prompt is not None,
         command=user_apply.COMMAND,
     )
+    results: list[user_apply.AccountResult] = []
+    # Each target a `CREATE USER` carried a password to, and how (SOPULI-W031).
+    sent: list[tuple[str, Encryption]] = []
     try:
         plans = _plan_user_apply(connections, config, bindings, run)
         secrets, notes = _user_apply_secrets(plans, config, run)
-        steps = [one for each in plans.values() for one in each.accounts]
+        planned = [one for each in plans.values() for one in each.accounts]
+        # The plan again, with each unit's intent the steps planned for it, and
+        # the step table after it. As in `creds apply`, it is printed once: on
+        # stdout at the head of the result, and on stderr only before a question.
+        plan = _with_planned_intent(plan, planned)
+        _record_plan(plan, run, noun="account", confirmation_required=_asks_environments(plan, run))
         document.plan_text = "\n\n".join(
-            [
-                document.plan_text or render_plan(plan, noun="account"),
-                user_apply_view.render_steps(steps),
-            ]
+            [render_plan(plan, noun="account"), user_apply_view.render_steps(planned)]
         )
         _ask_environments(plan, run, demand, action=action, noun="account")
-        if not run.dry_run:
-            _show_plan(plan, run, noun="account")
-        results: list[user_apply.AccountResult] = []
-        # Each target a `CREATE USER` carried a password to, and how (SOPULI-W031).
-        sent: list[tuple[str, Encryption]] = []
-        for one in sorted(connections, key=lambda each: each.target.name):
-            name = one.target.name
-            if one.session is None:
-                error = one.error or Error(category="connectivity", message="not connected")
-                on_target = [binding for binding in bindings if binding.target == name]
-                results += [user_apply.failed_row(binding, error) for binding in on_target]
-                continue
-            done = user_apply.apply_target(
-                one.session,
-                plans[name].accounts,
-                secrets={acct: secret for (at, acct), secret in secrets.items() if at == name},
-                preview=run.dry_run,
-                finding=_finding,
-            )
-            if any(step.kind == "create" and step.applied for row in done for step in row.steps):
-                sent.append((name, one.session.scope().encryption))
-            results += done
+        try:
+            for one in sorted(connections, key=lambda each: each.target.name):
+                name = one.target.name
+                if one.session is None:
+                    # Only a dry run gets here: a real run refused it above.
+                    error = one.error or Error(category="connectivity", message="not connected")
+                    on_target = [binding for binding in bindings if binding.target == name]
+                    results += [user_apply.failed_row(binding, error) for binding in on_target]
+                    continue
+                done: list[user_apply.AccountResult] = []
+                try:
+                    user_apply.apply_target(
+                        one.session,
+                        plans[name].accounts,
+                        secrets={a: value for (at, a), value in secrets.items() if at == name},
+                        preview=run.dry_run,
+                        finding=_finding,
+                        into=done,
+                    )
+                finally:
+                    results += done
+                if any(
+                    step.kind == "create" and step.applied for row in done for step in row.steps
+                ):
+                    sent.append((name, one.session.scope().encryption))
+        except BaseException:
+            # Ctrl-C part way: an account may already be created, so what was
+            # done is kept on the document before the interrupt goes on, as
+            # `sql run --write` keeps its outcomes.
+            document.results = [user_apply_view.build_result(row) for row in results]
+            document.summary = user_apply_view.summarise(results)
+            raise
     finally:
         sql_run.close_all(connections)
 
@@ -7019,9 +7034,29 @@ def user_apply_command(
     told = render_notices(
         [*sorted({note for row in results for note in row.notes}), *(one.message for one in clear)]
     )
-    head = document.plan_text if run.dry_run else render_plan(plan, noun="account")
     body = user_apply_view.render(results, preview=run.dry_run)
-    return "\n".join([f"{head}\n\n{body}", *told])
+    return "\n".join([f"{document.plan_text}\n\n{body}", *told])
+
+
+def _with_planned_intent(
+    plan: plan_builder.Plan, planned: Sequence[user_apply.AccountPlan]
+) -> plan_builder.Plan:
+    """``plan`` with each unit's intent the kinds of the steps planned for it,
+    or ``none`` where the account matches the config or is turned away. A unit
+    on a target that was not reached keeps the intent the verb started with."""
+    kinds = {
+        (one.binding.target, one.binding.account.upper()): tuple(
+            dict.fromkeys(action.kind.value for action in one.actions)
+        )
+        if one.refusal is None
+        else ()
+        for one in planned
+    }
+    units = []
+    for unit in plan.units:
+        found = kinds.get((unit.target, unit.account.upper()))
+        units.append(unit if found is None else replace(unit, intent=found or ("none",)))
+    return replace(plan, units=tuple(units))
 
 
 def _refuse_personal_user_apply(config: Config, selection: Selection) -> None:
@@ -7088,8 +7123,9 @@ def _plan_user_apply(
     whole run on any plan-time problem (UC-4 §4).
 
     A run-as login a target refuses stops the run here, exit 6, before any
-    change (UC-4 §6). A target that could not be reached is planned nothing;
-    its accounts are reported as failed.
+    change (UC-4 §6). A target that could not be reached refuses a real run,
+    exit 8, as in `sql run --write`; a dry run plans nothing there and reports
+    its accounts as failed.
     """
     for one in connections:
         if one.login_refused or one.not_attempted:
@@ -7100,6 +7136,17 @@ def _plan_user_apply(
                 code=None if error is None else error.code,
                 hint="nothing was changed on any target; check the password and run it again",
             )
+    unreached = [one for one in connections if one.session is None]
+    if unreached and not run.dry_run:
+        reasons = "; ".join(
+            f"{one.target.name} ({one.error.message if one.error is not None else 'no session'})"
+            for one in unreached
+        )
+        raise RefusedError(
+            f"user apply needs every selected target connected, and these did not: {reasons}",
+            hint="nothing was changed on any target; fix the connection, or leave the target "
+            "out with a selector, and run it again",
+        )
     declared = _declared_accounts(run)
     plans: dict[str, user_apply.TargetPlan] = {}
     for one in connections:

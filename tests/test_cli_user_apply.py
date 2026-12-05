@@ -23,7 +23,14 @@ from jsonschema import Draft202012Validator
 from conftest import WriteConfig
 from sopuli.cli import cli
 from sopuli.config.model import Quota
-from sopuli.driver.protocol import ACCOUNT_CREATION, ROLE_ADMIN, DriverError, Scope, UserState
+from sopuli.driver.protocol import (
+    ACCOUNT_CREATION,
+    ROLE_ADMIN,
+    AuthenticationError,
+    DriverError,
+    Scope,
+    UserState,
+)
 from sopuli.exit_codes import ExitCode
 from sopuli.output.document import SCHEMA_VERSION
 from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
@@ -120,13 +127,15 @@ class ProvisionSession(FakeSession):
         accounts: dict[str, Observed] | None = None,
         lacks: tuple[str, ...] = (),
         matching: tuple[str, ...] = (),
-        grant_error: Exception | None = None,
+        grant_error: BaseException | None = None,
+        vendor_maintained: bool = False,
     ) -> None:
         super().__init__(target)
         self.accounts = {name.upper(): one for name, one in (accounts or {}).items()}
         self.lacks = lacks
         self.matching = matching
         self.grant_error = grant_error
+        self.vendor_maintained = vendor_maintained
         self.created: list[tuple[str, str]] = []
         self.applied: list[Action] = []
         self.observed: list[str] = []
@@ -151,7 +160,12 @@ class ProvisionSession(FakeSession):
         return self.lacks
 
     def describe_user(self, account: str) -> UserState:
-        return UserState(name=account.upper(), status="OPEN", password_file_member=False)
+        return UserState(
+            name=account.upper(),
+            status="OPEN",
+            password_file_member=False,
+            vendor_maintained=self.vendor_maintained,
+        )
 
     def accounts_matching(
         self, *, profile: str | None = None, role: str | None = None
@@ -203,9 +217,13 @@ def estate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(store, "write", write)
     sessions: dict[str, ProvisionSession] = {}
     opened: list[str] = []
+    #: An exception a target's connection raises, by target name.
+    refuse: dict[str, Exception] = {}
 
     def open_session(target: Any, run: Any, config: Any, as_user: str | None) -> Any:
         opened.append(target.name)
+        if target.name in refuse:
+            raise refuse[target.name]
         if target.name not in sessions:
             sessions[target.name] = ProvisionSession(target.name)
         session = sessions[target.name]
@@ -220,6 +238,7 @@ def estate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "store": store,
         "sessions": sessions,
         "opened": opened,
+        "refuse": refuse,
         "writes": writes,
         "seeding": seeding,
     }
@@ -566,3 +585,149 @@ def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[st
         {"code": "EXTRA_ROLE", "subject": "ACME_HAND_ROLE"},
         {"code": "DIRECT_PRIVILEGE", "subject": "CREATE SESSION"},
     ]
+
+
+def test_the_intent_is_the_steps_planned_for_each_account(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """The plan's INTENT says what the run will do to each account, and `none`
+    for one that matches the config."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["sessions"]["appdb-beta"] = ProvisionSession(
+        "appdb-beta", accounts={ACCOUNT: converged()}
+    )
+
+    result = apply(write_config, "--dry-run", json_out=True)
+
+    units = {unit["target"]: unit["intent"] for unit in document(result)["plan"]["units"]}
+    assert units == {"appdb-alpha": ["create", "grant"], "appdb-beta": ["none"]}
+
+
+# ------------------------------------------------------- unreachable, login ---
+
+
+def unreachable() -> DriverError:
+    return DriverError("ORA-12541: Cannot connect. No listener", code="ORA-12541")
+
+
+def test_an_unreachable_target_refuses_a_real_run(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §6: a real run changes nothing anywhere when a selected target
+    cannot be reached, as `sql run --write` does."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    only(estate, "appdb-alpha")
+    estate["refuse"]["appdb-beta"] = unreachable()
+
+    result = apply(write_config, json_out=True)
+
+    assert exit_of(result) == ExitCode.ABORTED, result.output
+    assert "appdb-beta" in document(result)["error"]["message"]
+    assert estate["sessions"]["appdb-alpha"].changes == []
+    assert estate["sessions"]["appdb-alpha"].closed
+
+
+def test_a_dry_run_reports_an_unreachable_target_and_plans_the_others(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["refuse"]["appdb-beta"] = unreachable()
+
+    result = apply(write_config, "--dry-run", json_out=True)
+
+    loaded = document(result)
+    assert result.exit_code == ExitCode.PARTIAL, result.output
+    assert [(row["target"], row["state"]) for row in loaded["results"]] == [
+        ("appdb-alpha", "ACCOUNT_MISSING"),
+        ("appdb-beta", "ERROR"),
+    ]
+    assert loaded["results"][1]["error"]["code"] == "ORA-12541"
+
+
+def test_a_refused_run_as_login_stops_the_run_with_exit_6(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    seed(estate, "appdb-alpha", current=CURRENT)
+    only(estate, "appdb-alpha")
+    estate["refuse"]["appdb-beta"] = AuthenticationError(
+        "ORA-01017: invalid credential or not authorized; logon denied", code="ORA-01017"
+    )
+
+    result = apply(write_config, "--dry-run")
+
+    assert exit_of(result) == ExitCode.AUTH_FAILURE, result.output
+    assert estate["sessions"]["appdb-alpha"].changes == []
+    assert estate["sessions"]["appdb-alpha"].observed == []
+
+
+# ------------------------------------------------------------- the gates ---
+
+
+def test_readonly_refuses_before_anything_connects(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    config = CONFIG.replace("defaults:\n", "defaults:\n  safety: { readonly: true }\n")
+
+    result = apply(write_config, "--dry-run", config=config)
+
+    assert exit_of(result) == ExitCode.ABORTED, result.output
+    assert estate["opened"] == []
+
+
+def test_max_targets_refuses_before_anything_connects(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    config = CONFIG.replace("defaults:\n", "defaults:\n  safety: { max_targets: 1 }\n")
+
+    result = apply(write_config, config=config)
+
+    assert exit_of(result) == ExitCode.ABORTED, result.output
+    assert "max_targets" in message(result)
+    assert estate["opened"] == []
+
+
+# ------------------------------------------------ guardrails, interrupts ---
+
+
+def test_an_account_the_guardrails_turn_away_is_skipped(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §4: the guardrails apply to an existing account and nothing
+    waives them. The account is SKIPPED, and is not counted as set up."""
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha", accounts={ACCOUNT: converged(roles=())}, vendor_maintained=True
+    )
+
+    text = apply(write_config, "--target", "appdb-alpha")
+    loaded = document(apply(write_config, "--target", "appdb-alpha", json_out=True))
+
+    assert exit_of(text) == ExitCode.FAILURE, text.output
+    assert "turned away:" in click.unstyle(text.stdout)
+    (row,) = loaded["results"]
+    assert (row["state"], row["changed"], row["actions"]) == ("SKIPPED", False, [])
+    assert loaded["exit_code"] == ExitCode.FAILURE
+    assert estate["sessions"]["appdb-alpha"].changes == []
+
+
+def test_an_interrupt_after_the_create_keeps_what_was_done(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Ctrl-C after the first account's create: exit 8, and the document says
+    the account was created and its grant was not done."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha", grant_error=KeyboardInterrupt()
+    )
+
+    result = apply(write_config, "--target", "appdb-alpha", json_out=True)
+
+    assert result.exit_code == ExitCode.ABORTED, result.output
+    loaded = document(result)
+    (row,) = loaded["results"]
+    assert (row["state"], row["changed"]) == ("ERROR", True)
+    assert [(a["kind"], a["applied"]) for a in row["actions"]] == [
+        ("create", True),
+        ("grant", False),
+    ]
+    assert loaded["summary"]["changed"] == 1
+    assert estate["sessions"]["appdb-alpha"].created == [(ACCOUNT, CURRENT)]

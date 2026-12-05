@@ -427,7 +427,13 @@ A plan-time refusal exits `5`, except the two that §4 gives the codes of
 `creds apply` and `account reset-password`: `1` for a missing `current`, and
 `8` or `9` for the delivery method. A run-as login that a target refuses
 stops the run before any change, with exit `6`, P5's code for an
-authentication failure, as in `sql run`. A personal account's create that
+authentication failure, as in `sql run`. A selected target that cannot be
+reached refuses a real run before any change, exit 8, as in `sql run --write`;
+a dry run reports that target's accounts as `ERROR` and plans the others. An
+attribute reported and not changed, because the account owns segments
+([#303](../decisions/log.md#303), §7.1), is listed in the result and does not
+count against the account being set up: moving segments is a DBA's work, and
+a non-zero exit on every run would be noise. A personal account's create that
 finds UC-2's lock held by another run exits `7`, P5's "lock held by another
 process", after the plan and before anything changes (§5.2). An abort, a declined confirmation or Ctrl-C exits
 `8`, as for every verb.

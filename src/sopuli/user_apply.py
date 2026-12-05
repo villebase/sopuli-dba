@@ -344,19 +344,25 @@ def apply_target(
     secrets: Mapping[str, Secret],
     preview: bool,
     finding: Finder,
-) -> list[AccountResult]:
-    """Run each account's steps on one target, in the plan's order (UC-4 §6).
+    into: list[AccountResult],
+) -> None:
+    """Run each account's steps on one target, in the plan's order (UC-4 §6),
+    appending each account's result to ``into``.
 
     ``secrets`` maps an account to create, by ``upper()``, to the vault's
     ``current``. Under ``preview`` nothing is issued, and the state says what
     the run found: ``ACCOUNT_MISSING``, ``DRIFT`` or ``IN_SYNC``. A step that
     fails stops that account's remaining steps; the result names each one not
-    done, and the next account goes on.
+    done, and the next account goes on. An interrupt, such as Ctrl-C, appends
+    the interrupted account's result, with the steps done so far, before it
+    goes on: ``into`` is how the caller keeps what an interrupted run did.
     """
-    return [
-        _apply_account(session, one, secrets=secrets, preview=preview, finding=finding)
-        for one in plans
-    ]
+    for one in plans:
+        into.append(
+            _apply_account(
+                session, one, secrets=secrets, preview=preview, finding=finding, into=into
+            )
+        )
 
 
 def _apply_account(
@@ -366,6 +372,7 @@ def _apply_account(
     secrets: Mapping[str, Secret],
     preview: bool,
     finding: Finder,
+    into: list[AccountResult],
 ) -> AccountResult:
     account, target = one.binding.account, one.binding.target
     if one.refusal is not None:
@@ -397,6 +404,26 @@ def _apply_account(
                 detail=f"{reported.message}; not done: {', '.join(left)}",
                 error=reported,
             )
+        except BaseException:
+            left = [step_detail(a) for a in one.actions[index:]]
+            steps += [Step(a.kind.value, step_detail(a), False) for a in one.actions[index:]]
+            into.append(
+                AccountResult(
+                    account,
+                    target,
+                    ERROR,
+                    any(step.applied for step in steps),
+                    steps,
+                    one.findings,
+                    detail=f"interrupted; not done: {', '.join(left)}",
+                    error=Error(
+                        category="internal",
+                        message=f"the run was interrupted; not done: {', '.join(left)}",
+                        hint="run `user apply` again: it finishes what is left",
+                    ),
+                )
+            )
+            raise
         steps.append(Step(action.kind.value, _outcome(action, issued), issued))
     state = CREATED if one.creates else IN_SYNC
     return AccountResult(

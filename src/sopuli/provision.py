@@ -211,9 +211,13 @@ def quota_bytes(limit: str) -> int | None:
 
     ``unlimited`` and ``-1`` (``DBA_TS_QUOTAS.MAX_BYTES``) are unlimited. A
     suffix ``K``, ``M``, ``G`` or ``T`` is a power of 1024, and a bare number is
-    bytes. Anything else raises ``ValueError``.
+    bytes. Digits are ASCII only: ``str.isdigit`` also takes other scripts'
+    digits, and the limit goes into a statement's text. Anything else raises
+    ``ValueError``.
     """
     text = limit.strip().upper()
+    if not text.isascii():
+        raise ValueError(f"not a quota limit: {limit!r}")
     if text in ("UNLIMITED", "-1"):
         return None
     if text[-1:] in _UNITS and text[:-1].isdigit():

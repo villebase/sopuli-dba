@@ -253,6 +253,14 @@ def test_quota_bytes() -> None:
         quota_bytes("lots")
 
 
+@pytest.mark.parametrize("limit", ["١٢", "١٢M", "１０"])
+def test_quota_bytes_takes_ascii_digits_only(limit: str) -> None:
+    """``str.isdigit`` accepts Arabic-Indic and full-width digits, and the
+    limit goes into a statement's text."""
+    with pytest.raises(ValueError, match="not a quota limit"):
+        quota_bytes(limit)
+
+
 @pytest.mark.parametrize("wanted", ["0", "0M"])
 def test_zero_quota_converges_with_no_row(wanted: str) -> None:
     desired = _desired(quotas=(Quota("acme_data", wanted),))

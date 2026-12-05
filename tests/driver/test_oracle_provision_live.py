@@ -30,6 +30,9 @@ ACCOUNT = "ACME_PROV_USER"
 RUN_AS = "ACME_RUNAS_USER"
 APP_ROLE = "ACME_APP_ROLE"
 HAND_ROLE = "ACME_HAND_ROLE"
+ADMIN_WRAPPER = "ACME_ADMIN_WRAPPER"
+#: A role created quoted, in lower case.
+LOWER_ROLE = "acme_lower_role"
 
 #: Distinct, so a search for it finds only this run's statement.
 PASSWORD = "Prov1sion-Kestrel-7731"
@@ -56,6 +59,8 @@ def _drop(session: Any) -> None:
         f"drop user {RUN_AS} cascade",
         f"drop role {APP_ROLE}",
         f"drop role {HAND_ROLE}",
+        f"drop role {ADMIN_WRAPPER}",
+        f'drop role "{LOWER_ROLE}"',
     ):
         with contextlib.suppress(Exception):
             _run(session, statement)
@@ -229,6 +234,33 @@ def test_check_provisionable_names_missing_role_and_admin_option(run_as: Any) ->
     )
 
 
+def test_roles_exact_revokes_a_lower_case_role_by_its_own_spelling(estate: Any) -> None:
+    """A quoted lower-case role reaches the plan upper-cased; the revoke names
+    the role the account holds."""
+    desired = _desired(estate)
+    _apply(estate, desired)
+    _run(estate, f'create role "{LOWER_ROLE}"', f'grant "{LOWER_ROLE}" to {ACCOUNT}')
+    exact = _desired(estate, exact=True)
+
+    actions, _ = plan(exact, estate.observe_account(ACCOUNT))
+
+    assert actions == (Action(ActionKind.REVOKE, LOWER_ROLE.upper(), None),)
+    assert estate.apply_action(ACCOUNT, actions[0], exact) is True
+    assert plan(exact, estate.observe_account(ACCOUNT))[0] == ()
+
+
+def test_a_role_that_holds_dba_is_refused(estate: Any) -> None:
+    """Guardrail check 4 refuses an account holding DBA through another role,
+    so UC-4 refuses to grant such a role."""
+    _run(estate, f"create role {ADMIN_WRAPPER}", f"grant dba to {ADMIN_WRAPPER}")
+
+    found = estate.check_provisionable(
+        frozenset({ADMIN_WRAPPER}), profile=None, tablespaces=frozenset()
+    )
+
+    assert found == (f"role {ADMIN_WRAPPER}: holds DBA, which guardrail check 4 refuses",)
+
+
 def test_the_tier1_account_can_provision(estate: Any) -> None:
     """The tier-1 account holds GRANT ANY ROLE through DBA, so nothing is missing."""
     permanent, _ = _default_tablespaces(estate)
@@ -280,4 +312,6 @@ def test_create_user_password_not_in_v_sql(estate: Any) -> None:
                 name=ACCOUNT,
             )
         ]
-        assert not [text for text in texts if PASSWORD in text], f"{view} keeps the password"
+        # A bool, so a failure cannot print the text that holds the password.
+        leaked = any(PASSWORD in text for text in texts)
+        assert not leaked, f"{view} keeps the password"

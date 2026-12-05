@@ -960,6 +960,13 @@ def _roles(cursor: Cursor, name: str) -> frozenset[str]:
         ) from error
 
 
+def roles_held(cursor: Cursor, name: str) -> frozenset[str]:
+    """The roles ``name``, an account or a role, holds directly or through
+    other roles: guardrail 4's own read, for UC-4's plan-time check of a
+    declared role. Raises as :func:`_roles` does."""
+    return _roles(cursor, name)
+
+
 def _versions(value: Any) -> tuple[str, ...]:
     """``PASSWORD_VERSIONS`` is a space-separated list -- ``"11G 12C"``."""
     return tuple(str(value).split()) if value else ()

@@ -30,6 +30,8 @@ from sopuli.driver.oracle.accounts import (
     ADMIN_ROLES,
     PROFILE_NAME_QUERY,
     DictionaryUnreadableError,
+    RolesUnreadableError,
+    roles_held,
 )
 from sopuli.driver.oracle.errors import from_error
 from sopuli.driver.oracle.statements import (
@@ -88,6 +90,9 @@ PROFILE_QUERY = PROFILE_NAME_QUERY
 #: where the session lacks ``GRANT ANY ROLE``. A role can have two rows, a
 #: common grant and a local one, so every row is read.
 ADMIN_OPTION_QUERY = "select admin_option from user_role_privs where granted_role = :role"
+
+#: The roles granted directly, by name only, for the spelling a revoke names.
+HELD_ROLES_QUERY = "select granted_role from dba_role_privs where grantee = :name"
 
 #: The authentication types a default role may have. A role enabled by a
 #: package (``APPLICATION``), by the operating system (``EXTERNAL``) or by a
@@ -225,10 +230,17 @@ def missing(
 ) -> tuple[str, ...]:
     """What the target lacks for the run, one name each, in a fixed order.
 
-    ``roles`` are the roles the run would grant, ``revokes`` those it would
-    revoke. ``role_admin`` is whether the session holds ``GRANT ANY ROLE``;
-    without it each of both needs ``ADMIN OPTION``. A role that guardrail
-    check 4 refuses is named and not read further: UC-4 never hands one out.
+    ``roles`` are the roles the run would grant, as the config declares them,
+    and are upper-cased. ``revokes`` are those it would revoke, as the
+    dictionary spells them, and are bound unchanged. ``role_admin`` is whether
+    the session holds ``GRANT ANY ROLE``; without it each of both needs
+    ``ADMIN OPTION``.
+
+    A role that guardrail check 4 refuses is named and not read further: UC-4
+    never hands one out. That is one of :data:`ADMIN_ROLES`, or a role that
+    holds one through other roles, read with the guardrail's own traversal
+    (:func:`~sopuli.driver.oracle.accounts.roles_held`). Where that read is
+    refused, the role is named too, rather than guessed safe.
     """
     found: list[str] = []
     needs_admin: list[str] = []
@@ -236,12 +248,12 @@ def missing(
         if role in ADMIN_ROLES:
             found.append(f"role {role}: an administrative role, which guardrail check 4 refuses")
             continue
-        problem = _role_problem(cursor, role)
+        problem = _role_problem(cursor, role) or _admin_role_problem(cursor, role)
         if problem is not None:
             found.append(problem)
             continue
         needs_admin.append(role)
-    needs_admin += sorted({r.upper() for r in revokes} - set(needs_admin))
+    needs_admin += sorted(set(revokes) - set(needs_admin))
     if not role_admin:
         found += [
             f"role {role}: no ADMIN OPTION" for role in needs_admin if not _admin(cursor, role)
@@ -270,6 +282,43 @@ def _role_problem(cursor: Cursor, role: str) -> str | None:
     return None
 
 
+def _admin_role_problem(cursor: Cursor, role: str) -> str | None:
+    """Why guardrail check 4 refuses ``role``, which holds an administrative
+    role through other roles, or ``None``."""
+    try:
+        held = roles_held(cursor, role)
+    except RolesUnreadableError:
+        return f"role {role}: DBA_ROLE_PRIVS cannot be read, so guardrail check 4 cannot be checked"
+    admin = sorted(held & ADMIN_ROLES)
+    if admin:
+        return f"role {role}: holds {', '.join(admin)}, which guardrail check 4 refuses"
+    return None
+
+
+def held_spelling(cursor: Cursor, account: str, role: str) -> str:
+    """How the dictionary spells ``role`` among ``account``'s direct grants.
+
+    The planner compares roles by ``upper()``, so a revoke's subject may not be
+    the spelling the account holds. A revoke names the held role as given. No
+    match, or two, is refused rather than guessed.
+    """
+    rows = _rows(cursor, HELD_ROLES_QUERY, "DBA_ROLE_PRIVS", name=account)
+    matches = sorted({str(r[0]) for r in rows if str(r[0]).upper() == role.upper()})
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise DriverError(
+            f'role "{role}" is no longer granted to "{account}"',
+            hint="something changed the account after the plan read it; run `user apply` again",
+        )
+    raise DriverError(
+        f'"{account}" holds {len(matches)} roles named {role} in different cases: '
+        + ", ".join(matches),
+        hint="the tool compares names by upper() and cannot tell which to revoke; "
+        "revoke it by hand",
+    )
+
+
 def _admin(cursor: Cursor, role: str) -> bool:
     rows = _rows(cursor, ADMIN_OPTION_QUERY, "USER_ROLE_PRIVS", role=role)
     return any(_yes(r[0]) for r in rows)
@@ -282,8 +331,10 @@ _QUOTA = "quota."
 def statement_for(action: Action, account: Identifier, *, scope: Scope) -> Statement:
     """The statement for one planned ``grant``, ``revoke`` or ``attribute`` step.
 
-    A name in an action is the config's, and is used upper-cased: the plan
-    found it by that spelling (:func:`missing`). A ``create`` goes through
+    A role to grant, a profile and a tablespace come from the config, and are
+    upper-cased: the plan found them by that spelling (:func:`missing`). A role
+    to revoke comes from the dictionary and is used as given; the session first
+    finds the held spelling (:func:`held_spelling`). A ``create`` goes through
     :func:`~sopuli.driver.oracle.statements.create_user`, and a
     ``default_role`` step through
     :func:`~sopuli.driver.oracle.statements.default_roles` after a re-read, so
@@ -292,7 +343,7 @@ def statement_for(action: Action, account: Identifier, *, scope: Scope) -> State
     if action.kind is ActionKind.GRANT:
         return grant_role(Identifier(action.subject.upper()), account, scope=scope)
     if action.kind is ActionKind.REVOKE:
-        return revoke_role(Identifier(action.subject.upper()), account, scope=scope)
+        return revoke_role(Identifier(action.subject), account, scope=scope)
     if action.kind is ActionKind.ATTRIBUTE and action.value is not None:
         value = action.value
         if action.subject == "profile":

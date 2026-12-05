@@ -302,7 +302,11 @@ Granting one makes an account that check 4 of
 `creds apply` and the `account` verbs among them. So `user apply` always
 refuses such a role at plan time, exit 5, and grants nothing on any target.
 Nothing waives the refusal: UC-4 never hands out an administrative role. The
-maintainer decided this in [#1743](../decisions/log.md#1743).
+maintainer decided this in [#1743](../decisions/log.md#1743). Check 4 also
+refuses an account that holds such a role through another role, so a declared
+role that holds one through other roles is refused too. On Oracle the plan reads
+that with check 4's own traversal of `DBA_ROLE_PRIVS`, and where the read is
+refused, it refuses the target rather than guess.
 
 ---
 
@@ -449,18 +453,23 @@ CREATE USER "ACME_APP_USER" IDENTIFIED BY "<password>"
 
 The account's name is created in upper case, the spelling that an unquoted
 `CREATE USER acme_app_user` gives, so every later verb finds it by `upper()`.
-A role, tablespace or profile name is used in the spelling the dictionary
-gives back, as UC-1 does for a profile. A password that contains `"` is
+A role, tablespace or profile name from the config is upper-cased in the same
+way, and the plan checks at plan time that the target has it in that spelling.
+A role to revoke is a name the dictionary gave back, and the statement uses it
+as given, so a role created quoted in lower case is revoked by its own name. A
+password that contains `"` is
 refused, never escaped (invariant 11), and generation never draws one. A
-common user, `C##…`, gets `CONTAINER=ALL`, as UC-1's `ALTER USER` does. Oracle
-keeps no cursor for the `CREATE USER`, as for `ALTER USER`, so `V$SQL`,
-`V$SQLAREA` and `V$SQLSTATS` hold no text of it
+common user, `C##…`, gets `CONTAINER=ALL`, as UC-1's `ALTER USER` does. On
+23.26.3.0.0 Oracle keeps no cursor for the `CREATE USER`, as for `ALTER USER`,
+so `V$SQL`, `V$SQLAREA` and `V$SQLSTATS` hold no text of it
 (`../design/02-oracle-privileges.md` §4). Every statement is printed redacted, as
 `IDENTIFIED BY ***`.
 
 **The attributes.** `oracle.default_tablespace`,
 `oracle.temporary_tablespace` and `oracle.quota` (§3), and the profile from the
-policy's `account.profile`. On an existing account:
+policy's `account.profile`. A temporary tablespace group is refused at plan
+time, because the plan looks a tablespace up in `DBA_TABLESPACES` and a group
+is not in it. On an existing account:
 
 - the temporary tablespace and a quota are changed with `ALTER USER`. After
   `QUOTA 0`, `DBA_TS_QUOTAS` has no row for that tablespace, so the plan reads
@@ -498,8 +507,10 @@ plan time rather than guess.
 **Never revoked by `roles_exact`.** The roles that
 `DBA_ROLES.ORACLE_MAINTAINED` marks `Y`, such as `CONNECT` and `RESOURCE`.
 Where the target's `DBA_ROLES` has no such column, the tool cannot tell a
-built-in role from one granted by hand, so `roles_exact` is refused there at
-plan time. A system privilege granted directly, such as `CREATE SESSION`, is
+built-in role from one granted by hand, so `user apply` is refused there at
+plan time, with or without `roles_exact`. The account is read before the plan
+knows which roles it would keep. Under add-only, the run would also report a
+built-in role as an extra one granted by hand. A system privilege granted directly, such as `CREATE SESSION`, is
 reported and never revoked. An account that has only its declared roles logs
 in only if one of them holds `CREATE SESSION`.
 

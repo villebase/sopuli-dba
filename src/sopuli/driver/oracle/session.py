@@ -78,9 +78,9 @@ from sopuli.driver.oracle.errors import INSTALL_SCRIPT, from_error, statement_ti
 from sopuli.driver.oracle.grants import survey_grants
 from sopuli.driver.oracle.limits import resolve as resolve_limit
 from sopuli.driver.oracle.privileges import CDB_ROOT, audit
+from sopuli.driver.oracle.provisioning import held_spelling, statement_for
 from sopuli.driver.oracle.provisioning import missing as missing_for_provisioning
 from sopuli.driver.oracle.provisioning import observe as observe_provisioned
-from sopuli.driver.oracle.provisioning import statement_for
 from sopuli.driver.oracle.rollover import alter_profile_ddl, is_enabled
 from sopuli.driver.oracle.statements import (
     COMMON_PREFIX,
@@ -114,6 +114,7 @@ from sopuli.driver.oracle.verifier import (
     compare,
 )
 from sopuli.driver.protocol import (
+    ACCOUNT_CREATION,
     ACCOUNT_LOCK,
     ACCOUNT_LOCK_STATE,
     ACCOUNT_UNLOCK,
@@ -756,9 +757,16 @@ class OracleSession(ClosesConnection):
 
         Issued directly, with ``password=True``, as :meth:`set_password` issues
         its statement. The names are upper-cased, the spelling the plan's
-        checks found them by.
+        checks found them by. ``account_creation`` is required here as well as
+        at plan time, as a backstop.
         """
         require_read_write(self.scope(), target=self.target.name)
+        require_capability(
+            self.scope(),
+            ACCOUNT_CREATION,
+            target=self.target.name,
+            hint="the run-as account needs CREATE USER (02-oracle-privileges.md section 10)",
+        )
         statement = create_user(
             Identifier(account.upper()),
             secret,
@@ -797,6 +805,10 @@ class OracleSession(ClosesConnection):
             roles = tuple(Identifier(role) for role in value.split(","))
             self._issue(default_roles(name, roles, scope=self.scope()))
             return True
+        if action.kind is ActionKind.REVOKE:
+            with traced_cursor(self.connection) as cursor:
+                held = held_spelling(cursor, spelling, action.subject)
+            action = replace(action, subject=held)
         self._issue(statement_for(action, name, scope=self.scope()))
         return True
 

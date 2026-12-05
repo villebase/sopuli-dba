@@ -57,7 +57,11 @@ from sopuli.config.groups import build_groups
 from sopuli.config.model import Config, ConfigWarning
 from sopuli.config.notify import unserviceable as unserviceable_notify
 from sopuli.config.permissions import check_permissions
-from sopuli.config.personal_accounts import build_personal_accounts, reject_cross_declaration
+from sopuli.config.personal_accounts import (
+    build_personal_accounts,
+    check_profile_predicates,
+    reject_cross_declaration,
+)
 from sopuli.config.policies import build_policies
 from sopuli.config.products import (
     check_personal_mysql_accounts,
@@ -630,6 +634,7 @@ def build_config(
     warnings = check_references(config)
     check_personal_mysql_accounts(config)
     check_personal_oracle_attributes(config)
+    check_profile_predicates(config)
     report_warnings = check_report_mysql_accounts(config)
     config = replace(config, bindings=build_bindings(config))
     check_admin_refs(config)

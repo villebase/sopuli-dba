@@ -43,7 +43,7 @@ from sopuli.config.fields import (
     sequence,
     string_list,
 )
-from sopuli.config.model import Application, PersonalAccountRule
+from sopuli.config.model import Application, Config, PersonalAccountRule
 
 PERSONAL_ACCOUNT_KEYS = (
     "accounts",
@@ -106,16 +106,52 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
             hint="write one entry per rule; the section is a list",
         )
 
+    role = optional_string(entry, "role", at=at)
+    roles = build_roles(entry, at=at)
+    # Runs before the check below, so an empty `roles:` is refused as that.
+    roles_exact = build_roles_exact(entry, at=at)
+    if roles_exact and role is not None and role.upper() not in {r.upper() for r in roles}:
+        raise ConfigError(
+            f"`roles_exact: true` would revoke the role {role!r} that declares the entry",
+            at=at.key("roles_exact"),
+            hint=f"add {role!r} to `roles:`: without it the accounts would leave the declared set",
+        )
     return PersonalAccountRule(
         accounts=_build_accounts(entry, at=at) if "accounts" in entry else (),
         profile=optional_string(entry, "profile", at=at),
-        role=optional_string(entry, "role", at=at),
+        role=role,
         targets=build_target_selector(entry.get("targets"), at=at.key("targets")),
         policy=optional_string(entry, "policy", at=at),
-        roles=build_roles(entry, at=at),
-        roles_exact=build_roles_exact(entry, at=at),
+        roles=roles,
+        roles_exact=roles_exact,
         oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=CREATION_KEYS),
     )
+
+
+def check_profile_predicates(config: Config) -> None:
+    """A `profile:` entry's policy may not move its accounts off that profile.
+
+    UC-4 §3. The policy is the entry's `policy:`, else `defaults.policy`, read
+    from the file alone. A policy that sets no `account.profile`, or a name
+    `policies:` does not hold, has no conflict to find here.
+    """
+    for index, rule in enumerate(config.personal_accounts):
+        if rule.profile is None:
+            continue
+        name = rule.policy or config.defaults.policy
+        policy = next((p for p in config.policies if p.name == name), None)
+        profile = policy.account.profile if policy is not None else None
+        if profile is None or profile.upper() == rule.profile.upper():
+            continue
+        raise ConfigError(
+            f"`profile: {rule.profile}` conflicts with policy {name!r}, "
+            f"whose `account.profile` is {profile!r}",
+            at=ROOT.key("personal_accounts").index(index).key("profile"),
+            hint=(
+                "`user apply` would move the accounts the entry admits off its profile, and "
+                "out of the declared set. Use a policy whose profile matches, or none"
+            ),
+        )
 
 
 def _build_accounts(entry: dict[str, Any], *, at: KeyPath) -> tuple[str, ...]:

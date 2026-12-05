@@ -388,9 +388,16 @@ def _build_quota(raw: Any, *, at: KeyPath) -> tuple[Quota, ...]:
     if raw is None:
         return ()
     entries = mapping(raw, at=at)
-    quotas = []
+    quotas: list[Quota] = []
     for tablespace, limit in entries.items():
         where = at.key(str(tablespace))
+        first = next((q for q in quotas if q.tablespace.upper() == str(tablespace).upper()), None)
+        if first is not None:
+            raise ConfigError(
+                f"duplicate quota for tablespace {str(tablespace)!r}",
+                at=where,
+                hint=f"already declared as {first.tablespace!r}; names compare by upper()",
+            )
         text = string(limit, at=where)
         if QUOTA_LIMIT.fullmatch(text) is None:
             raise ConfigError(

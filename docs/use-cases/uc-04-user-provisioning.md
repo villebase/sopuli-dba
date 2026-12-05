@@ -170,15 +170,18 @@ could admit is reported `ACCOUNT_MISSING`, and is not created.
 **`roles_exact` keeps a `role:` predicate's own role.** On an entry declared
 by `role:`, `roles_exact` would revoke the role that admits the account, and
 the account would then leave the declared set. So the loader refuses, exit 9,
-an entry with `roles_exact: true` whose `role:` is not in its `roles`
-(open: #1744).
+an entry with `roles_exact: true` whose `role:` is not in its `roles`. An
+entry with `roles_exact: true` and no `roles` is refused first, as §3's key
+table says.
 
 **A `profile:` predicate keeps its own profile.** On an entry declared by
 `profile:`, a policy whose `account.profile` names another profile would move
 each admitted account off the profile that admits it, and so out of the
 declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
-from its policy's `account.profile` (open: #1744). The comparison is by
-`upper()`, as the profile names are compared elsewhere.
+from its policy's `account.profile`, whether or not the entry has `roles`. The
+policy is the entry's `policy:`, or `defaults.policy`. A policy with no
+`account.profile` does not conflict. The comparison is by `upper()`, as the
+profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as
 optional keys, a minor bump. Schema 5.6 has `roles`, `roles_exact` and Oracle's

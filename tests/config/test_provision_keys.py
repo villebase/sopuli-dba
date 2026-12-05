@@ -116,6 +116,95 @@ def test_a_role_written_twice_is_refused() -> None:
     assert "applications[0].roles[1]" in message
 
 
+def test_roles_exact_role_predicate_not_in_roles_refused() -> None:
+    rule = {"role": "DEV_ROLE", "roles": ["acme_read_role"], "roles_exact": True}
+    message = refused(document(personal_accounts=[rule]))
+
+    assert "personal_accounts[0].roles_exact" in message
+    assert "DEV_ROLE" in message
+    assert "add" in message
+
+
+def test_roles_exact_role_predicate_in_roles_ok() -> None:
+    config = build_config(
+        document(
+            personal_accounts=[
+                {"role": "dev_role", "roles": ["acme_read_role", "DEV_ROLE"], "roles_exact": True}
+            ]
+        )
+    )
+
+    assert config.personal_accounts[0].roles_exact is True
+
+
+def test_roles_exact_with_empty_roles_names_the_empty_roles_rule_first() -> None:
+    message = refused(document(personal_accounts=[{"role": "DEV_ROLE", "roles_exact": True}]))
+
+    assert "needs `roles:`" in message
+
+
+PROFILE_RULE: dict[str, Any] = {"profile": "DEV_USERS"}
+
+
+def policies(profile: str | None) -> dict[str, Any]:
+    account = {} if profile is None else {"account": {"profile": profile}}
+    return {"personal-standard": account}
+
+
+def test_profile_predicate_policy_profile_mismatch_refused() -> None:
+    message = refused(
+        document(
+            policies=policies("APP_USERS"),
+            personal_accounts=[{**PROFILE_RULE, "policy": "personal-standard"}],
+        )
+    )
+
+    assert "personal_accounts[0]" in message
+    assert "DEV_USERS" in message
+    assert "APP_USERS" in message
+
+
+def test_profile_predicate_policy_from_defaults_mismatch_refused() -> None:
+    message = refused(
+        document(
+            policies=policies("APP_USERS"),
+            defaults={"policy": "personal-standard"},
+            personal_accounts=[PROFILE_RULE],
+        )
+    )
+
+    assert "APP_USERS" in message
+
+
+def test_profile_predicate_policy_profile_match_ok() -> None:
+    config = build_config(
+        document(
+            policies=policies("dev_users"),
+            personal_accounts=[{**PROFILE_RULE, "policy": "personal-standard"}],
+        )
+    )
+
+    assert config.personal_accounts[0].profile == "DEV_USERS"
+
+
+def test_profile_predicate_policy_without_profile_ok() -> None:
+    config = build_config(
+        document(
+            policies=policies(None),
+            personal_accounts=[{**PROFILE_RULE, "policy": "personal-standard"}],
+        )
+    )
+
+    assert len(config.personal_accounts) == 1
+
+
+def test_quota_tablespace_case_duplicate_refused() -> None:
+    message = refused(application(oracle={"quota": {"acme_data": "unlimited", "ACME_DATA": "10M"}}))
+
+    assert "duplicate" in message
+    assert "ACME_DATA" in message
+
+
 def test_oracle_attributes_parse_on_application() -> None:
     config = build_config(
         application(

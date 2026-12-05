@@ -11,7 +11,7 @@ Put the binding keys at the top level and the file reads like a straightforward
 target list. This is the shape most users will ever need.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.6.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.7.schema.json
 version: 1
 
 vaults: {}          # named secret stores
@@ -487,7 +487,7 @@ PDB per tenant across three environments, HashiCorp Vault as master. It needs no
 `applications:` section.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.6.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.7.schema.json
 version: 1
 
 runtime:
@@ -815,7 +815,7 @@ sopuli creds rotate --app acme --select env=dev    # --app is an accepted alias
 | `oracle` | vendor-specific options: `container_clause`, and UC-4's creation attributes `default_tablespace`, `temporary_tablespace` and `quota`. See *`roles:` and the creation attributes* below |
 | `roles` | the roles each account of the entry must hold. Optional. See *`roles:` and the creation attributes* below |
 | `roles_exact` | `true` revokes the roles the config does not list. Optional, default `false`; refused without `roles` |
-| `kubernetes` | the ExternalSecret that reads this entry's documents: `context`, `namespace` and `external_secret`. Optional. See *`kubernetes:` on an application* below |
+| `kubernetes` | what the tool tells Kubernetes after a promotion: the ExternalSecret that reads this entry's documents (`context`, `namespace`, `external_secret`), or the key of an existing Secret that it writes (`context`, `namespace`, `secret`, `key`). Optional. See *`kubernetes:` on an application* below |
 | `overrides` | list of `{ where: {labels}, ...keys }` patches applied to matching targets. `where` is required, and the patchable keys are `vault`, `secret`, `secret_template`, `policy`, `oracle` (`container_clause` only), `kubernetes` and `roles` — **not `accounts`**, see §10 |
 
 `where:` matches **labels**, so it reaches generated targets by their dimension
@@ -866,24 +866,52 @@ applications:
         kubernetes: { context: test-b-cluster }
 ```
 
+A site without ESO names the key of an existing Secret instead, and the tool
+writes `current` into it ([C19](../decisions/log.md#c19)):
+
+```yaml
+    kubernetes:
+      context: prod-cluster
+      namespace: acme
+      secret: acme-db                    # must already exist
+      key: DB_PASSWORD                   # holds the password alone
+```
+
 | Key | Meaning |
 |---|---|
 | `context` | the kubeconfig context, as `kubectl config get-contexts` lists it. The kubeconfig's current context is never used |
-| `namespace` | the ExternalSecret's namespace |
+| `namespace` | the namespace of the ExternalSecret or the Secret |
 | `external_secret` | the ExternalSecret's name |
+| `secret` | the Secret's name, where there is no ESO |
+| `key` | the key of the Secret's `data` that holds the password alone. A key that holds a connection string or a properties file is not supported |
 
 Each value may hold §7's tokens. `overrides:` patch the block key by key, so an
 override can change only the context for some targets. Once the entry and the
-overrides that match a target set any key, all three are required. A config
-that sets only some is refused when the file is read, because a refresh needs
-the exact cluster, namespace and name. The block also needs a secret ref,
-because the refresh follows a promotion of the document the ref names.
+overrides that match a target set any key, `context` and `namespace` are
+required, and either `external_secret` or both `secret` and `key`. A config
+that sets only some is refused when the file is read, because the tool must
+reach the exact cluster, namespace and object. A block that names both an
+ExternalSecret and a Secret is refused: ESO owns the Secret it writes, and
+would put its own value back at its next refresh. Because overrides patch key
+by key, an override cannot turn the entry's ExternalSecret into a Secret. The
+block also needs a secret ref, because the Kubernetes step follows a promotion
+of the document the ref names.
 
-After expansion, `namespace` must be a DNS-1123 label and `external_secret` a
-DNS-1123 subdomain, the names Kubernetes accepts: lowercase letters, digits and
-`-` (and `.` between the parts of a name). `{account}` rarely fits, because an
-account name usually has `_`. A context may be any printable name that does not
-start with `-` or start or end with a space.
+After expansion, `namespace` must be a DNS-1123 label, and `external_secret`
+and `secret` DNS-1123 subdomains, the names Kubernetes accepts: lowercase
+letters, digits and `-` (and `.` between the parts of a name). `{account}`
+rarely fits, because an account name usually has `_`. A `key` may hold
+letters, digits, `-`, `_` and `.`, so `{account}` fits there, but it may not be
+`.` or `..` or start with `..`. A context may be
+any printable name that does not start with `-` or start or end with a space.
+
+One key of one Secret holds one password. Bindings that share a password, such
+as one account on several targets with no target label in its ref, may name
+the same key. Two bindings that name it with two passwords are refused when the
+file is read, because each promotion would overwrite the other's. A Secret
+with the same context, namespace and name as an ExternalSecret that another
+entry names is refused too: ESO writes a Secret named after its ExternalSecret
+unless its manifest says otherwise, and would undo the tool's write.
 
 A refusal about the block as a whole, such as a missing key, names the target
 and points at the first block that applies to it, the entry's or an override's.
@@ -901,13 +929,30 @@ current directory, and uses the operator's own kubeconfig, so the tool needs no
 cluster credential. The kubeconfig needs `get` and `patch` on the named
 ExternalSecrets ([kubernetes-eso.md](../scenarios/kubernetes-eso.md) §5). A failure is `SOPULI-W078`,
 and the exit code does not change. `--dry-run` lists each ExternalSecret under the plan, and
-`config show --resolved` shows it beside each binding. The block was added in
-config schema 5.5 (#1705).
+`config show --resolved` shows it beside each binding.
+
+With `secret` and `key`, the tool sets that key of the Secret to the
+document's `current` after the promotion instead, with `kubectl get` and
+`kubectl replace`, the Secret on stdin (UC-1 §5, C19). It never creates the
+Secret or the key, and it writes only a key that is empty or holds the
+account's `current` or `previous`. The kubeconfig needs `get` and `update` on
+the named Secrets. A key that was not written is `SOPULI-W079`, and the run
+exits 4. `--dry-run` lists each key under the plan, and `config show
+--resolved` shows it beside each binding.
+
+The tool looks for `kubectl` while it builds the plan, where a selected
+binding has the block (#1711). If it is not on `PATH`, a run that would write
+a Secret's key is refused with exit 5, before any database or vault change. A
+`--dry-run`, or a run that would only ask ESO to refresh, gets
+`SOPULI-W080` instead, and goes on.
+
+The block was added in config schema 5.5 (#1705), and `secret` and `key` in
+5.6 (#1704).
 
 ### `roles:` and the creation attributes
 
 `sopuli user apply` (UC-4, [#1742](../decisions/log.md#1742)) reads these keys.
-They were added in config schema 5.6 (#1744). They belong to an entry and never
+They were added in config schema 5.7 (#1744). They belong to an entry and never
 to one account: an account that needs other roles or other attributes goes in an
 entry of its own (C4).
 
@@ -4108,7 +4153,7 @@ error message for a file this long.
 ## 9b. The published schema
 
 P3 requires a published JSON Schema. It is
-[`docs/schemas/sopuli-config-5.6.schema.json`](../schemas/sopuli-config-5.6.schema.json),
+[`docs/schemas/sopuli-config-5.7.schema.json`](../schemas/sopuli-config-5.7.schema.json),
 Draft 2020-12, and it exists for the editor rather than for the tool: pointed at
 from a YAML language server, it gives completion and inline errors while somebody
 is editing a 130-line file, which is worth more than the validation itself.
@@ -4119,7 +4164,7 @@ the same constants the builders validate with — `TARGET_KEYS`, `VAULT_TYPES`,
 a section's keys and its type table disagree. Regenerate with:
 
 ```
-python -m sopuli.config.schema > docs/schemas/sopuli-config-5.6.schema.json
+python -m sopuli.config.schema > docs/schemas/sopuli-config-5.7.schema.json
 ```
 
 `tests/config/test_schema.py` fails when the committed file is not what the model
@@ -4212,7 +4257,7 @@ A schema nothing is pointed at is a file in a directory. The association is made
 from the config file itself, with a comment on the first line:
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.6.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.7.schema.json
 version: 1
 ```
 
@@ -4223,7 +4268,7 @@ description the generator wrote for it, and an unknown key is underlined where i
 was typed.
 
 **The path is relative to the YAML file**, not to the repository. Copy the schema
-next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.6.schema.json`
+next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.7.schema.json`
 is as valid as the form above.
 
 **The `$id` inside the schema is an identifier, not an address.** It reads like a
@@ -4637,4 +4682,4 @@ notices until a rotation.
 | C16 | ~~What does `--vault-token` take? Every document treated it as a step in a chain and none said what an operator types after it~~ | **decided: nothing.** `--vault-token-file PATH` instead, and a bare `--vault-token` is refused. See [ADR-007](../decisions/adr-007-vault-token-flag.md). Reasons: [C16](../decisions/log.md#c16) |
 | C17 | ~~P5 requires confirmation "by default" when a target is `environment: prod` or the blast radius exceeds `max_targets`; §9 forbids a built-in that joins a ratchet. Both are binding and they cannot both hold~~ | **decided: §9 governs, and P5 is reworded** (#294). Reasons: [C17](../decisions/log.md#c17) |
 | C18 | ~~Should the tool tell Kubernetes about a new password, and how?~~ | **decided** (#1702): an application's `kubernetes:` block names the ExternalSecret that ESO refreshes after a promotion (§3). Reasons: [C18](../decisions/log.md#c18) |
-| C19 | Where there is no ESO, should the tool write one key of an existing Kubernetes Secret itself? | open (#1704): the mechanism and the decisions it needs are in #1702, option B |
+| C19 | ~~Where there is no ESO, should the tool write one key of an existing Kubernetes Secret itself?~~ | **decided** (#1704): yes, the `kubernetes:` block's `secret` and `key` (§3). Reasons: [C19](../decisions/log.md#c19) |

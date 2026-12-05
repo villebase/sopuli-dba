@@ -17,7 +17,7 @@ The umbrella issue is #1742. The Oracle parts are these:
 | Part | Issue |
 |---|---|
 | This document | #1743 |
-| The config keys `roles`, `roles_exact` and the Oracle creation attributes | built, in config schema 5.6 (#1744) |
+| The config keys `roles`, `roles_exact` and the Oracle creation attributes | built, in config schema 5.7 (#1744) |
 | The planner, which compares the config with an account and lists the changes | not built (open: #1745) |
 | The Oracle statements and reads | not built (open: #1746) |
 | The deliver-then-DDL step, shared with `account reset-password` | not built (open: #1747) |
@@ -191,7 +191,7 @@ config that loads today keeps loading. The policy is the entry's `policy:`, or
 profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as
-optional keys, a minor bump. Schema 5.6 has `roles`, `roles_exact` and Oracle's
+optional keys, a minor bump. Schema 5.7 has `roles`, `roles_exact` and Oracle's
 three attributes. `../design/01-configuration.md` §3 has the key reference.
 
 ---

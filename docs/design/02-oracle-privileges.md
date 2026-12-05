@@ -1891,9 +1891,11 @@ The run-as account needs these privileges. A DBA's personal account with the
 | `SELECT` on `DBA_ROLES`, `DBA_TABLESPACES` and `DBA_PROFILES` | checking at plan time that each declared role, tablespace and profile exists, which roles `ORACLE_MAINTAINED` marks, and each declared role's `AUTHENTICATION_TYPE`, since a role that a package, the operating system or a directory enables cannot be a default role |
 | `SELECT` on `DBA_USERS`, `DBA_ROLE_PRIVS`, `DBA_SYS_PRIVS`, `DBA_TS_QUOTAS` and `DBA_SEGMENTS` | reading an account: whether it exists, its roles and which are default, its direct privileges, its tablespaces and quotas, and whether it owns segments |
 
-The tool reads `CREATE USER` and `GRANT ANY ROLE` from `SESSION_PRIVS`, as the
-`account_creation` and `role_admin` capabilities (`00-principles.md` P1), so a
-privilege held through a role counts. Without `GRANT ANY ROLE` it reads
+The tool reads `CREATE USER`, `GRANT ANY ROLE` and `ALTER USER` from
+`SESSION_PRIVS`, as the `account_creation`, `role_admin` and
+`account_alteration` capabilities (`00-principles.md` P1), so a privilege held
+through a role counts. Without `ALTER USER`, a run that would change an
+existing account's default roles or attributes is refused at plan time. Without `GRANT ANY ROLE` it reads
 `ADMIN OPTION` on each role from `USER_ROLE_PRIVS`, which counts a direct
 grant only. Neither view needs a grant. Before any statement on an existing
 account, the run reads it as the guardrails of §4 read an account, so the

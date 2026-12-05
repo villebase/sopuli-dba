@@ -27,8 +27,10 @@ build issue. The umbrella issue is #1742. The Oracle parts are these:
 
 Until personal accounts are built, `user apply` refuses a selection that holds
 a `personal_accounts:` entry it would act on, a usage error, exit 2, and names
-the entries. `--application` selects application entries only. A target of
-another product refuses the whole run, exit 5 (§4).
+the entries. `--application` selects application entries only. With
+`--account`, a `profile:` or `role:` entry counts only on a target where an
+application binds the named account. A target of another product refuses the
+whole run, exit 5 (§4).
 
 ---
 
@@ -263,6 +265,10 @@ have:
   as the right to create an account, or to grant or revoke one of the roles
   the run would grant or revoke;
 - a declared role that guardrail check 4 refuses (below);
+- an account that two entries with roles admit, and a `profile:` or `role:`
+  entry with roles that the target cannot resolve, since it could admit any
+  account there. An account the guardrails turn away refuses nothing, as
+  nothing about it changes;
 - a selected target of a product on which `user apply` is not built, with
   `SOPULI-20006`. Nothing runs on any target, so a run never leaves one product
   set up and another not.
@@ -535,7 +541,9 @@ in only if one of them holds `CREATE SESSION`.
 
 **The run-as account** needs `CREATE USER`, `ADMIN OPTION` or `GRANT ANY
 ROLE` for each role the run would grant or revoke, `ALTER USER` for an
-existing account, and reads of the dictionary views. A revoke under
+existing account's default roles and attributes, read as the
+`account_alteration` capability and checked at plan time, and reads of the
+dictionary views. A revoke under
 `roles_exact` needs the same right as a grant, so the plan checks it for each
 role it would revoke, and refuses at plan time where it is missing. `../design/02-oracle-privileges.md` §10 lists them. A
 DBA's personal account with the `DBA` role holds all of them.

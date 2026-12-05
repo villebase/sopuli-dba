@@ -509,9 +509,14 @@ def refuse_if_nobody_to_ask(
 
 
 def refuse_run_as_unattended(
-    targets: Sequence[ExpandedTarget], as_user: str | None, *, attended: bool
+    targets: Sequence[ExpandedTarget],
+    as_user: str | None,
+    *,
+    attended: bool,
+    command: str = "sql run",
 ) -> None:
-    """:func:`refuse_if_nobody_to_ask` for `sql run`'s run-as account (UC-3 §2).
+    """:func:`refuse_if_nobody_to_ask` for `sql run`'s run-as account (UC-3 §2),
+    and `user apply`'s, which ``command`` names in the message.
 
     Asked over the selected targets of a product `sql run` runs on, before any
     connection opens. A ``run_as:`` in the OS keyring on an install without the
@@ -524,7 +529,7 @@ def refuse_run_as_unattended(
     reading = [target for target in targets if run_as_uses_keyring(target, as_user)]
     if reading and not installed(os_keyring.PROVIDES):
         raise ConfigError(
-            f"`sql run` reaches {_named([target.name for target in reading])}, whose "
+            f"`{command}` reaches {_named([target.name for target in reading])}, whose "
             "run_as password is in the OS keyring, and the keyring package is not installed",
             at=run_as_at(reading[0]).key("auth"),
             hint=f"nothing was run; install it with:  {install_hint(os_keyring.EXTRA)}",
@@ -535,7 +540,7 @@ def refuse_run_as_unattended(
     if not asking:
         return
     raise NobodyToAskError(
-        f"`sql run` reaches {_named([target.name for target in asking])}, whose run_as "
+        f"`{command}` reaches {_named([target.name for target in asking])}, whose run_as "
         "password is asked for interactively, and there is nobody here to ask",
         at=run_as_at(asking[0]).key("auth"),
         hint=f"nothing was run; run it from a terminal, or {RUN_AS_UNATTENDED_SOURCES}",

@@ -21,14 +21,18 @@ from click.testing import CliRunner, Result
 from jsonschema import Draft202012Validator
 
 from conftest import WriteConfig
+from sopuli import cli as sopuli_cli
 from sopuli.cli import cli
 from sopuli.config.model import Quota
 from sopuli.driver.protocol import (
+    ACCOUNT_ALTERATION,
     ACCOUNT_CREATION,
+    PROFILE_MANAGEMENT,
     ROLE_ADMIN,
     AuthenticationError,
     DriverError,
     Scope,
+    UnsupportedCapabilityError,
     UserState,
 )
 from sopuli.exit_codes import ExitCode
@@ -36,7 +40,11 @@ from sopuli.output.document import SCHEMA_VERSION
 from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
 from sopuli.secrets import Secret
 from sopuli.store import MemoryStore
-from test_cli_sql_run import FakeSession, exit_of
+from test_cli_sql_run import (
+    FakeSession,
+    exit_of,
+    terminal,  # noqa: F401 -- a fixture
+)
 
 RUN_SCHEMA = json.loads(
     (
@@ -136,14 +144,15 @@ class ProvisionSession(FakeSession):
         self.matching = matching
         self.grant_error = grant_error
         self.vendor_maintained = vendor_maintained
+        self.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN, ACCOUNT_ALTERATION})
+        #: What `accounts_matching` raises, such as a missing capability.
+        self.matching_error: Exception | None = None
         self.created: list[tuple[str, str]] = []
         self.applied: list[Action] = []
         self.observed: list[str] = []
 
     def scope(self) -> Scope:
-        return Scope(
-            type="pdb", read_write=True, capabilities=frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
-        )
+        return Scope(type="pdb", read_write=True, capabilities=self.capabilities)
 
     def observe_account(self, account: str) -> Observed:
         self.observed.append(account)
@@ -170,6 +179,8 @@ class ProvisionSession(FakeSession):
     def accounts_matching(
         self, *, profile: str | None = None, role: str | None = None
     ) -> tuple[str, ...]:
+        if self.matching_error is not None:
+            raise self.matching_error
         return self.matching
 
     def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
@@ -731,3 +742,152 @@ def test_an_interrupt_after_the_create_keeps_what_was_done(
     ]
     assert loaded["summary"]["changed"] == 1
     assert estate["sessions"]["appdb-alpha"].created == [(ACCOUNT, CURRENT)]
+    # The create sent a password, so the connection's encryption is still said.
+    sent = [one for one in loaded["diagnostics"] if one.get("target") == "appdb-alpha"]
+    assert any("a password was sent" in one["message"] for one in sent)
+
+
+# --------------------------------------------------------- the review's ---
+
+
+def test_an_existing_account_change_needs_alter_user(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §7.1: a default-role or attribute step on an existing account
+    needs `ALTER USER`. A create does not, so the missing account's target
+    is not named."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    for target, accounts in (("appdb-alpha", {}), ("appdb-beta", {ACCOUNT: converged(roles=())})):
+        session = ProvisionSession(target, accounts=accounts)
+        session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+        estate["sessions"][target] = session
+
+    result = apply(write_config)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    said = message(result)
+    assert "appdb-beta: acme_app_user: privilege ALTER USER" in said
+    assert "appdb-alpha" not in said
+    assert changed_on(estate, ["appdb-alpha", "appdb-beta"]) == []
+
+
+def test_a_predicate_that_cannot_be_resolved_refuses_naming_it(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A `personal_accounts:` predicate that the target cannot resolve is a
+    plan-time refusal that names it, not a failure part way."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    session = ProvisionSession("appdb-alpha")
+    session.matching_error = UnsupportedCapabilityError(PROFILE_MANAGEMENT, target="appdb-alpha")
+    estate["sessions"]["appdb-alpha"] = session
+
+    result = apply(
+        write_config, "--application", "acme", "--target", "appdb-alpha", config=PREDICATE
+    )
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    said = message(result)
+    assert "acme_hand_role" in said
+    assert "profile_management" in said
+    assert session.changes == []
+
+
+def test_a_skipped_account_does_not_refuse_the_run(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """An account the guardrails turn away is changed in no way, so its
+    ambiguous roles and a second entry's predicate refuse nothing."""
+    held = (RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("acme_app_role", True))
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha",
+        accounts={ACCOUNT: converged(roles=held)},
+        matching=("ACME_APP_USER",),
+        vendor_maintained=True,
+    )
+
+    result = apply(
+        write_config,
+        "--application",
+        "acme",
+        "--target",
+        "appdb-alpha",
+        config=PREDICATE,
+        json_out=True,
+    )
+
+    assert exit_of(result) == ExitCode.FAILURE, result.output
+    assert [row["state"] for row in document(result)["results"]] == ["SKIPPED"]
+
+
+def test_a_create_whose_grant_fails_still_says_run_creds_apply(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """SOPULI-W079 goes on every row whose create was issued."""
+    seed(estate, "appdb-alpha", current=CURRENT, pending=PENDING)
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha",
+        grant_error=DriverError("ORA-01031: insufficient privileges", code="ORA-01031"),
+    )
+
+    result = apply(write_config, "--target", "appdb-alpha", json_out=True)
+
+    (row,) = document(result)["results"]
+    assert row["state"] == "ERROR"
+    assert [one["code"] for one in row["warnings"]] == ["SOPULI-W079"]
+
+
+#: The predicate binds only `appdb-beta`, and `acme` only `appdb-alpha`.
+SPLIT = (
+    PREDICATE.replace("    dsn: db-alpha", "    labels: { tier: app }\n    dsn: db-alpha")
+    .replace("    dsn: db-beta", "    labels: { tier: hr }\n    dsn: db-beta")
+    .replace(
+        "    roles: [acme_app_role]\n",
+        "    roles: [acme_app_role]\n    targets: { match: { tier: app } }\n",
+    )
+    .replace(
+        "  - role: acme_hand_role\n",
+        "  - role: acme_hand_role\n    targets: { match: { tier: hr } }\n",
+    )
+)
+
+
+def test_a_predicate_refuses_account_only_where_the_account_lives(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """`--account` narrows the targets a predicate entry is judged on: it
+    could admit the named account only where an application binds it."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+
+    everything = apply(write_config, config=SPLIT)
+    named = apply(write_config, "--account", ACCOUNT, config=SPLIT)
+
+    assert everything.exit_code == ExitCode.USAGE, everything.output
+    assert named.exit_code == ExitCode.SUCCESS, named.output
+    assert estate["sessions"]["appdb-alpha"].created == [(ACCOUNT, CURRENT)]
+
+
+@pytest.mark.usefixtures("terminal")
+def test_the_plan_is_shown_before_a_run_as_password_is_asked_for(
+    write_config: WriteConfig,
+    estate: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Invariant 8: with `auth: prompt`, the plan comes before the login that
+    asks for the password (#1261)."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    events: list[str] = []
+    monkeypatch.setattr("sopuli.cli._echo_err", lambda text, **_: events.append(text))
+    opened = sopuli_cli._open_sql_session
+
+    def login(target: Any, run: Any, config: Any, as_user: str | None) -> Any:
+        events.append("login")
+        return opened(target, run, config, as_user)
+
+    monkeypatch.setattr("sopuli.cli._open_sql_session", login)
+    config = CONFIG.replace("auth: { method: env, password_env: DBA_ALPHA_PW }", "auth: prompt")
+
+    result = apply(write_config, "--target", "appdb-alpha", config=config)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert events[0].startswith("Plan:"), events
+    assert "login" in events[1:]

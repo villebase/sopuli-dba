@@ -26,7 +26,7 @@ from sopuli.check import ACCOUNT_MISSING, DRIFT, ERROR, IN_SYNC
 from sopuli.config.model import Binding, Config, OracleOptions, declared_roles
 from sopuli.config.selection import select
 from sopuli.driver import guardrails
-from sopuli.driver.protocol import ACCOUNT_CREATION, DriverError
+from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
 from sopuli.exit_codes import ExitCode
 from sopuli.output.document import Error
 from sopuli.provision import (
@@ -173,8 +173,7 @@ def plan_target(
     is not checked further.
     """
     accounts: list[AccountPlan] = []
-    problems: list[str] = []
-    others = _other_rules(session, config, target)
+    others, problems = _other_rules(session, config, target)
     for binding in bindings:
         desired = desired_for(config, binding)
         observed = session.observe_account(binding.account)
@@ -185,6 +184,10 @@ def plan_target(
         accounts.append(
             AccountPlan(binding, desired, observed.exists, actions, findings, refusal=refusal)
         )
+        if refusal is not None:
+            # Turned away and changed in no way, so nothing about its plan can
+            # refuse the run.
+            continue
         here = f"{target}: {binding.account}"
         problems += [
             f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS
@@ -194,9 +197,9 @@ def plan_target(
                 f"{here}: admitted by more than one entry that declares roles "
                 f"(also `personal_accounts:` {others[binding.account.upper()]})"
             )
-        if refusal is not None:
-            continue
-        problems += [f"{here}: {one}" for one in _lacks(session, desired, actions)]
+        problems += [
+            f"{here}: {one}" for one in _lacks(session, desired, actions, exists=observed.exists)
+        ]
     return TargetPlan(target, tuple(accounts), tuple(problems))
 
 
@@ -218,26 +221,38 @@ def _guardrails(
     return "; ".join(refusal.reason for refusal in review.refusals)
 
 
-def _other_rules(session: Any, config: Config, target: str) -> dict[str, str]:
-    """The accounts a `personal_accounts:` predicate with roles admits here.
+def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, str], list[str]]:
+    """The accounts a `personal_accounts:` predicate with roles admits here,
+    and a problem for each predicate the target could not resolve.
 
     Such an account would take its roles from two entries, so the run refuses
     it (UC-4 §3). Only a predicate can overlap an application's account: a
-    name declared twice is refused when the file loads (invariant 5).
+    name declared twice is refused when the file loads (invariant 5). A
+    predicate that cannot be resolved, such as a `profile:` where the session
+    lacks ``profile_management``, could admit any account, so it refuses the
+    run at plan time too, naming the predicate.
     """
     admitted: dict[str, str] = {}
+    problems: list[str] = []
     for rule in config.personal_accounts:
         if not rule.is_predicate or not rule.is_user_apply_entry:
             continue
         if all(expanded.name != target for expanded in select(config, rule.targets)):
             continue
-        names = session.accounts_matching(profile=rule.profile, role=rule.role)
+        try:
+            names = session.accounts_matching(profile=rule.profile, role=rule.role)
+        except DriverError as error:
+            problems.append(
+                f"{target}: `personal_accounts:` {rule.label} could not be resolved, so "
+                f"whether it admits an application's account is not known: {error.message}"
+            )
+            continue
         for name in names:
             admitted.setdefault(str(name).upper(), rule.label)
-    return admitted
+    return admitted, problems
 
 
-def _lacks(session: Any, desired: Desired, actions: Sequence[Action]) -> list[str]:
+def _lacks(session: Any, desired: Desired, actions: Sequence[Action], *, exists: bool) -> list[str]:
     """What the target lacks for this account's steps (UC-4 §4)."""
     grants = frozenset(a.subject for a in actions if a.kind is ActionKind.GRANT)
     revokes = frozenset(a.subject for a in actions if a.kind is ActionKind.REVOKE)
@@ -265,6 +280,9 @@ def _lacks(session: Any, desired: Desired, actions: Sequence[Action]) -> list[st
     scope = session.scope()
     if creates and not scope.supports(ACCOUNT_CREATION):
         lacking.append("privilege CREATE USER")
+    alters = any(a.kind in (ActionKind.DEFAULT_ROLE, ActionKind.ATTRIBUTE) for a in actions)
+    if exists and alters and not scope.supports(ACCOUNT_ALTERATION):
+        lacking.append("privilege ALTER USER")
     if actions and scope.read_write is False:
         lacking.append("a database open read-write")
     return lacking

@@ -433,7 +433,7 @@ client
   odbc_driver       ODBC Driver 18 for SQL Server
 
 TARGET    REACHABLE  SCOPE  CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-free-pdb  yes        pdb    FREEPDB1   READ WRITE  8             none
+free-pdb  yes        pdb    FREEPDB1   READ WRITE  11            none
   free-pdb: the connection is not encrypted, so a password the tool sets crosses it in clear: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
 
 1 note:
@@ -482,7 +482,7 @@ vaults
 
 ...
 TARGET    REACHABLE  SCOPE  CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-free-pdb  yes        pdb    FREEPDB1   READ WRITE  8             none
+free-pdb  yes        pdb    FREEPDB1   READ WRITE  11            none
   free-pdb: the connection is not encrypted, so a password the tool sets crosses it in clear: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
 ```
 

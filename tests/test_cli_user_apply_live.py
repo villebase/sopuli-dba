@@ -33,6 +33,8 @@ ROLE = "ACME_UA_ROLE"
 RUN_AS = "ACME_UA_DBA"
 RUN_AS_PASSWORD = "Run4s-Plover-2208"
 RUN_AS_ENV = "ACME_UA_DBA_PW"
+#: A run-as account with every right `user apply` needs but `ALTER USER`.
+LIMITED = "ACME_UA_LIMITED"
 
 CONFIG = """version: 1
 defaults:
@@ -84,6 +86,7 @@ def estate(live_oracle: Environment, monkeypatch: pytest.MonkeyPatch) -> Iterato
         for statement in (
             f"drop user {ACCOUNT} cascade",
             f"drop user {RUN_AS} cascade",
+            f"drop user {LIMITED} cascade",
             f"drop role {ROLE}",
         ):
             with contextlib.suppress(Exception):  # absent is the ordinary case
@@ -170,3 +173,46 @@ def test_user_apply_creates_and_converges_live(
             [ACCOUNT],
         )
         assert cursor.fetchall() == [(ROLE, "YES")]
+
+
+def test_a_run_as_account_without_alter_user_is_refused_at_plan_time_live(
+    write_config: WriteConfig,
+    live_oracle: Environment,
+    estate: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The account exists and lacks its role, so the run would grant it and
+    check its default roles, which needs `ALTER USER`. The run-as account has
+    `CREATE USER` and `GRANT ANY ROLE` and not that, so the run is refused at
+    plan time, exit 5, and the account is unchanged. Nothing reads the vault."""
+    password = "Limit3d-Avocet-4471"
+    with estate.cursor() as cursor:
+        for statement in (
+            f'create user {ACCOUNT} identified by "Placeholder-Wren-1189"',
+            f'create user {LIMITED} identified by "{password}"',
+            f"grant create session, create user, grant any role, select any dictionary "
+            f"to {LIMITED}",
+        ):
+            cursor.execute(statement)
+    monkeypatch.setenv(RUN_AS_ENV, password)
+    path = write_config(
+        CONFIG.format(
+            run_as=LIMITED.lower(),
+            run_as_env=RUN_AS_ENV,
+            addr="http://127.0.0.1:8200",
+            mount="kv",
+            dsn=live_oracle.dsn,
+            user=USER,
+            account=ACCOUNT.lower(),
+            role=ROLE.lower(),
+        )
+    )
+
+    result = sopuli(path, "user", "apply")
+
+    assert result.exception is not None
+    assert getattr(result.exception, "exit_code", None) == ExitCode.UNSUPPORTED_CAPABILITY
+    assert "privilege ALTER USER" in str(result.exception)
+    with estate.cursor() as cursor:
+        cursor.execute("select count(*) from dba_role_privs where grantee = :1", [ACCOUNT])
+        assert cursor.fetchone() == (0,)

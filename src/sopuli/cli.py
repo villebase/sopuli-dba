@@ -6946,7 +6946,9 @@ def user_apply_command(
     bindings = list(config.bindings)
     reached = _targets_of(config, bindings)
     _refuse_unbuilt(reached)
-    refuse_run_as_unattended(reached, as_user, attended=run.prompt is not None)
+    refuse_run_as_unattended(
+        reached, as_user, attended=run.prompt is not None, command="user apply"
+    )
     plan = plan_builder.build(config, intent=_user_apply_intent(config, bindings))
     refuse_if_over_limit(run.resolved, plan.blast_radius, action=action)
     _record_plan(
@@ -6963,6 +6965,12 @@ def user_apply_command(
     demand = _refuse_unconfirmable(
         plan, run, action=action, confirmed=confirm, noun="account", show=False
     )
+    if any(run_as_prompts(target, as_user) for target in reached):
+        # A password is asked for at the logins below, so the operator sees
+        # what the run is about before typing it (invariant 8, #1261). This is
+        # the plan as the config gives it; the steps follow once the accounts
+        # are read.
+        _show_plan(plan, run, noun="account")
 
     connections = sql_run.connect_all(
         replace(config, expanded_targets=tuple(reached)),
@@ -6987,6 +6995,9 @@ def user_apply_command(
         document.plan_text = "\n\n".join(
             [render_plan(plan, noun="account"), user_apply_view.render_steps(planned)]
         )
+        # A question shows the plan with its steps, even where the plan as the
+        # config gives it was shown before a password was typed.
+        document.plan_shown = False
         _ask_environments(plan, run, demand, action=action, noun="account")
         try:
             for one in sorted(connections, key=lambda each: each.target.name):
@@ -7008,25 +7019,24 @@ def user_apply_command(
                         into=done,
                     )
                 finally:
+                    # Before anything else, an interrupt included: a create
+                    # issued here sent a password over this connection.
                     results += done
-                if any(
-                    step.kind == "create" and step.applied for row in done for step in row.steps
-                ):
-                    sent.append((name, one.session.scope().encryption))
+                    if any(_created(row) for row in done):
+                        sent.append((name, one.session.scope().encryption))
         except BaseException:
             # Ctrl-C part way: an account may already be created, so what was
             # done is kept on the document before the interrupt goes on, as
             # `sql run --write` keeps its outcomes.
+            _note_rotations(results, notes)
             document.results = [user_apply_view.build_result(row) for row in results]
             document.summary = user_apply_view.summarise(results)
+            document.diagnostics.extend(encryption_diagnostics(sent))
             raise
     finally:
         sql_run.close_all(connections)
 
-    for row in results:
-        note = notes.get((row.target, row.account.upper()))
-        if note is not None and row.state in (user_apply.CREATED, check_states.ACCOUNT_MISSING):
-            row.notes.append(note)
+    _note_rotations(results, notes)
     document.results = [user_apply_view.build_result(row) for row in results]
     clear = encryption_diagnostics(sent)
     document.diagnostics.extend(clear)
@@ -7036,6 +7046,25 @@ def user_apply_command(
     )
     body = user_apply_view.render(results, preview=run.dry_run)
     return "\n".join([f"{document.plan_text}\n\n{body}", *told])
+
+
+def _created(row: user_apply.AccountResult) -> bool:
+    """Whether the run issued this account's create."""
+    return any(step.kind == "create" and step.applied for step in row.steps)
+
+
+def _note_rotations(
+    results: Sequence[user_apply.AccountResult], notes: Mapping[tuple[str, str], str]
+) -> None:
+    """``SOPULI-W079`` on each account created, or that a dry run would
+    create, while its application has a `pending` staged, whatever happened
+    to its later steps (UC-4 §5.1)."""
+    for row in results:
+        note = notes.get((row.target, row.account.upper()))
+        if note is None or note in row.notes:
+            continue
+        if _created(row) or row.state == check_states.ACCOUNT_MISSING:
+            row.notes.append(note)
 
 
 def _with_planned_intent(
@@ -7065,22 +7094,25 @@ def _refuse_personal_user_apply(config: Config, selection: Selection) -> None:
 
     Decided from the command line and the config alone, before anything
     connects (UC-4 §4). `--application` selects application entries only. A
-    named entry is left out where `--account` names none of its accounts.
+    named entry is left out where `--account` names none of its accounts. With
+    `--account`, a predicate entry counts only on a target where an application
+    binds the named account, since the predicate could admit it only there.
     """
     if selection.applications:
         return
-    on = {
-        target.name
-        for target in filter_estate(
-            config, replace(selection, accounts=(), applications=())
-        ).expanded_targets
-    }
+    targets_only = replace(selection, accounts=(), applications=())
+    on = {target.name for target in filter_estate(config, targets_only).expanded_targets}
+    lives = on
+    if selection.accounts:
+        narrowed = filter_estate(config, replace(selection, applications=()))
+        lives = {target.name for target in narrowed.expanded_targets}
     wanted = {account.upper() for account in selection.accounts}
     found = []
     for rule in config.personal_accounts:
         if not rule.is_user_apply_entry:
             continue
-        if not any(target.name in on for target in select_targets(config, rule.targets)):
+        where = lives if rule.is_predicate else on
+        if not any(target.name in where for target in select_targets(config, rule.targets)):
             continue
         if wanted and rule.accounts and not wanted & {name.upper() for name in rule.accounts}:
             continue

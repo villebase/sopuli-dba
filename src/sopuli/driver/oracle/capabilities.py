@@ -43,6 +43,7 @@ from sopuli.config.model import TargetOracle
 from sopuli.driver import protocol
 from sopuli.driver.oracle.errors import from_error
 from sopuli.driver.protocol import (
+    ACCOUNT_ALTERATION,
     ACCOUNT_CREATION,
     ACCOUNT_LOCK_STATE,
     CAPABILITIES,
@@ -137,6 +138,7 @@ PROBES: dict[str, str] = {
     # on one role is read per declared role at plan time, not here.
     ACCOUNT_CREATION: "select count(*) from session_privs where privilege = 'CREATE USER'",
     ROLE_ADMIN: "select count(*) from session_privs where privilege = 'GRANT ANY ROLE'",
+    ACCOUNT_ALTERATION: "select count(*) from session_privs where privilege = 'ALTER USER'",
 }
 
 #: Capabilities with nothing to ask, and why.

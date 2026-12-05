@@ -162,6 +162,8 @@ def connect_all(
     """
     env = os.environ if env is None else env
     targets = config.expanded_targets
+    # The words a refusal uses for the command, so `sql run`'s stay as they were.
+    words = _Words.of(command)
     refused: dict[str, Error] = {}
     supported: list[ExpandedTarget] = []
     for target in targets:
@@ -170,9 +172,9 @@ def connect_all(
         except DriverNotImplementedError as error:
             refused[target.name] = finding(error)
             continue
-        refuse_service_account(target, as_user, env=env)
+        refuse_service_account(target, as_user, env=env, doing=words.doing)
         supported.append(target)
-    refuse_run_as_unattended(supported, as_user, attended=attended)
+    refuse_run_as_unattended(supported, as_user, attended=attended, command=words.name)
 
     connections: list[Connection] = []
     # Each user whose typed password a target refused, by upper(), with the
@@ -198,6 +200,7 @@ def connect_all(
                 finding=finding,
                 env=env,
                 need_identity=need_identity,
+                words=words,
             )
             if typed and one.login_refused:
                 refused_typed[who.upper()] = (who, target.name)
@@ -206,6 +209,25 @@ def connect_all(
         close_all(connections)
         raise
     return connections
+
+
+@dataclass(frozen=True)
+class _Words:
+    """How the run-as refusals name a command that connects as `sql run` does."""
+
+    #: The command as typed, such as ``sql run``.
+    name: str
+    #: What the run would do as the account, after "would".
+    doing: str
+    #: What the refusal says did not happen.
+    nothing_done: str
+
+    @classmethod
+    def of(cls, command: str) -> _Words:
+        if command == COMMAND:
+            return cls("sql run", "run statements", "No statement ran on any target")
+        name = command.replace(".", " ")
+        return cls(name, f"run `{name}`", "Nothing was changed on any target")
 
 
 def _not_attempted(target: ExpandedTarget, who: str, user: str, refused_on: str) -> Connection:
@@ -234,6 +256,7 @@ def _connect(
     finding: Finding,
     env: Mapping[str, str],
     need_identity: bool,
+    words: _Words,
 ) -> Connection:
     """One target's connection, its session user checked, and its identity
     read where ``need_identity`` asks."""
@@ -254,7 +277,13 @@ def _connect(
         user = session.session_user()
         current = session.current_user()
         refuse_session_user(
-            target, user, as_user, env=env, current_user=current, member_of=session.member_of
+            target,
+            user,
+            as_user,
+            env=env,
+            current_user=current,
+            member_of=session.member_of,
+            nothing_done=words.nothing_done,
         )
         identity = session.database_identity() if need_identity else None
     except DriverNotImplementedError as error:

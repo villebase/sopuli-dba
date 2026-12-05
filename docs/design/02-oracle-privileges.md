@@ -1468,7 +1468,7 @@ row.
 
 | Surface | Finding | Action |
 |---|---|---|
-| `V$SQL`, `V$SQLAREA`, `V$SQLSTATS`, `GV$SQL`: the `CREATE/ALTER USER` statement itself | **No cursor for the DDL exists**, from 12.2.0.1.0 on: not masked, absent. This holds for DDL sent by a client and for DDL run with `EXECUTE IMMEDIATE`. **11.2.0.2.0 differs**: `V$SQL` has no cursor, but `V$SQLSTATS` keeps its own copy of the text, and the copy outlives the cursor. 12.1 is not measured | 11.2: documented, not warned about and not refused (P8, above). Elsewhere: nothing to do. Re-run the probe on every release claimed as supported: this is retention behaviour, not a documented guarantee, and that is how 11.2 came to differ |
+| `V$SQL`, `V$SQLAREA`, `V$SQLSTATS`, `GV$SQL`: the `CREATE/ALTER USER` statement itself | **No cursor for the DDL exists**, from 12.2.0.1.0 on: not masked, absent. This holds for DDL sent by a client and for DDL run with `EXECUTE IMMEDIATE`. `user apply`'s `CREATE USER`, with its tablespaces and quota in the same statement, leaves none either; that is measured on 23.26.3.0.0 only, and the probe has not run it on other releases. **11.2.0.2.0 differs**: `V$SQL` has no cursor, but `V$SQLSTATS` keeps its own copy of the text, and the copy outlives the cursor. 12.1 is not measured | 11.2: documented, not warned about and not refused (P8, above). Elsewhere: nothing to do. Re-run the probe on every release claimed as supported: this is retention behaviour, not a documented guarantee, and that is how 11.2 came to differ |
 | **An anonymous PL/SQL block that carries the password as a literal** | **leaks in full** into `V$SQL`, `V$SQLAREA`, `V$SQLSTATS`, `GV$SQL` and `V$DB_OBJECT_CACHE`. Oracle's protection is keyed to the `CREATE/ALTER USER` statement. A block that contains one is an ordinary block, and Oracle keeps its text verbatim | **The tool never builds one.** It issues `ALTER USER` directly (invariant 13) |
 | Unified audit `SQL_TEXT` | **masked to `IDENTIFIED BY *` when the record is written.** Masked in the base table `AUDSYS.AUD$UNIFIED` as well as in `UNIFIED_AUDIT_TRAIL` | Keep checking the base table, not only the view. Masking only in the view could be bypassed by anyone with `SELECT ANY DICTIONARY` |
 | AWR: `DBA_HIST_SQLTEXT` | **The PL/SQL block reaches it** (unverified: ddl-text-awr). On 19.32.0.0.0 with the Diagnostics Pack, one root snapshot at flush level `ALL` captured the block verbatim into `DBA_HIST_SQLTEXT` and `AWR_ROOT_SQLTEXT`. The plain `ALTER USER` did not reach it, because it has no cursor. That DB system keeps AWR for 8 days, so the block's literal outlives a shared-pool flush and stays on disk for a week. On a busy system the block may not rank among a snapshot's top SQL; that makes capture less likely, not impossible. `sql/oracle/10_awr_snapshot_probe.sql` takes the snapshot | Invariant 13 again, on the longest-lived surface. Still open: whether 11.2's kept `ALTER USER` reaches AWR. No 11.2 with the pack is available |
@@ -1890,6 +1890,12 @@ The run-as account needs these privileges. A DBA's personal account with the
 | `ALTER USER` | changing an existing account: its default roles, its tablespaces, its quota and its profile |
 | `SELECT` on `DBA_ROLES`, `DBA_TABLESPACES` and `DBA_PROFILES` | checking at plan time that each declared role, tablespace and profile exists, which roles `ORACLE_MAINTAINED` marks, and each declared role's `AUTHENTICATION_TYPE`, since a role that a package, the operating system or a directory enables cannot be a default role |
 | `SELECT` on `DBA_USERS`, `DBA_ROLE_PRIVS`, `DBA_SYS_PRIVS`, `DBA_TS_QUOTAS` and `DBA_SEGMENTS` | reading an account: whether it exists, its roles and which are default, its direct privileges, its tablespaces and quotas, and whether it owns segments |
+
+The tool reads `CREATE USER` and `GRANT ANY ROLE` from `SESSION_PRIVS`, as the
+`account_creation` and `role_admin` capabilities (`00-principles.md` P1), so a
+privilege held through a role counts. Without `GRANT ANY ROLE` it reads
+`ADMIN OPTION` on each role from `USER_ROLE_PRIVS`, which counts a direct
+grant only. Neither view needs a grant.
 
 A run-as account that lacks one of these, for the account or role it needs it
 for, refuses the run at plan time with exit 5, and the message names the

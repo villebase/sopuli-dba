@@ -78,6 +78,9 @@ from sopuli.driver.oracle.errors import INSTALL_SCRIPT, from_error, statement_ti
 from sopuli.driver.oracle.grants import survey_grants
 from sopuli.driver.oracle.limits import resolve as resolve_limit
 from sopuli.driver.oracle.privileges import CDB_ROOT, audit
+from sopuli.driver.oracle.provisioning import holds_role, statement_for
+from sopuli.driver.oracle.provisioning import missing as missing_for_provisioning
+from sopuli.driver.oracle.provisioning import observe as observe_provisioned
 from sopuli.driver.oracle.rollover import alter_profile_ddl, is_enabled
 from sopuli.driver.oracle.statements import (
     COMMON_PREFIX,
@@ -85,6 +88,8 @@ from sopuli.driver.oracle.statements import (
     Statement,
     alter_user_password,
     alter_user_profile,
+    create_user,
+    default_roles,
     expire_password,
     finish_rollover,
     lock_account,
@@ -109,6 +114,7 @@ from sopuli.driver.oracle.verifier import (
     compare,
 )
 from sopuli.driver.protocol import (
+    ACCOUNT_CREATION,
     ACCOUNT_LOCK,
     ACCOUNT_LOCK_STATE,
     ACCOUNT_UNLOCK,
@@ -122,6 +128,7 @@ from sopuli.driver.protocol import (
     PASSWORD_ROLLOVER,
     PASSWORD_SET,
     PROFILE_MANAGEMENT,
+    ROLE_ADMIN,
     ROLE_LOOKUP,
     ROLLOVER_FINISH,
     SKIPPED,
@@ -153,6 +160,7 @@ from sopuli.driver.survey import SurveyedAccount
 from sopuli.exit_codes import ExitCode
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
+from sopuli.provision import Action, ActionKind, Desired, Observed, default_roles_after
 from sopuli.secrets import Secret
 from sopuli.sql.guard import RowGuard
 from sopuli.sql.statement import Statement as RunStatement
@@ -168,6 +176,11 @@ LOB_LIMIT = 4000
 IDENTITY_QUERY = (
     "SELECT SYS_CONTEXT('USERENV', 'DB_UNIQUE_NAME'), SYS_CONTEXT('USERENV', 'CON_NAME') FROM dual"
 )
+
+
+def _upper(name: str | None) -> Identifier | None:
+    """A config name as UC-4 spells it in a statement: upper-cased, or ``None``."""
+    return None if name is None else Identifier(name.upper())
 
 
 def _is_closed(connection: Any) -> bool:
@@ -707,6 +720,100 @@ class OracleSession(ClosesConnection):
         )
         with traced_cursor(self.connection) as cursor:
             return resolve_role(cursor, role)
+
+    # ------------------------------------------------ UC-4's Provisioner ---
+
+    def observe_account(self, account: str) -> Observed:
+        """``account`` as `user apply` plans from it
+        (:func:`~sopuli.driver.oracle.provisioning.observe`)."""
+        with traced_cursor(self.connection) as cursor:
+            return observe_provisioned(cursor, account, target=self.target.name)
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+    ) -> tuple[str, ...]:
+        """What this target lacks for the run
+        (:func:`~sopuli.driver.oracle.provisioning.missing`). ``GRANT ANY
+        ROLE``, the ``role_admin`` capability, stands in for ``ADMIN OPTION``
+        on each role."""
+        role_admin = self.scope().supports(ROLE_ADMIN)
+        with traced_cursor(self.connection) as cursor:
+            return missing_for_provisioning(
+                cursor,
+                roles=roles,
+                revokes=revokes,
+                profile=profile,
+                tablespaces=tablespaces,
+                role_admin=role_admin,
+            )
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        """``CREATE USER`` with ``desired``'s attributes, in upper case (UC-4 §7.1).
+
+        Issued directly, with ``password=True``, as :meth:`set_password` issues
+        its statement. The names are upper-cased, the spelling the plan's
+        checks found them by. ``account_creation`` is required here as well as
+        at plan time, as a backstop.
+        """
+        require_read_write(self.scope(), target=self.target.name)
+        require_capability(
+            self.scope(),
+            ACCOUNT_CREATION,
+            target=self.target.name,
+            hint="the run-as account needs CREATE USER (02-oracle-privileges.md section 10)",
+        )
+        statement = create_user(
+            Identifier(account.upper()),
+            secret,
+            scope=self.scope(),
+            limit=self.byte_limit(),
+            profile=_upper(desired.profile),
+            default_tablespace=_upper(desired.default_tablespace),
+            temporary_tablespace=_upper(desired.temporary_tablespace),
+            quotas=tuple((Identifier(q.tablespace.upper()), q.limit) for q in desired.quotas),
+        )
+        self._issue(statement, password=True)
+
+    def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
+        """Run one planned step on an existing account; ``True`` if a statement went.
+
+        A ``default_role`` step, valued or conditional, re-reads the account
+        first, so the list is the one the grants left
+        (:func:`~sopuli.provision.default_roles_after`). Where that returns
+        nothing, no statement is issued and the step reports ``False``. A
+        revoke names the role in the held spelling the plan carries. Where the
+        account no longer holds it, the target state is reached already, and
+        the step reports ``False`` with no statement.
+        """
+        if action.kind is ActionKind.CREATE:
+            raise ValueError("a create goes through create_account")
+        require_read_write(self.scope(), target=self.target.name)
+        with traced_cursor(self.connection) as cursor:
+            spelling = resolve_name(cursor, account)
+        if spelling is None:
+            raise DriverError(
+                f'account "{account}" does not exist on this target',
+                hint="it was dropped after the plan read it; run `user apply` again",
+            )
+        name = Identifier(spelling)
+        if action.kind is ActionKind.DEFAULT_ROLE:
+            roles = default_roles_after(desired, self.observe_account(account))
+            if roles is None:
+                return False
+            names = tuple(Identifier(role) for role in roles)
+            self._issue(default_roles(name, names, scope=self.scope()))
+            return True
+        if action.kind is ActionKind.REVOKE:
+            with traced_cursor(self.connection) as cursor:
+                if not holds_role(cursor, spelling, action.subject):
+                    return False
+        self._issue(statement_for(action, name, scope=self.scope()))
+        return True
 
     def accounts_matching(
         self, *, profile: str | None = None, role: str | None = None

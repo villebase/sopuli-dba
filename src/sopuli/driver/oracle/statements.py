@@ -53,6 +53,7 @@ from sopuli.config import charsets
 from sopuli.driver.protocol import DriverError, Scope
 from sopuli.exit_codes import ExitCode
 from sopuli.passwords import ByteLimit
+from sopuli.provision import quota_bytes
 from sopuli.secrets import REDACTED, Secret
 
 #: What a common user's name starts with in a CDB. Oracle's default, and
@@ -536,6 +537,132 @@ def expire_password(account: Identifier, *, scope: Scope) -> Statement:
     """
     clause = container_clause(account, scope)
     text = f"ALTER USER {account.quoted()} PASSWORD EXPIRE{clause}"
+    return Statement(text, redacted=text)
+
+
+#: A quota as :func:`create_user` and :func:`alter_user_attributes` take it:
+#: the tablespace as the dictionary spells it, and the limit as the config
+#: writes it, such as ``unlimited``, ``10M`` or ``1048576``.
+QuotaClause = tuple[Identifier, str]
+
+
+def _quota_limit(limit: str) -> str:
+    """``limit`` as it goes in a ``QUOTA`` clause, or a refusal.
+
+    :func:`sopuli.provision.quota_bytes` decides what a limit is: digits with an
+    optional ``K``, ``M``, ``G`` or ``T``, or ``unlimited``. Nothing else reaches
+    the statement, so a limit cannot carry more SQL.
+    """
+    try:
+        size = quota_bytes(limit)
+    except ValueError:
+        raise IdentifierError(
+            f"the quota limit {limit!r} is not a size",
+            hint="write a number of bytes, a number with K, M, G or T, or unlimited",
+        ) from None
+    return "UNLIMITED" if size is None else limit.strip().upper()
+
+
+def _quota_clauses(quotas: tuple[QuotaClause, ...]) -> str:
+    return "".join(f" QUOTA {_quota_limit(limit)} ON {ts.quoted()}" for ts, limit in quotas)
+
+
+def _tablespace_clauses(
+    default_tablespace: Identifier | None, temporary_tablespace: Identifier | None
+) -> str:
+    text = ""
+    if default_tablespace is not None:
+        text += f" DEFAULT TABLESPACE {default_tablespace.quoted()}"
+    if temporary_tablespace is not None:
+        text += f" TEMPORARY TABLESPACE {temporary_tablespace.quoted()}"
+    return text
+
+
+def create_user(
+    account: Identifier,
+    secret: Secret,
+    *,
+    scope: Scope,
+    limit: ByteLimit,
+    profile: Identifier | None,
+    default_tablespace: Identifier | None,
+    temporary_tablespace: Identifier | None,
+    quotas: tuple[QuotaClause, ...],
+) -> Statement:
+    """``CREATE USER "…" IDENTIFIED BY "…"`` with its attributes (UC-4 §7.1).
+
+    Built as :func:`alter_user_password` is: the password must pass
+    :func:`admissible` (invariant 11), the statement is issued directly and
+    never inside a block (invariant 13), and every string form of it is the
+    redacted one, ``IDENTIFIED BY ***``. The attributes go in the same
+    statement, so a new account never exists without them. The container
+    clause goes last, as Oracle requires.
+    """
+    admissible(secret, limit)
+    clause = container_clause(account, scope)
+    attributes = _tablespace_clauses(default_tablespace, temporary_tablespace)
+    attributes += _quota_clauses(quotas)
+    if profile is not None:
+        attributes += f" PROFILE {profile.quoted()}"
+    identifier = account.quoted()
+
+    return Statement(
+        f'CREATE USER {identifier} IDENTIFIED BY "{secret.reveal()}"{attributes}{clause}',
+        redacted=f"CREATE USER {identifier} IDENTIFIED BY {REDACTED}{attributes}{clause}",
+        secret=secret,
+    )
+
+
+def grant_role(role: Identifier, account: Identifier, *, scope: Scope) -> Statement:
+    """``GRANT "role" TO "account"``. A ``C##`` account in the root gets
+    ``CONTAINER=ALL``, as its ``ALTER USER`` does."""
+    clause = container_clause(account, scope)
+    text = f"GRANT {role.quoted()} TO {account.quoted()}{clause}"
+    return Statement(text, redacted=text)
+
+
+def revoke_role(role: Identifier, account: Identifier, *, scope: Scope) -> Statement:
+    """``REVOKE "role" FROM "account"``, for ``roles_exact``."""
+    clause = container_clause(account, scope)
+    text = f"REVOKE {role.quoted()} FROM {account.quoted()}{clause}"
+    return Statement(text, redacted=text)
+
+
+def default_roles(account: Identifier, roles: tuple[Identifier, ...], *, scope: Scope) -> Statement:
+    """``ALTER USER "…" DEFAULT ROLE "a", "b"``.
+
+    The statement replaces the whole default set, so ``roles`` is the full set
+    the account must have (:func:`sopuli.provision.default_roles_after`). An
+    empty list is refused: ``DEFAULT ROLE`` with nothing after it is a syntax
+    error, and ``NONE`` would turn off every role.
+    """
+    if not roles:
+        raise ValueError("default_roles needs at least one role")
+    clause = container_clause(account, scope)
+    names = ", ".join(role.quoted() for role in roles)
+    text = f"ALTER USER {account.quoted()} DEFAULT ROLE {names}{clause}"
+    return Statement(text, redacted=text)
+
+
+def alter_user_attributes(
+    account: Identifier,
+    *,
+    scope: Scope,
+    default_tablespace: Identifier | None = None,
+    temporary_tablespace: Identifier | None = None,
+    quotas: tuple[QuotaClause, ...] = (),
+) -> Statement:
+    """``ALTER USER "…"`` with a tablespace or a quota, on an existing account.
+
+    The profile has its own statement, :func:`alter_user_profile`, as UC-1
+    assigns it. Nothing secret is in it; it is issued directly all the same.
+    """
+    attributes = _tablespace_clauses(default_tablespace, temporary_tablespace)
+    attributes += _quota_clauses(quotas)
+    if not attributes:
+        raise ValueError("alter_user_attributes needs at least one attribute")
+    clause = container_clause(account, scope)
+    text = f"ALTER USER {account.quoted()}{attributes}{clause}"
     return Statement(text, redacted=text)
 
 

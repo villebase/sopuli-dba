@@ -43,6 +43,7 @@ from sopuli.config.model import TargetOracle
 from sopuli.driver import protocol
 from sopuli.driver.oracle.errors import from_error
 from sopuli.driver.protocol import (
+    ACCOUNT_CREATION,
     ACCOUNT_LOCK_STATE,
     CAPABILITIES,
     COMMON_USERS,
@@ -55,6 +56,7 @@ from sopuli.driver.protocol import (
     PASSWORD_REUSE_POLICY,
     PASSWORD_ROLLOVER,
     PROFILE_MANAGEMENT,
+    ROLE_ADMIN,
     ROLE_LOOKUP,
     UNKNOWN,
     Cursor,
@@ -130,6 +132,11 @@ PROBES: dict[str, str] = {
         "select count(*) from dba_profiles where resource_name = 'PASSWORD_REUSE_MAX'"
     ),
     ROLE_LOOKUP: "select count(*) from dba_roles where rownum = 1",
+    # UC-4 (02-oracle-privileges.md §10). SESSION_PRIVS needs no grant and sees
+    # a privilege held through a role, as the DBA role holds both. ADMIN OPTION
+    # on one role is read per declared role at plan time, not here.
+    ACCOUNT_CREATION: "select count(*) from session_privs where privilege = 'CREATE USER'",
+    ROLE_ADMIN: "select count(*) from session_privs where privilege = 'GRANT ANY ROLE'",
 }
 
 #: Capabilities with nothing to ask, and why.

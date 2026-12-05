@@ -1380,11 +1380,15 @@ each product's create statement and what the run-as account needs. These entries
 that section does not know yet. Each product's build answers its own entries
 before it relies on them.
 
-- `unverified` `uc4-oracle-create-text` (#1746) — **What does Oracle keep of
+- `verified` `uc4-oracle-create-text` (#1746) — **What does Oracle keep of
   `CREATE USER … IDENTIFIED BY`?**
-  Not run. Gate 2's probe issues `ALTER USER` only, so the results of
-  `ddl-text-versions` are for that statement. Open: run the probe's searches
-  after a `CREATE USER` on the tier-1 release, and name the release.
+  Nothing in the shared pool, as for `ALTER USER`. After a `CREATE USER` with
+  its tablespaces, quota and profile, no row of `V$SQL`, `V$SQLAREA` or
+  `V$SQLSTATS` names the account: the statement leaves no cursor.
+  `tests/driver/test_oracle_provision_live.py` searches the three views after a
+  create, binding the account's name only. Measured on the tier-1 release only;
+  gate 2's probe still issues `ALTER USER` alone, so `ddl-text-versions` is
+  about that statement.
 - `unverified` `uc4-pg-create-text` — **Does `CREATE ROLE … LOGIN PASSWORD
   'SCRAM-SHA-256$…'` leave only the verifier in the server log,
   `pg_stat_statements` and `pg_stat_activity`?**

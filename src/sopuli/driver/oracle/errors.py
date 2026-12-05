@@ -79,6 +79,8 @@ CLIENT_LIBRARY = "client_library"
 WALLET = "wallet"
 CALL_TIMEOUT = "call_timeout"
 READ_ONLY_VIOLATION = "read_only_violation"
+NAME_IN_USE = "name_in_use"
+MISSING_OBJECT = "missing_object"
 UNKNOWN = "unknown"
 
 #: Run-document states a code implies on its own. Spelled here as strings and
@@ -191,6 +193,60 @@ RULES: dict[str, _Rule] = {
             "the statement needs a read-write transaction: it changes data or locks "
             "rows, as SELECT ... FOR UPDATE does. `sql run` runs a SELECT or WITH "
             "query in a read-only one"
+        ),
+    ),
+    # Added for `user apply` (UC-4 §7.1), and worded for any command, since this
+    # table is shared. `user apply` checks each role, profile and tablespace at
+    # plan time, so there these arrive only where the database changed after
+    # the plan read it.
+    "ORA-01920": _Rule(
+        NAME_IN_USE,
+        "config",
+        exit_code=ExitCode.CONFIG_INVALID,
+        hint=(
+            "the account's name is already taken by another user or a role on this target; "
+            "declare a name that is free, or drop or rename what holds it"
+        ),
+    ),
+    "ORA-01919": _Rule(
+        MISSING_OBJECT,
+        "database",
+        hint=(
+            "the role does not exist on this target, or the session cannot see it; "
+            "check its name in DBA_ROLES, create it, or name one that exists"
+        ),
+    ),
+    "ORA-01924": _Rule(
+        MISSING_OBJECT,
+        "database",
+        hint=(
+            "the role is not granted to that account, or does not exist on this target; "
+            "DBA_ROLE_PRIVS shows what the account holds"
+        ),
+    ),
+    "ORA-00959": _Rule(
+        MISSING_OBJECT,
+        "database",
+        hint=(
+            "the tablespace does not exist on this target, or the session cannot see it; "
+            "check its name in DBA_TABLESPACES, or name one that exists"
+        ),
+    ),
+    "ORA-02380": _Rule(
+        MISSING_OBJECT,
+        "database",
+        hint=(
+            "the profile does not exist on this target, or the session cannot see it; "
+            "sopuli never creates a profile (Q4), so create it by hand or name one "
+            "that exists"
+        ),
+    ),
+    "ORA-01932": _Rule(
+        INSUFFICIENT_PRIVILEGE,
+        "authorization",
+        hint=(
+            "the run-as account needs ADMIN OPTION on this role, or GRANT ANY ROLE, to "
+            "grant or revoke it (02-oracle-privileges.md section 10)"
         ),
     ),
     "ORA-65040": _Rule(

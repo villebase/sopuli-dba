@@ -115,6 +115,7 @@ def build_bindings(config: Config) -> tuple[Binding, ...]:
     check_stages_do_not_collide(bindings, config, where=where)
     _check_one_policy_per_password(bindings, where=where)
     _check_one_password_per_secret_key(bindings, where=where)
+    _check_no_secret_key_under_eso(bindings, where=where)
     return tuple(bindings)
 
 
@@ -213,6 +214,41 @@ def _check_one_password_per_secret_key(
             hint=(
                 "give each password a key of its own, such as one with `{account}` or "
                 "`{tenant}` in it"
+            ),
+        )
+
+
+def _check_no_secret_key_under_eso(
+    bindings: Sequence[Binding], *, where: Mapping[str | None, KeyPath]
+) -> None:
+    """A Secret the tool writes is not named like an ExternalSecret (C19).
+
+    One block cannot name both forms (:mod:`sopuli.config.kubernetes`). Two
+    entries could: one names ExternalSecret `acme-db`, the other a key of
+    Secret `acme-db` in the same context and namespace. ESO writes a Secret
+    named after its ExternalSecret unless the manifest says otherwise, and it
+    would put its own value back over the tool's write. The file cannot show
+    the manifest, so the same name is refused as the likely case.
+    """
+    external = {
+        (ref.context, ref.namespace, ref.name): binding
+        for binding in bindings
+        if (ref := binding.external_secret) is not None
+    }
+    for binding in bindings:
+        key = binding.kubernetes_secret
+        if key is None:
+            continue
+        other = external.get((key.context, key.namespace, key.name))
+        if other is None:
+            continue
+        raise ConfigError(
+            f"Secret {key.namespace}/{key.name} on context {key.context!r} is also the "
+            f"name of an ExternalSecret, in {_declared_in(other, binding)}",
+            at=where.get(binding.application, ROOT),
+            hint=(
+                "ESO writes a Secret named after its ExternalSecret, and would put its own "
+                "value back over the tool's write. Name a Secret that ESO does not manage"
             ),
         )
 

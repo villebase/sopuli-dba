@@ -898,13 +898,17 @@ After expansion, `namespace` must be a DNS-1123 label, and `external_secret`
 and `secret` DNS-1123 subdomains, the names Kubernetes accepts: lowercase
 letters, digits and `-` (and `.` between the parts of a name). `{account}`
 rarely fits, because an account name usually has `_`. A `key` may hold
-letters, digits, `-`, `_` and `.`, so `{account}` fits there. A context may be
+letters, digits, `-`, `_` and `.`, so `{account}` fits there, but it may not be
+`.` or `..` or start with `..`. A context may be
 any printable name that does not start with `-` or start or end with a space.
 
 One key of one Secret holds one password. Bindings that share a password, such
 as one account on several targets with no target label in its ref, may name
 the same key. Two bindings that name it with two passwords are refused when the
-file is read, because each promotion would overwrite the other's.
+file is read, because each promotion would overwrite the other's. A Secret
+with the same context, namespace and name as an ExternalSecret that another
+entry names is refused too: ESO writes a Secret named after its ExternalSecret
+unless its manifest says otherwise, and would undo the tool's write.
 
 A refusal about the block as a whole, such as a missing key, names the target
 and points at the first block that applies to it, the entry's or an override's.

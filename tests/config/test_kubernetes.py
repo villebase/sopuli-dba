@@ -274,6 +274,9 @@ def test_an_override_cannot_turn_an_external_secret_into_a_secret() -> None:
         ("key", "db password"),
         ("key", "db/password"),
         ("key", "x" * 254),
+        ("key", "."),
+        ("key", ".."),
+        ("key", "..password"),
     ],
 )
 def test_a_secret_name_or_key_kubernetes_refuses_is_refused(key: str, value: str) -> None:
@@ -281,6 +284,43 @@ def test_a_secret_name_or_key_kubernetes_refuses_is_refused(key: str, value: str
 
     assert "Kubernetes accepts" in str(error)
     assert str(error.at) == f"applications[0].kubernetes.{key}"
+
+
+def test_a_secret_named_like_another_entrys_external_secret_is_refused() -> None:
+    """ESO writes a Secret named after its ExternalSecret by default, and would
+    undo the tool's write."""
+    entries = [
+        {
+            "name": "acme",
+            "accounts": ["acme_web_user"],
+            "secret_template": "tenants/{tenant}#DB_CREDENTIALS/{account}",
+            "kubernetes": BLOCK,
+        },
+        {
+            "name": "acme-api",
+            "accounts": ["acme_api_user"],
+            "secret_template": "tenants/{tenant}#DB_CREDENTIALS/{account}",
+            "kubernetes": {**SECRET_BLOCK, "key": "api"},
+        },
+    ]
+    document = {
+        "version": 1,
+        "vaults": VAULTS,
+        "target_sets": {"appdb": APPDB},
+        "applications": entries,
+    }
+
+    with pytest.raises(ConfigError) as caught:
+        build_config(document)
+
+    assert "is also the name of an ExternalSecret" in str(caught.value)
+
+
+def test_a_key_may_start_with_one_dot() -> None:
+    resolved = secret_refs(kubernetes={**SECRET_BLOCK, "key": ".password"})
+
+    assert resolved["appdb-dev-alpha"] is not None
+    assert resolved["appdb-dev-alpha"].key == ".password"
 
 
 def test_a_key_may_hold_capitals_dots_and_underscores() -> None:

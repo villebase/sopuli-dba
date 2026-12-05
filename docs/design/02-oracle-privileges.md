@@ -1001,8 +1001,8 @@ account's password alone.
 | `SELECT ANY DICTIONARY` | includes `SYS.USER$` and everything else. If hash mode is wanted, grant `READ ON SYS.USER$` alone |
 | `DBA`, `PDB_DBA`, `CDB_DBA` | the tool needs `ALTER USER`, not a role that carries a hundred other privileges |
 | `SYSDBA` / `SYSOPER` | no operation of the tool needs them |
-| `ALTER PROFILE` | no credential-sync verb edits a profile (UC-1 Q4). A profile is shared, so editing one reaches accounts nobody selected, and the config's account whitelist (invariant 5) cannot limit that. The tool reports the DDL that enables password rollover instead, and `doctor --check-privileges` reports this privilege if the service account holds it. Whether UC-4 may create and alter profiles is its own question; it would be a privilege of a principal UC-4 defines, not of this grant set |
-| `CREATE USER` / `DROP USER` | creating and dropping accounts is outside UC-1 |
+| `ALTER PROFILE` | no credential-sync verb edits a profile (UC-1 Q4). A profile is shared, so editing one reaches accounts nobody selected, and the config's account whitelist (invariant 5) cannot limit that. The tool reports the DDL that enables password rollover instead, and `doctor --check-privileges` reports this privilege if the service account holds it. UC-4 never creates or alters a profile either: `user apply` assigns one ([#1743](../decisions/log.md#1743)) |
+| `CREATE USER` / `DROP USER` | creating and dropping accounts is outside UC-1. UC-4 creates accounts as the run-as account, never as the service account (§10) |
 | `ALTER SYSTEM`, `GRANT ANY *`, `BECOME USER` | no operation needs them |
 | `AUDIT_VIEWER`, `AUDIT_ADMIN` | both read every account's audit records, including what the trail holds about the DBAs. `AUDIT_ADMIN` can also disable the audit policies that a reset's `audited` value reports on. The check needs only `READ` on two policy views and, in mixed mode, `SELECT` on `V$PARAMETER` (§2) |
 | `EXECUTE ON DBMS_LOCK` | `00-principles.md` P5's advisory lock is in the vault, not the database (UC-1 Q2). A session-scoped database lock does not solve the problem: a stalled run's session is still alive, so its lock blocks others while its plan goes stale. A fencing token, checked again before every change, does solve it, and it needs nothing from the database |
@@ -1384,8 +1384,7 @@ ALTER USER "ORDERS_APP" IDENTIFIED BY "<generated>";
   profile and never edit one, because a profile is shared and editing it reaches
   accounts nobody selected (§3, UC-1 Q4). `alter_profile_ddl()` in
   `driver/oracle/rollover.py` builds the statement only as text in a message,
-  for an operator to run. If UC-4 needs to author profiles, it needs a grant
-  this set does not include, and a principal of its own.
+  for an operator to run. UC-4 does not author profiles either (§10).
 - **The built statement redacts itself.** It carries a password, so it is as
   sensitive as one. Every string form of it is `ALTER USER "X" IDENTIFIED BY
   ***`, which is also what `--dry-run` prints. The plaintext is reachable only
@@ -1865,3 +1864,35 @@ names in `run_as:`. The usual choice is the DBA's personal account.
   user, because the tool never opens a connection with `admin:` to learn one.
 - ADR-001 is unchanged. The service account still holds `ALTER USER` and
   nothing else, and §3 still lists what it must never hold.
+
+---
+
+## 10. What `user apply` needs (UC-4)
+
+UC-4's `user apply` (`../use-cases/uc-04-user-provisioning.md`) creates the
+declared accounts that are missing, and grants them their declared roles. It
+connects as the run-as account, as UC-3 does (§9), and never as the service
+account.
+
+- **The service account gains nothing.** UC-4 adds no grant to it, and
+  `00_install.sql` does not change. ADR-001 is unchanged.
+- **UC-4 never creates or alters a profile.** It assigns the profile that the
+  policy's `account.profile` names, at the create or with `ALTER USER …
+  PROFILE`, as UC-1 does.
+
+The run-as account needs these privileges. A DBA's personal account with the
+`DBA` role holds all of them.
+
+| Privilege | What it is for |
+|---|---|
+| `CREATE USER` | creating an account, with its default and temporary tablespace, its quota and its profile in the same statement |
+| `ADMIN OPTION` on each role the run grants or revokes, or `GRANT ANY ROLE` | granting a declared role, and, with `roles_exact`, revoking a role granted by hand. A revoke needs the same right as a grant, so the plan checks it for each role it would revoke as well as each it would grant |
+| `ALTER USER` | changing an existing account: its default roles, its tablespaces, its quota and its profile |
+| `SELECT` on `DBA_ROLES`, `DBA_TABLESPACES` and `DBA_PROFILES` | checking at plan time that each declared role, tablespace and profile exists, which roles `ORACLE_MAINTAINED` marks, and each declared role's `AUTHENTICATION_TYPE`, since a role that a package, the operating system or a directory enables cannot be a default role |
+| `SELECT` on `DBA_USERS`, `DBA_ROLE_PRIVS`, `DBA_SYS_PRIVS`, `DBA_TS_QUOTAS` and `DBA_SEGMENTS` | reading an account: whether it exists, its roles and which are default, its direct privileges, its tablespaces and quotas, and whether it owns segments |
+
+A run-as account that lacks one of these, for the account or role it needs it
+for, refuses the run at plan time with exit 5, and the message names the
+target and the privilege (invariant 4). Creating a common user, `C##…`, with
+`CONTAINER=ALL` needs `CREATE USER` granted commonly, as §2 says of the
+service account's `ALTER USER`.

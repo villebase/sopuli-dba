@@ -201,7 +201,8 @@ would do the wrong thing:
   safety design is the ordering of `pending` → `current`. A handover has no
   `current`.
 
-**Non-goals.** Creating, dropping or granting accounts (UC-4). Application
+**Non-goals.** Creating accounts and granting their roles
+([UC-4](uc-04-user-provisioning.md)). Dropping accounts. Application
 accounts (UC-1). A person changing their own password through the tool: an owner
 who knows their password changes it without the tool (§5). Keeping any copy of
 the password as a record of it.
@@ -1902,11 +1903,14 @@ the id of the deleted item. 1Password returns no expiry with the link, so
 ### 6.7 Reusable by UC-4
 
 The abstraction is a **delivery method that takes a value and a recipient**. It is
-not a property of resetting a password. UC-4's onboarding hands a person a first
-credential, which is the same operation for a different reason. So `delivery:` is
-specified here, under UC-2, but it is not named for it, and nothing in the block
-refers to a reset. A method needs the value, the account, the target and a notify
-channel. It must never need to know *why*.
+not a property of resetting a password. UC-4's `user apply` is the caller it was
+built for: it hands a new personal account its first password, which is the same
+operation for a different reason
+([`uc-04-user-provisioning.md`](uc-04-user-provisioning.md) §5.2). So
+`delivery:` is specified here, under UC-2, but it is not named for it, and
+nothing in the block refers to a reset. A method needs the value, the account,
+the target and a notify channel. It must never need to know *why*. The caller
+writes UC-2 §3.1's record, not the method.
 
 That constrains the implementation: a method that reached for the reset record
 (§3), or for `seen` or `expired`, would not work when called by a use case that

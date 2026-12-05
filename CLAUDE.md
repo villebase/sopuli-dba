@@ -40,6 +40,7 @@ so. That is a design decision, not an implementation detail.
 | `docs/use-cases/uc-01-app-credential-sync.md` | application credentials: `creds generate`, `apply`, `check`, `rotate` |
 | `docs/use-cases/uc-02-personal-account-passwords.md` | personal accounts: `account` verbs, password reset, delivery methods |
 | `docs/use-cases/uc-03-run-statement.md` | `sql run`: one statement across many targets. UC-3 is built on Oracle (#1662, #1663), PostgreSQL (#1689), MySQL and MariaDB (#1712), and SQL Server (#1727) |
+| `docs/use-cases/uc-04-user-provisioning.md` | `user apply`: creating declared accounts and granting their roles, as the run-as account. UC-4 is specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server, and not built (#1742) |
 | `docs/use-cases/uc-05-fleet-reports.md` | the `report` commands, the only commands that list the accounts the config does not declare on their own |
 | `docs/measurements.md` | quoting or adding a result measured on an Oracle release |
 | `docs/decisions/log.md` | why a decision was made, and what was rejected |
@@ -130,8 +131,10 @@ detail.
    grants decide, and DDL is refused, so a write cannot change an account
    ([#1658](docs/decisions/log.md#1658)). A personal account may be declared
    by a predicate over a profile or role; a mutating verb then still requires
-   the account named on the command line. A name may not be declared twice.
-   One database user on one target is bound to one place, in one spelling: two
+   the account named on the command line. `user apply` (UC-4) creates only an
+   account that an entry names in `accounts:`, never one a predicate would
+   admit ([#1742](docs/decisions/log.md#1742)). A name may not be declared
+   twice. One database user on one target is bound to one place, in one spelling: two
    application entries that bind it to different places, or spell it two ways,
    are refused, with names compared by `upper()`. One exception is accepted, on
    MariaDB: once per staged `pending` and target, the login after a change may

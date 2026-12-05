@@ -1241,9 +1241,10 @@ the prefix. Such an entry has `declared: true` and
   is a minor bump. A three-valued string in its place would be a rename, which
   is major, and every consumer would pay for a question none of them asked.
 - **`declared_by` is not an enum**, unlike `state`. A later use case may claim
-  another prefix: UC-4 hands accounts over through the same delivery
-  abstraction (UC-2 §6.7). A consumer that switched on two values would break on
-  a third, instead of treating it as "not mine".
+  another prefix. UC-4 hands a new account over through the same delivery
+  abstraction (UC-2 §6.7), and writes UC-2's own record under
+  `reset_records:`, so it claims none. A consumer that switched on two values
+  would break on a third, instead of treating it as "not mine".
 
 A **fourth array was rejected.** `held` and `found` are separate because one
 field would mean different things in each. Nothing like that happens here: every
@@ -3718,8 +3719,8 @@ three:
   **declined**. `creds.promote` was removed under this rule, because UC-1 §4
   says there is no `creds promote` and there will not be one. `admin.install`
   was removed in 1.37, because [#655](../decisions/log.md#655) declined
-  `admin install`. UC-4 may install the service account, but with a verb of its
-  own, not this one. A slot for something that might arrive is honest. A branch
+  `admin install`. UC-4 does not install the service account either
+  ([#1743](../decisions/log.md#1743)). A slot for something that might arrive is honest. A branch
   nothing can ever reach is not.
 
 **Renaming a property that a released build emits is major**, with no

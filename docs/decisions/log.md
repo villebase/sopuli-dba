@@ -918,6 +918,8 @@ the register.
   would run, and runs none. It may assign a profile to an account, but it never
   creates or alters one. Whether UC-4 may create or alter profiles is a question
   for UC-4, and would need a privilege outside this grant set.
+  [#1743](#1743) later decided it: UC-4 never creates or alters a profile
+  either, and `user apply` assigns the policy's `account.profile`.
 - **Why:** A profile is shared. Changing one affects accounts nobody selected,
   and invariant 5 cannot limit that, because the configuration lists accounts,
   not profiles.
@@ -967,6 +969,8 @@ the register.
 - **Decided:** 2026-10-03, #615
 - **Question:** Can `creds apply` create an account that does not exist?
 - **Decision:** No. Creating accounts is provisioning, which is UC-4.
+  [#1742](#1742) later decided UC-4's verb: `user apply` creates a declared
+  account, as the run-as account.
 - **Why:** UC-1 manages the passwords of accounts that already exist. Creating
   one is provisioning, and `CREATE USER` is outside the service account's grant
   set (`02-oracle-privileges.md` §3).
@@ -1065,7 +1069,8 @@ the register.
   - `creds`: every `creds` verb means the vault is master. One noun for both
     sync and handover makes `--help` and the run document's verb ambiguous.
   - `user`: the natural noun for UC-4's account provisioning. Taking it now
-    forces UC-4 to share it or to pick a worse one.
+    forces UC-4 to share it or to pick a worse one. [#1742](#1742) later took
+    it for UC-4's `user apply`.
   - `password` or `handover`: `password` reads as a synonym for `creds`, and
     `handover` is unfamiliar to a DBA.
 
@@ -1553,7 +1558,9 @@ the register.
 - **Question:** UC-1 §5 listed default and temporary tablespace as account
   attributes. Does `apply` set them?
 - **Decision:** No. Tablespaces belong to provisioning, UC-4, with account
-  creation (Q8).
+  creation (Q8). [#1743](#1743) later decided it: `user apply` sets them when
+  it creates an account, and on an account that owns segments it reports a
+  changed default tablespace and does not change it.
 - **Why:** `ALTER USER … DEFAULT TABLESPACE` moves no existing segment. During a
   credential rotation it looks done and is half done. During provisioning, the
   account has no objects yet, so it is simply part of creating one.
@@ -2259,7 +2266,8 @@ the register.
   declined and no build ever emitted it, so the removal is minor
   (`03-json-output.md` §8). UC-4 decides whether provisioning covers installing
   the service account. If it does, that is a UC-4 verb with its own name, and
-  adding it to the enum is a minor bump.
+  adding it to the enum is a minor bump. [#1743](#1743) later decided it:
+  UC-4 does not install the service account.
 - **Why:** The command would add the most by generating the service account's
   password and writing it to the vault first. That is also the expensive part.
   It needs a credential the tool otherwise never holds, SYSDBA or an
@@ -6983,3 +6991,155 @@ the register.
   Q3: a new `mssql: { database: }` key (B), which can still be added later as
   an optional key. Q4: refusing `IMPERSONATE` (B). Q5: refusing `OPENQUERY`,
   `OPENROWSET` and `OPENDATASOURCE` (B).
+
+## #1742
+
+- **Decided:** 2026-12-05, #1742
+- **Question:** four questions before UC-4, user provisioning, is specified.
+  Q1: which verb creates a declared account that is missing and grants its
+  roles? Q2: what happens to a role the account holds that the config does
+  not list, and what may be revoked? Q3: which account does the tool connect
+  as? Q4: does UC-4 remove accounts?
+- **Decision:** the maintainer's.
+  - Q1: one convergent verb, `user apply`. It creates a missing account,
+    grants each missing declared role, revokes extra roles where the entry
+    asks, and sets the creation attributes, in one plan. A second run reports
+    `changed: false`. Roles already exist: the tool never creates, alters or
+    drops a role, and never grants a privilege to one.
+  - Q2: add only by default. An extra role is kept and reported.
+    `roles_exact: true` on an entry revokes extra roles, but only those
+    granted by hand: a built-in role, such as Oracle's `CONNECT` or
+    PostgreSQL's `pg_*` roles, is never revoked, and a privilege granted
+    directly to the account is reported and never revoked.
+  - Q3: the run-as account, `run_as:` or `--as`, as `sql run` uses. UC-3's
+    refusal of the service account applies unchanged. The service account
+    gains nothing.
+  - Q4: create only. No account is dropped or locked.
+  UC-4 is specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server, and
+  built on Oracle first, then PostgreSQL.
+- **Why:** Q1: one plan says what an account still lacks, and a new account is
+  set up in one run. `creds apply` already shows the shape, and the `user`
+  noun was kept free for UC-4 (H3). Q2: add only cannot take away what a DBA
+  granted for a reason the config does not record; an estate that wants the
+  config to be the whole set asks for it per entry. Revoking a built-in role,
+  or a direct privilege such as `CREATE SESSION`, is the easiest way to lock an
+  account out. Q3: nothing new is installed, the audit names the DBA, and the
+  run-as account usually holds the privileges already. Giving them to the
+  service account would break ADR-001. Q4: people are locked with UC-2's
+  `account suspend` and dropped by hand, and a drop cannot be undone.
+- **Rejected:**
+  - Q1: two verbs, `user create` and `user grant`: a new account needs two
+    runs, and the first leaves it with no roles. `creds apply --create` and an
+    `account create`: `creds apply` runs as the service account, often on a
+    schedule, and creating needs the run-as account; two principals in one
+    verb confuse its plan, its audit and ADR-001.
+  - Q2: exact for applications and add only for people, as a default per
+    kind. Revoking direct privileges too, with a check that the account keeps
+    a way to log in: possible later. Revoking everything not listed, built-in
+    roles included: the easiest way to lock an account out.
+  - Q3: a dedicated provisioning account: possible later, and nothing built
+    now has to change for it. Both the run-as account and a dedicated one:
+    not now.
+  - Q4: locking and revoking an entry marked `state: retired`: possible
+    later. Dropping an entry marked `state: absent`: not planned.
+
+## #1743
+
+- **Decided:** 2026-12-05, #1743
+- **Question:** the rest of UC-4's design, after #1742: profiles, the service
+  account's install, a missing role, profile or tablespace, each kind of
+  account's first password, when a role counts as granted, a default
+  tablespace on an account with data, whether `user apply` takes `--force`,
+  a declared role that guardrail check 4 refuses, and the PostgreSQL run-as
+  role.
+- **Decision:**
+  1. Profiles are assigned, never created or altered. The profile comes only
+     from the bound policy's `account.profile`, which `creds apply` already
+     assigns. UC-4 adds no profile key. A predicate's `profile:` keeps its
+     meaning.
+  2. UC-4 does not install the tool's service account. [#655](#655) stands: a
+     DBA runs `sql/oracle/00_install.sql`.
+  3. A declared role, profile or tablespace that a target does not have
+     refuses the run at plan time, before anything is created anywhere.
+  4. An application account's first password is the vault's `current`. A
+     missing `current` refuses a create, and the message names `creds generate
+     --promote`; `user apply` never seeds it. While the application has a
+     staged `pending`, a create still goes ahead with `current`, and the
+     result tells the operator to run `creds apply`, which sets `pending` on
+     the new account and confirms it.
+  5. A personal account is created only on an unseen delivery path, never
+     `manual`. The create follows UC-2's unseen reset: deliver, then create;
+     the password is not expired; the same metadata record and lock.
+  6. A declared role counts as granted only when it is in effect at logon:
+     on Oracle, MySQL and MariaDB, a default role.
+  7. On Oracle, a changed default tablespace on an existing account that owns
+     segments is reported, and not made.
+  8. The keys `roles`, `roles_exact` and the per-product attributes belong to
+     an entry, not to an account, as C4 requires.
+  9. `user apply` takes no `--force`. The guardrail checks of
+     `02-oracle-privileges.md` §4 apply to an existing account, and the run
+     cannot waive them.
+  10. The maintainer's: a declared role that guardrail check 4 refuses, such
+      as `DBA`, `PDB_DBA`, `CDB_DBA` or `AUDIT_ADMIN`, is always refused at
+      plan time, exit 5. Nothing waives it. UC-4 never hands out an
+      administrative role.
+  11. The maintainer's: on PostgreSQL the run-as role for `user apply` is a
+      role with `CREATEROLE` that is not a superuser, with `ADMIN OPTION` on
+      each role it grants or revokes. A superuser is refused.
+- **Why:** 1: one source means `creds apply` and `user apply` can never undo
+  each other, and Q4's reason, that a profile is shared, holds for UC-4 too.
+  2: with no provisioning principal, nothing in UC-4 would hold `SYSDBA`.
+  3: invariant 4 says a command that needs an unavailable capability fails at
+  plan time, so the command refuses as a whole and changes nothing anywhere.
+  That also keeps a fleet from ending half set up: a refusal on the twentieth
+  target after nineteen creates leaves an estate half provisioned, as
+  [#301](#301) found for a profile. 4: `user apply` never
+  writes the vault, so there is no order to choose between a vault write and
+  `CREATE USER`, the problem #655 named. Refusing a create during a rotation
+  would leave the two verbs waiting on each other: the promotion waits for
+  every declared target to confirm `pending` (UC-1 §5), and a missing account
+  cannot confirm. Created with `current`, the account takes `pending` at the
+  next `creds apply`, so invariant 7 holds. 5: a new account has no owner locked out at
+  the DBA's desk, so the seen path's reason does not apply. Delivering first
+  means a failed create leaves no one locked out. No expiry also avoids
+  PostgreSQL's missing expiry and SQL Server's `MUST_CHANGE`, which a `HASHED`
+  value cannot carry. The record and the lock let a later reset see the
+  account's history. 6: a role that is granted and not in effect gives the
+  account nothing at logon, so reporting it as done would be false.
+  7: `ALTER USER … DEFAULT TABLESPACE` moves no segment, so on an account with
+  data it is a half-change ([#303](#303)). 8: C4 refused per-account
+  exceptions, and a second entry costs nothing to write. 9: elsewhere
+  `--force` waives checks 2 to 5 and 7 so that a DBA can rotate an unusual
+  account's password ([P3](#p3)). Here it would let a role be granted to, or
+  revoked from, `SYS`, an account that holds `DBA`, or the tool's own, which
+  is rare enough for a DBA to do by hand, and a waiver would let one wrong
+  config line do it. The plan-time refusals are invariant 4's, and invariant
+  5's whitelist is never waived, so a flag would have nothing else to waive.
+  10: an account that holds such a role is one check 4 then refuses for
+  every other verb, and provisioning should not make administrators.
+  11: the tool refuses a superuser everywhere else
+  (`02-postgres-privileges.md` §1), and from 16 `CREATEROLE` with `ADMIN
+  OPTION` reaches only the roles it is given.
+- **Rejected:**
+  - 1: a `profile:` key on the entry: a second source that `creds apply` would
+    undo. Creating or altering profiles in UC-4: a profile is shared.
+  - 3: refusing only that target and running the others: the run would leave
+    the estate half set up by design.
+  - 4: drawing a password and seeding `current`: it makes `user apply` a
+    second writer of the vault, with the ordering problem #655 named.
+    Refusing a create while a `pending` is staged: neither the create nor
+    the promotion could then finish.
+  - 5: the seen path for a create: it shows a DBA a working password for an
+    account whose owner is not waiting. Expiring the first password: two
+    products cannot carry it.
+  - 6: counting a granted role whatever its state: the account would not have
+    the privileges the config says it has.
+  - 7: changing the default tablespace anyway: the account's data stays where
+    it was, and nothing in the output would say so.
+  - 9: a `--force` that waives checks 2 to 5 and 7 and the plan-time
+    refusals: the refusals are invariant 4's, and the checks guard the
+    accounts a mistaken config line must not reach.
+  - 10: granting such a role, or leaving the question open with a refusal
+    until it was decided.
+  - 11: a superuser run-as role, as `sql run` allows: it holds every
+    privilege, so nothing would limit what one wrong config line reaches.

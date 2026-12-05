@@ -45,6 +45,7 @@ on which Oracle release, and what it showed.
 | [design/04-testing.md](design/04-testing.md) | What can and cannot be containerised, capability-driven matrix, tiering, fault injection, release gates |
 | [use-cases/uc-01-app-credential-sync.md](use-cases/uc-01-app-credential-sync.md) | UC-1: application DB account credentials, vault as master — `generate` / `apply` / `check` / `rotate` |
 | [use-cases/uc-02-personal-account-passwords.md](use-cases/uc-02-personal-account-passwords.md) | UC-2: a person's own database account — the `account` verbs, password reset, the reset record, and delivery methods |
+| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; not built |
 | [use-cases/uc-05-fleet-reports.md](use-cases/uc-05-fleet-reports.md) | UC-5: read-only reports across a fleet — accounts, privileges and rotation history. Built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server |
 | [workflow.md](workflow.md) | Binding: branching (`issue-<n>-<slug>`, no long-lived integration branch), Conventional Commits, release-please and the 0.x policy |
 | [measurements.md](measurements.md) | What ran on which Oracle release, when, and what it showed: the one place for release-by-release results |
@@ -1372,6 +1373,62 @@ The probes are in `sql/mssql/`, and the matrix of 2019, 2022 and 2025 is the
   and `fn_my_permissions`. `sql/mssql/17_statement_run_probe.py` measures
   it.
 
+### User provisioning (UC-4)
+
+UC-4 §7 ([the document](use-cases/uc-04-user-provisioning.md)) specifies
+each product's create statement and what the run-as account needs. These entries are what
+that section does not know yet. Each product's build answers its own entries
+before it relies on them.
+
+- `unverified` `uc4-oracle-create-text` (#1746) — **What does Oracle keep of
+  `CREATE USER … IDENTIFIED BY`?**
+  Not run. Gate 2's probe issues `ALTER USER` only, so the results of
+  `ddl-text-versions` are for that statement. Open: run the probe's searches
+  after a `CREATE USER` on the tier-1 release, and name the release.
+- `unverified` `uc4-pg-create-text` — **Does `CREATE ROLE … LOGIN PASSWORD
+  'SCRAM-SHA-256$…'` leave only the verifier in the server log,
+  `pg_stat_statements` and `pg_stat_activity`?**
+  Not run. `pg-password-text` measured `ALTER ROLE … PASSWORD` only.
+- `unverified` `uc4-pg-run-as-grants` — **What does a run-as role need to
+  create a login role, grant it a role, and revoke a membership another role
+  granted?**
+  Not run. `CREATEROLE` creates a role, and from 16 a grant needs `ADMIN
+  OPTION` on the role granted (`design/02-postgres-privileges.md` §1). Open:
+  whether that is all, on 13 to 18, and what `REVOKE` needs for a membership
+  that another role granted.
+- `unverified` `uc4-mysql-create-text` — **What does MySQL keep of `CREATE
+  USER … IDENTIFIED WITH caching_sha2_password AS 0x…`?**
+  Not run. The probes measured `ALTER USER` with a hash, and a `CREATE USER`
+  that root sent with a password.
+- `unverified` `uc4-mysql-run-as-grants` — **What does a run-as account need
+  to create an account, grant it a role, and set its default roles?**
+  Not run. Open: whether `SET DEFAULT ROLE` for another account needs more
+  than `CREATE USER`, and whether `WITH ADMIN OPTION` on a role is enough to
+  grant it without `ROLE_ADMIN`.
+- `unverified` `uc4-mariadb-create-text` — **What does MariaDB keep of
+  `CREATE USER … IDENTIFIED VIA <plugin> USING '<value>'`?**
+  Not run. `sql/mariadb/01_password_text_probe.py` measured `CREATE USER …
+  IDENTIFIED BY`, which every log keeps as sent, and `ALTER USER … IDENTIFIED
+  VIA`, which none keeps.
+- `unverified` `uc4-mariadb-default-role` — **Can a MariaDB account have more
+  than one default role?**
+  Not run. MariaDB's documentation gives `SET DEFAULT ROLE` one role. UC-4 §7.4
+  refuses an entry that declares more than one role for a MariaDB target on
+  that reading.
+- `unverified` `uc4-mariadb-run-as-grants` — **What does a run-as account need
+  to create an account, grant it a role, and set its default role?**
+  Not run. Open: whether `SET DEFAULT ROLE … FOR` another account needs more
+  than `CREATE USER`.
+- `unverified` `uc4-mssql-create-text` — **What does SQL Server keep of
+  `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`?**
+  Not run for the create. The server takes the statement (HV3), and for
+  `ALTER LOGIN … HASHED` a server audit's `BATCH_COMPLETED_GROUP` keeps the
+  last half of the value's hex digits (`design/02-mssql-privileges.md` §6.1).
+- `unverified` `uc4-mssql-run-as-grants` — **What does a run-as login need to
+  create a login, a user in each database, and a role membership there?**
+  Not run. Open: the permissions in each database, and how a session that
+  lands in `master` creates a user in another database.
+
 ### Vault
 
 - `verified` `vault-cas-conflict` (#103, #104) — **What does a real Vault's
@@ -1552,7 +1609,8 @@ No 1Password store exists. These answer #1193, whether one could. The probe is
 ## Next use cases
 
 UC-5 has a document and is built. UC-3 has a document and is built on
-Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. The others are not specified. Each has
+Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. UC-4 has a document and is
+not built. UC-1b is not specified. Each has
 a number so that work deferred from a
 specified use case can name where it goes. A number does not change once it is
 written down, because documents, issues and pull requests cite it. A new use case
@@ -1579,35 +1637,19 @@ every target and rolls back. Each target returns its own result.
 
 ### UC-4 — user provisioning
 
-Creating and dropping accounts, and what an account needs in order to exist:
-grants, roles, quotas, profiles, and default and temporary tablespaces.
+Create the declared accounts that are missing, grant them their declared
+roles, and set the attributes an account gets at creation.
+[UC-4](use-cases/uc-04-user-provisioning.md) specifies it as `user apply`, on
+Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. **UC-4 is not built**
+(open: #1742). The build starts with Oracle, then PostgreSQL.
 
-UC-1 does none of this. A missing account is `ACCOUNT_MISSING`, a state to
-report, not a failure to recover from. Invariant 5 makes the config a whitelist
-of what may be touched, not a list of what should exist.
-
-UC-1 assigns a profile (#301) and never creates or alters one. Q4 (#88) decided
-this, because `ALTER PROFILE` changes a shared object and so reaches accounts
-nobody selected. That reason does not apply in the same way to provisioning,
-where a profile is written on purpose. So whether this use case may issue
-`CREATE PROFILE` and `ALTER PROFILE` is an open question of its own, and #88
-does not decide it. #88 does decide that the credential-sync verbs never do it.
-If the answer here is yes, the privilege belongs to a principal this use case
-defines, not to UC-1's service account.
-
-*Deferred to it:* Q8 (`apply` does not create a missing account), the creating
-and altering of profiles, UC-1 §5's default and temporary tablespace
-attribute (#303), and how the tool's own service account is installed (#655).
-
-`ALTER USER … DEFAULT TABLESPACE` moves no existing segment, so during a
-rotation it is a half-change that looks complete. During provisioning the
-account has no objects yet, so it is simply part of creating the account.
-
-Installing the service account is provisioning too, and it needs SYSDBA or an
-equivalent account, which the tool otherwise never holds. A DBA runs
-`sql/oracle/00_install.sql` for it. [#655](decisions/log.md#655) declined an
-`admin install` command. This use case decides whether provisioning covers the
-install, and in what form.
+UC-4 answers what UC-1 left to it. `creds apply` still creates no account
+(Q8); `user apply` does, as the run-as account, never as the service account.
+The default and temporary tablespace (#303) are UC-4 attributes. UC-4 never
+creates or alters a profile: it assigns the policy's `account.profile`, as
+UC-1 does. It does not install the tool's service account: a DBA runs
+`sql/oracle/00_install.sql` ([#655](decisions/log.md#655)). The reasons are in
+[#1742](decisions/log.md#1742) and [#1743](decisions/log.md#1743).
 
 ### UC-5 — account, privilege and rotation reports across a fleet
 

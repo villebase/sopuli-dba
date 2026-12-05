@@ -717,8 +717,8 @@ sopuli creds apply --application acme
    database is open read-write, and the version and capabilities are as
    expected.
 3. Verify that the account exists, and read its state: locked, profile,
-   verifiers. A missing account is `ACCOUNT_MISSING`. The tool does not create it
-   (Q8).
+   verifiers. A missing account is `ACCOUNT_MISSING`. `creds apply` does not
+   create it (Q8). UC-4's `user apply` does, and is not built (open: #1748).
 4. Change the password (§6 has the Oracle statement). Where the server refuses
    the *value*, because of a verify function or a reuse rule, and the tool drew
    the staged password (`origin: generated`, §3), draw another, write it to the
@@ -1096,10 +1096,10 @@ selected. `02-oracle-privileges.md` §3 keeps that privilege off the service
 account. Where `--strategy rollover` needs a profile with a rollover time, the
 tool *reports* the `ALTER PROFILE` an operator would run, and never issues it.
 `creds finish-rollover` alters no profile either: on Oracle it ends the window
-with `ALTER USER … EXPIRE PASSWORD ROLLOVER PERIOD`. Creating and
-altering profiles belongs to UC-4, provisioning (see the roadmap in
-`docs/README.md`). There a profile is part of making an account exist. Whether
-UC-4 alters profiles is open there; Q4 does not decide it.
+with `ALTER USER … EXPIRE PASSWORD ROLLOVER PERIOD`. UC-4, provisioning,
+never creates or alters a profile either: its `user apply` gives a new account
+the profile this policy names
+([`uc-04-user-provisioning.md`](uc-04-user-provisioning.md) §3).
 
 **A profile the target does not have is a pre-flight finding, not an
 `ORA-02380` half way through.** Which profiles exist is a property of each
@@ -1169,7 +1169,8 @@ Two neighbouring operations are often confused with it:
 
 ### Why tablespaces are not an attribute
 
-Default and temporary tablespace belong to UC-4, provisioning. Reasons and
+Default and temporary tablespace belong to UC-4, provisioning
+([`uc-04-user-provisioning.md`](uc-04-user-provisioning.md) §7.1). Reasons and
 rejected options: [#303](../decisions/log.md#303).
 
 **`ALTER USER … DEFAULT TABLESPACE` moves no existing segment.** The account's

@@ -91,6 +91,24 @@ def render_plan(plan: Plan, *, noun: str = "change", secret_column: bool = True)
             f"  ExternalSecret {namespace}/{name} on context {context}"
             for context, namespace, name in refreshed
         )
+    written = sorted(
+        {
+            (
+                unit.kubernetes_secret["context"],
+                unit.kubernetes_secret["namespace"],
+                unit.kubernetes_secret["name"],
+                unit.kubernetes_secret["key"],
+            )
+            for unit in plan.units
+            if unit.kubernetes_secret is not None
+        }
+    )
+    if written:
+        lines.extend(["", "After a promotion, these Secret keys are set to `current`:"])
+        lines.extend(
+            f"  key {key!r} of Secret {namespace}/{name} on context {context}"
+            for context, namespace, name, key in written
+        )
     return "\n".join(lines)
 
 

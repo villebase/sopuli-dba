@@ -926,8 +926,19 @@ current directory, and uses the operator's own kubeconfig, so the tool needs no
 cluster credential. The kubeconfig needs `get` and `patch` on the named
 ExternalSecrets ([kubernetes-eso.md](../scenarios/kubernetes-eso.md) §5). A failure is `SOPULI-W078`,
 and the exit code does not change. `--dry-run` lists each ExternalSecret under the plan, and
-`config show --resolved` shows it beside each binding. The block was added in
-config schema 5.5 (#1705), and `secret` and `key` in 5.6 (#1704).
+`config show --resolved` shows it beside each binding.
+
+With `secret` and `key`, the tool sets that key of the Secret to the
+document's `current` after the promotion instead, with `kubectl get` and
+`kubectl replace`, the Secret on stdin (UC-1 §5, C19). It never creates the
+Secret or the key, and it writes only a key that is empty or holds the
+account's `current` or `previous`. The kubeconfig needs `get` and `update` on
+the named Secrets. A key that was not written is `SOPULI-W079`, and the run
+exits 4. `--dry-run` lists each key under the plan, and `config show
+--resolved` shows it beside each binding.
+
+The block was added in config schema 5.5 (#1705), and `secret` and `key` in
+5.6 (#1704).
 
 ---
 

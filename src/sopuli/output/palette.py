@@ -63,6 +63,7 @@ from sopuli.report_accounts import (
 from sopuli.reset import RESET
 from sopuli.sql_run import COMMITTED, GUARD_FAILED, NOT_ATTEMPTED, READ, ROLLED_BACK
 from sopuli.store.protocol import DEGRADED, OK, UNREACHABLE
+from sopuli.user_apply import CREATED
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sopuli.output.table import Cell
@@ -204,6 +205,9 @@ _STATE_ROLES: dict[str, Role] = {
     NOT_ATTEMPTED: Role.INCONCLUSIVE,
     COMMITTED: Role.ATTENTION,
     GUARD_FAILED: Role.BAD,
+    # `user apply` (UC-4). A new account is news a reader should see, and
+    # `IN_SYNC` stays the only state a reader can stop at.
+    CREATED: Role.ATTENTION,
 }
 
 

@@ -600,9 +600,15 @@ def run_as_user(target: ExpandedTarget, as_user: str | None) -> str:
 
 
 def refuse_service_account(
-    target: ExpandedTarget, as_user: str | None, *, env: Mapping[str, str] | None = None
+    target: ExpandedTarget,
+    as_user: str | None,
+    *,
+    env: Mapping[str, str] | None = None,
+    doing: str = "run statements",
 ) -> None:
-    """`sql run` never connects as the account the tool itself uses (UC-3 §2).
+    """`sql run` never connects as the account the tool itself uses (UC-3 §2),
+    and nor does `user apply`. ``doing`` is what the message says the run would
+    do as it.
 
     Refused with ``SOPULI-20010`` when the run-as name equals the admin's by
     ``upper()``, or when both are ``external`` on one ``dsn``, where one wallet
@@ -623,7 +629,7 @@ def refuse_service_account(
     if admin.auth is not None and admin.auth.method == EXTERNAL:
         if wallet_login:
             raise ServiceAccountRefusedError(
-                f"target {target.name!r} would run statements through the same external "
+                f"target {target.name!r} would {doing} through the same external "
                 f"credential the tool uses for its own work",
                 at=run_as_at(target),
                 hint="name an account with `run_as: { username: …, auth: … }` or `--as USER`",
@@ -635,7 +641,7 @@ def refuse_service_account(
         source = f"named by ${ADMIN_USER_ENV}" if from_variable else "named by `admin.username`"
         came_from = "`--as`" if as_user is not None else "`run_as.username`"
         raise ServiceAccountRefusedError(
-            f"target {target.name!r} would run statements as {who!r} (from {came_from}), "
+            f"target {target.name!r} would {doing} as {who!r} (from {came_from}), "
             f"the account the tool uses for its own work ({source})",
             at=ROOT if as_user is not None else run_as_at(target).key("username"),
             hint="name a personal or owner account with `run_as:` or `--as USER`",
@@ -650,6 +656,7 @@ def refuse_session_user(
     env: Mapping[str, str],
     current_user: str | None = None,
     member_of: Callable[[str], bool] | None = None,
+    nothing_done: str = "No statement ran on any target",
 ) -> None:
     """`sql run`'s second check, on the account the session actually reached (UC-3 §2).
 
@@ -672,7 +679,7 @@ def refuse_session_user(
         return
     at = ROOT if as_user is not None else run_as_at(target)
     hint = "name a personal or owner account with `run_as:` or `--as USER`"
-    tail = "the account the tool uses for its own work. No statement ran on any target"
+    tail = f"the account the tool uses for its own work. {nothing_done}"
     if session_user.upper() == admin_user.upper():
         raise ServiceAccountRefusedError(
             f"target {target.name!r}: the run-as login reached {session_user!r}, {tail}",

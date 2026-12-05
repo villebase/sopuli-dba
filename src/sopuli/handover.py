@@ -4,9 +4,9 @@ The order is the point of this module. On an unseen path the irreversible step
 is the database change, because it ends the old password, so the hand-over
 comes first. A delivery that fails raises before ``ddl`` runs: the store holds
 a value that authenticates nothing and the old password still works. A change
-that fails after a delivery raises with the receipt attached, so the caller can
-report that the store holds a value that logs in nowhere
-(:func:`receipt_of`).
+that fails after a delivery raises as ``ddl`` raised it. The caller learns the
+receipt through ``on_delivered``, which runs before ``ddl``, and keeps it from
+there, so it can report that the store holds a value that logs in nowhere.
 
 Nothing here reads a secret's value. The password is drawn, passed to the
 backend and passed to ``ddl``, and each of those is a permitted site of its own.
@@ -14,7 +14,6 @@ backend and passed to ``ddl``, and each of those is a permitted site of its own.
 
 from __future__ import annotations
 
-import contextlib
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -23,9 +22,6 @@ from sopuli.delivery import DeliveryBackend, Receipt
 from sopuli.driver.protocol import AccountChange
 from sopuli.passwords import ByteLimit, generate
 from sopuli.secrets import Secret
-
-#: The attribute a failure from ``ddl`` carries the receipt in.
-_RECEIPT_ATTRIBUTE = "handover_receipt"
 
 
 @dataclass(frozen=True)
@@ -38,16 +34,6 @@ class Handed:
 
     receipt: Receipt | None
     changes: tuple[AccountChange, ...]
-
-
-def receipt_of(error: BaseException) -> Receipt | None:
-    """The receipt a failed hand-over left behind, or ``None``.
-
-    ``None`` for a failure before the delivery completed, and for a run with no
-    backend.
-    """
-    found = getattr(error, _RECEIPT_ATTRIBUTE, None)
-    return found if isinstance(found, Receipt) else None
 
 
 def deliver_then(
@@ -65,7 +51,8 @@ def deliver_then(
     ``account`` is the name the backend is told, so the caller has already
     chosen between the name as typed and the name the database stores.
     ``on_delivered`` is called with the receipt after the delivery and before
-    ``ddl``, for a ``ddl`` that needs the receipt's token.
+    ``ddl``, with ``None`` where there is no backend. A ``ddl`` that fails
+    leaves the receipt with the caller that way.
     """
     secret = generate(policy, limit=limit, target=target.name)
     receipt = (
@@ -73,11 +60,4 @@ def deliver_then(
     )
     if on_delivered is not None:
         on_delivered(receipt)
-    try:
-        changes = ddl(secret)
-    except Exception as error:
-        # An exception type with no instance dict cannot carry it.
-        with contextlib.suppress(AttributeError):
-            setattr(error, _RECEIPT_ATTRIBUTE, receipt)
-        raise
-    return Handed(receipt=receipt, changes=changes)
+    return Handed(receipt=receipt, changes=ddl(secret))

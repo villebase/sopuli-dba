@@ -3804,6 +3804,36 @@ def _reset_one(
                 partial = error
                 return error.completed
 
+        def _error_row(error: Exception) -> _Reset:
+            """The ERROR row for a failure of the change or of its handling."""
+            reported = _finding(error)
+            flags_note = (
+                _unrecord_flags(
+                    kept,
+                    error,
+                    path=record_at,
+                    account=account,
+                    target=target.name,
+                )
+                if kept is not None and wrote_flags
+                else None
+            )
+            return _Reset(
+                account=account,
+                target=target.name,
+                state=check_states.ERROR,
+                changed=False,
+                detail=reported.message + (f" -- {flags_note}" if flags_note else ""),
+                status=status,
+                overridden=overridden,
+                caveats=caveats,
+                duration_ms=_elapsed(started),
+                error=reported,
+                encryption=sent if _carried(error) else None,
+                audited=audited,
+                left_behind=receipt.left_behind if receipt is not None else None,
+            )
+
         try:
             # **UC-2 6.4's other order, and this is the branch that makes it
             # two orders rather than one.** The rule is that the
@@ -3837,55 +3867,39 @@ def _reset_one(
             # nothing -- 6.4's recoverable failure -- and nothing is handed
             # over. What the row must not do is say nothing changed.
             # Nothing was set, so flags written for it come out (§6.3).
-            if kept is not None and wrote_flags:
-                _unrecord_flags(kept, error, path=record_at, account=account, target=target.name)
-            return replace(
-                _partial_reset(
-                    error,
-                    account=account,
-                    target=target.name,
-                    status=status,
-                    started=started,
-                ),
-                overridden=overridden,
-                caveats=caveats,
-                encryption=sent if _carried(error) else None,
-                audited=audited,
-                left_behind=receipt.left_behind if receipt is not None else None,
-            )
+            try:
+                if kept is not None and wrote_flags:
+                    _unrecord_flags(
+                        kept, error, path=record_at, account=account, target=target.name
+                    )
+                    wrote_flags = False
+                return replace(
+                    _partial_reset(
+                        error,
+                        account=account,
+                        target=target.name,
+                        status=status,
+                        started=started,
+                    ),
+                    overridden=overridden,
+                    caveats=caveats,
+                    encryption=sent if _carried(error) else None,
+                    audited=audited,
+                    left_behind=receipt.left_behind if receipt is not None else None,
+                )
+            except AssertionError:
+                raise
+            except Exception as unexpected:  # noqa: BLE001 -- a per-target finding
+                # Building this row failed: report that as the generic row.
+                return _error_row(unexpected)
         except AssertionError:
             # Invariant 2 held against a record document: a fault, never a row.
             raise
         except Exception as error:  # noqa: BLE001 -- a per-target finding
-            reported = _finding(error)
-            flags_note = (
-                _unrecord_flags(
-                    kept,
-                    error,
-                    path=record_at,
-                    account=account,
-                    target=target.name,
-                )
-                if kept is not None and wrote_flags
-                else None
-            )
-            return _Reset(
-                account=account,
-                target=target.name,
-                state=check_states.ERROR,
-                changed=False,
-                detail=reported.message + (f" -- {flags_note}" if flags_note else ""),
-                status=status,
-                overridden=overridden,
-                caveats=caveats,
-                duration_ms=_elapsed(started),
-                error=reported,
-                encryption=sent if _carried(error) else None,
-                audited=audited,
-                left_behind=receipt.left_behind if receipt is not None else None,
-            )
+            return _error_row(error)
 
-        assert drawn is not None  # `_change` ran, or an exception returned above
+        if drawn is None:
+            raise RuntimeError("the change ran without a drawn password")
         secret = drawn
 
         # The row is built **before** the hand-over, and that is not style.

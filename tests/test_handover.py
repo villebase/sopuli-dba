@@ -9,7 +9,7 @@ import pytest
 from sopuli.config import PasswordPolicy
 from sopuli.delivery import Receipt
 from sopuli.driver.protocol import AccountChange
-from sopuli.handover import Handed, deliver_then, receipt_of
+from sopuli.handover import Handed, deliver_then
 from sopuli.secrets import Secret
 
 POLICY = PasswordPolicy(length=12, charset="alnum", first_char="alpha", require=(("digit", 1),))
@@ -62,12 +62,62 @@ def test_ddl_failure_keeps_receipt() -> None:
     def ddl(secret: Secret) -> tuple[AccountChange, ...]:
         raise ValueError("server refused")
 
-    with pytest.raises(ValueError, match="server refused") as caught:
-        _run(backend, ddl)
-    receipt = receipt_of(caught.value)
-    assert receipt is not None
-    assert receipt.accessor == "acc"
+    kept: list[Receipt | None] = []
+    with pytest.raises(ValueError, match="server refused"):
+        deliver_then(
+            POLICY,
+            limit=None,
+            target=TARGET,  # type: ignore[arg-type]
+            account="acme_alice",
+            backend=backend,
+            ddl=ddl,
+            on_delivered=kept.append,
+        )
+    assert len(kept) == 1
+    assert kept[0] is not None
+    assert kept[0].accessor == "acc"
     assert len(backend.delivered) == 1
+
+
+def test_on_delivered_runs_before_ddl() -> None:
+    order: list[str] = []
+
+    def ddl(secret: Secret) -> tuple[AccountChange, ...]:
+        order.append("ddl")
+        return ()
+
+    deliver_then(
+        POLICY,
+        limit=None,
+        target=TARGET,  # type: ignore[arg-type]
+        account="acme_alice",
+        backend=_Backend(),
+        ddl=ddl,
+        on_delivered=lambda receipt: order.append("on_delivered"),
+    )
+    assert order == ["on_delivered", "ddl"]
+
+
+def test_no_backend_runs_ddl_and_has_no_receipt() -> None:
+    called: list[Secret] = []
+    told: list[Receipt | None] = []
+
+    def ddl(secret: Secret) -> tuple[AccountChange, ...]:
+        called.append(secret)
+        return ()
+
+    handed = deliver_then(
+        POLICY,
+        limit=None,
+        target=TARGET,  # type: ignore[arg-type]
+        account="acme_alice",
+        backend=None,
+        ddl=ddl,
+        on_delivered=told.append,
+    )
+    assert len(called) == 1
+    assert told == [None]
+    assert handed.receipt is None
 
 
 def test_success_hands_the_same_secret_to_both() -> None:

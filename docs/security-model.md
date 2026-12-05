@@ -426,6 +426,17 @@ through `ps` on Linux and the process list on Windows. Where a flag has to name 
 secret, it names *where the secret is* — `--vault-token-file PATH` — and never the
 secret. A supplied password arrives on standard input instead.
 
+**Into a Kubernetes Secret: only where the config names one.** An application's
+`kubernetes:` block may name one key of an existing Secret, for a site without
+External Secrets Operator. After a promotion the tool reads that Secret with
+`kubectl get`, sets the key, and sends the whole Secret back to
+`kubectl replace` on standard input, never on its command line. `kubectl` runs
+with your kubeconfig, so the tool holds no cluster credential of its own. A
+scheduled run needs one, and it should allow only `get` and `update` on the
+named Secrets: that is all the write uses, measured on Kubernetes 1.36.1. Such
+a credential can read every key of those Secrets, so name Secrets that hold
+this application's credentials and nothing else.
+
 **On the network: never in clear.** The tool refuses a vault address that is not
 `https://`, and a notification webhook URL that is not `https://`. Over plain
 HTTP the vault token, the passwords the tool writes, and the webhook's own token

@@ -640,6 +640,10 @@ LOCKOUT_ENDED = "SOPULI-W077"
 #: External Secrets Operator to refresh the ExternalSecret that reads it (C18).
 EXTERNAL_SECRET_NOT_REFRESHED = "SOPULI-W078"
 
+#: `creds apply` or `creds rotate` could not set the key of a Kubernetes Secret
+#: to the document's `current` (C19). The run exits 4.
+KUBERNETES_SECRET_NOT_WRITTEN = "SOPULI-W079"
+
 #: The config layer's codes, such as ``SOPULI-W004`` and ``SOPULI-W072`` --
 #: imported above rather than defined here. They are raised in the config
 #: layer, which cannot import this module, so they are defined in
@@ -946,6 +950,15 @@ WARNINGS: MappingProxyType[str, str] = MappingProxyType(
             "`creds rotate`'s read-back did not show the promoted password. ESO reads the "
             "vault again at its next `refreshInterval`. One per ExternalSecret. A warning: "
             "the exit code does not change."
+        ),
+        KUBERNETES_SECRET_NOT_WRITTEN: (
+            "`creds apply` or `creds rotate` could not set the key of a Kubernetes Secret "
+            "that an application's `kubernetes:` block names to the document's `current` "
+            "(C19): kubectl failed, the Secret or the key is absent, the key holds a value "
+            "the vault does not know, or the run held the write back. The database and the "
+            "vault are not rolled back. The application may still hold the old password, "
+            "so the run exits 4 where it would have exited 0. `creds apply` writes the key "
+            "once the cause is fixed. One per key."
         ),
         CONSTRAINTS_UNREAD: (
             "`creds generate` could not read a target's password constraints, so the "
@@ -1636,6 +1649,23 @@ def external_secret_not_refreshed(external_secret: str, reason: str) -> Diagnost
         message=(
             f"could not ask ESO to refresh {external_secret}: {reason}. ESO reads the "
             "vault again at its next refreshInterval"
+        ),
+    )
+
+
+def kubernetes_secret_not_written(key: str, accounts: Sequence[str], reason: str) -> Diagnostic:
+    """`SOPULI-W079`: the key of a Kubernetes Secret was not set to `current`
+    (C19). ``key`` names it as :func:`sopuli.kubernetes_secret.describe` does,
+    ``accounts`` are the accounts whose password it holds, and ``reason`` is
+    what kubectl, the check of the key, or the run said."""
+    names = ", ".join(sorted(set(accounts)))
+    return Diagnostic(
+        level="warning",
+        code=KUBERNETES_SECRET_NOT_WRITTEN,
+        message=(
+            f"did not set {key} to the current password of {names}: {reason}. The database "
+            "and the vault were not rolled back, so the application may still hold the old "
+            "password. Run `creds apply` again once the cause is fixed"
         ),
     )
 

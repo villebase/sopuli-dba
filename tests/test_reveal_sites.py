@@ -95,6 +95,11 @@ PERMITTED = {
         "(#446); and the service account token, presented to the SDK to log in, for "
         "`_auth.py`'s reason: a credential the tool presents to a service it is calling"
     ),
+    "kubernetes_secret.py": (
+        "the promoted password, passed to `kubectl replace` on stdin inside the Secret "
+        "it writes -- the Secret's store write, as the vault write is invariant 2's first "
+        "exception (C19, #1704)"
+    ),
     "passwords.py": "generation's own validation, which never leaves the process",
     "driver/oracle/verifier.py": (
         "`check --method hash`'s comparison (UC-1 §7) -- `passwords.py`'s reason: the "

@@ -17,6 +17,7 @@ Two properties carry most of it, and both are about restraint:
 
 from __future__ import annotations
 
+import base64
 import functools
 import json
 import subprocess
@@ -84,6 +85,7 @@ from sopuli.driver.protocol import (
 )
 from sopuli.exit_codes import ExitCode
 from sopuli.kubernetes_refresh import refresh_all
+from sopuli.kubernetes_secret import Completed, write_all
 from sopuli.lock import (
     CLOCK_SKEW,
     DEFAULT_TTL,
@@ -6234,3 +6236,279 @@ def test_a_dry_run_names_the_external_secrets_and_runs_no_kubectl(
     assert calls == []
     assert "After a promotion, ESO is asked to refresh:" in result.output
     assert "ExternalSecret acme-alpha/acme-db on context prod-cluster" in result.output
+
+
+# --------------------------------------------- the write of a Secret's key ---
+
+#: `CONFIG` with a `kubernetes:` block that names one key of an existing
+#: Secret in each tenant's namespace (C19).
+WRITING_CONFIG = CONFIG + (
+    "    kubernetes:\n"
+    "      context: prod-cluster\n"
+    '      namespace: "acme-{tenant}"\n'
+    "      secret: acme-db\n"
+    "      key: DB_PASSWORD\n"
+)
+
+TENANTS = ("acme-alpha", "acme-beta")
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _held_in(cluster: dict[str, dict[str, Any]], namespace: str) -> str:
+    return base64.b64decode(cluster[namespace]["data"]["DB_PASSWORD"]).decode("utf-8")
+
+
+def fake_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    held: str = LIVE,
+    replace_code: int = 0,
+    stderr: str = "",
+) -> tuple[dict[str, dict[str, Any]], list[list[str]]]:
+    """Replace kubectl with a cluster that holds one Secret per tenant namespace,
+    each with ``held`` in ``DB_PASSWORD``. Hand back the Secrets and the calls."""
+    cluster = {
+        namespace: {
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": "acme-db", "namespace": namespace, "resourceVersion": "1"},
+            "data": {"DB_PASSWORD": _b64(held), "OTHER": _b64("kept")},
+        }
+        for namespace in TENANTS
+    }
+    calls: list[list[str]] = []
+
+    def kubectl(argv: list[str], stdin: bytes | None) -> Completed:
+        calls.append(argv)
+        namespace = argv[2].removeprefix("--namespace=")
+        if "get" in argv:
+            return Completed(0, json.dumps(cluster[namespace]).encode("utf-8"))
+        if replace_code:
+            return Completed(replace_code, b"", stderr)
+        assert stdin is not None
+        cluster[namespace] = json.loads(stdin)
+        return Completed(0)
+
+    def recorded(wanted: Any) -> Any:
+        return write_all(wanted, runner=kubectl, find=lambda: "kubectl")
+
+    monkeypatch.setattr("sopuli.cli.write_all", recorded)
+    return cluster, calls
+
+
+def test_a_promotion_sets_each_secret_key_to_current(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    validator: Draft202012Validator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C19: one get and one replace per key, after the promotion, and an action
+    on each row. The other keys of the Secret are kept."""
+    cluster, calls = fake_cluster(monkeypatch)
+    estate()
+
+    result = run(runner, write_config(WRITING_CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert [call[3] for call in calls] == ["get", "replace", "get", "replace"]
+    for namespace in TENANTS:
+        assert _held_in(cluster, namespace) == STAGED
+        assert cluster[namespace]["data"]["OTHER"] == _b64("kept")
+    body = document(result)
+    assert not list(validator.iter_errors(body))
+    for row in body["results"]:
+        assert row["actions"][-2]["kind"] == "vault_promote"
+        assert row["actions"][-1] == {
+            "kind": "kubernetes_secret_write",
+            "applied": True,
+            "detail": (
+                f"set key 'DB_PASSWORD' of Secret acme-{row['target'].removeprefix('appdb-')}"
+                "/acme-db on context prod-cluster to `current`"
+            ),
+        }
+    assert all(unit["intent"][-1] == "kubernetes_secret_write" for unit in body["plan"]["units"])
+    assert body["plan"]["units"][0]["kubernetes_secret"] == {
+        "context": "prod-cluster",
+        "namespace": "acme-alpha",
+        "name": "acme-db",
+        "key": "DB_PASSWORD",
+    }
+
+
+def test_a_key_that_holds_current_is_not_written_again(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second run finds the databases and the keys right, and reports
+    `changed: false` (invariant 9)."""
+    _, calls = fake_cluster(monkeypatch, held=LIVE)
+    estate(
+        documents={
+            f"apps/acme/{target}": {"DB_CREDENTIALS": {"acme_web_user": LIVE}}
+            for target in ("appdb-alpha", "appdb-beta")
+        },
+        answers={"ACME_WEB_USER": passes(1)},
+    )
+
+    result = run(runner, write_config(WRITING_CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert [call[3] for call in calls] == ["get", "get"]
+    for row in document(result)["results"]:
+        assert row["changed"] is False
+        assert row["actions"][-1]["applied"] is False
+
+
+def test_a_later_apply_repairs_a_key_left_on_the_previous_password(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing to promote, and the key still holds `previous`: a failed write
+    of an earlier run. This run writes it, and the row says so."""
+    cluster, _ = fake_cluster(monkeypatch, held=STAGED)
+    estate(
+        documents={
+            f"apps/acme/{target}": {
+                "DB_CREDENTIALS": {"acme_web_user": LIVE},
+                "previous": {"acme_web_user": STAGED},
+            }
+            for target in ("appdb-alpha", "appdb-beta")
+        },
+        answers={"ACME_WEB_USER": passes(1)},
+    )
+
+    result = run(runner, write_config(WRITING_CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert {_held_in(cluster, namespace) for namespace in TENANTS} == {LIVE}
+    assert all(row["changed"] for row in document(result)["results"])
+
+
+def test_a_promotion_repairs_a_key_one_failed_write_behind(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key still holds the document's `previous`, which an earlier failed
+    write left there. The promotion moves `current` to `previous`, and the key
+    is written all the same: it held a password the run read in the vault."""
+    earlier = "Quiet-Lantern-Harbor-2"
+    cluster, _ = fake_cluster(monkeypatch, held=earlier)
+    estate(
+        documents={
+            f"apps/acme/{target}": {
+                "DB_CREDENTIALS": {"acme_web_user": LIVE},
+                "pending": {"acme_web_user": STAGED},
+                "previous": {"acme_web_user": earlier},
+            }
+            for target in ("appdb-alpha", "appdb-beta")
+        }
+    )
+
+    result = run(runner, write_config(WRITING_CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert {_held_in(cluster, namespace) for namespace in TENANTS} == {STAGED}
+
+
+def test_a_repaired_key_is_counted_and_named_in_the_text_view(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The databases needed nothing, so without the note the text would say
+    nothing changed while the run wrote the key."""
+    fake_cluster(monkeypatch, held="")
+    estate(
+        documents={
+            f"apps/acme/{target}": {"DB_CREDENTIALS": {"acme_web_user": LIVE}}
+            for target in ("appdb-alpha", "appdb-beta")
+        },
+        answers={"ACME_WEB_USER": passes(1)},
+    )
+
+    result = run(runner, write_config(WRITING_CONFIG))
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert "2 changed" in result.output
+    assert "nothing changed" not in result.output
+    assert (
+        "set key 'DB_PASSWORD' of Secret acme-alpha/acme-db on context prod-cluster to `current`"
+        in result.output
+    )
+
+
+def test_a_key_holding_an_unknown_value_is_left_and_the_run_exits_4(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connection string is not a password the vault knows. It is left as it
+    was, W079 says why, and the run exits 4 with the vault promoted."""
+    held = f"user=acme_web_user password={LIVE}"
+    cluster, calls = fake_cluster(monkeypatch, held=held)
+    harness = estate()
+
+    result = run(runner, write_config(WRITING_CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.PARTIAL
+    assert [call[3] for call in calls] == ["get", "get"]
+    assert {_held_in(cluster, namespace) for namespace in TENANTS} == {held}
+    body = document(result)
+    warnings = [one for one in body["diagnostics"] if one.get("code") == "SOPULI-W079"]
+    assert len(warnings) == 2
+    assert "not a password the vault knows" in warnings[0]["message"]
+    assert "acme_web_user" in warnings[0]["message"]
+    assert LIVE not in json.dumps(body)
+    assert stored(harness["store"], "apps/acme/appdb-alpha")["DB_CREDENTIALS"] == {
+        "acme_web_user": STAGED
+    }
+
+
+def test_a_failed_replace_is_printed_and_exits_4(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_cluster(
+        monkeypatch,
+        replace_code=1,
+        stderr='Error from server (Forbidden): secrets "acme-db" is forbidden\n',
+    )
+    estate()
+
+    result = run(runner, write_config(WRITING_CONFIG))
+
+    assert result.exit_code == ExitCode.PARTIAL
+    assert "did not set key 'DB_PASSWORD' of Secret acme-alpha/acme-db" in result.output
+    assert "is forbidden" in result.output
+
+
+def test_a_dry_run_names_the_secret_keys_and_runs_no_kubectl(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, calls = fake_cluster(monkeypatch)
+    estate()
+
+    result = run(runner, write_config(WRITING_CONFIG), "--dry-run")
+
+    assert calls == []
+    assert "After a promotion, these Secret keys are set to `current`:" in result.output
+    assert "key 'DB_PASSWORD' of Secret acme-alpha/acme-db on context prod-cluster" in (
+        result.output
+    )

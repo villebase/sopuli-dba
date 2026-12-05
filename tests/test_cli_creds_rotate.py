@@ -23,6 +23,7 @@ Two properties carry the rest:
 
 from __future__ import annotations
 
+import base64
 import json
 import subprocess
 from collections.abc import Callable, Mapping
@@ -67,6 +68,7 @@ from sopuli.driver.protocol import (
 )
 from sopuli.exit_codes import ExitCode
 from sopuli.kubernetes_refresh import refresh_all
+from sopuli.kubernetes_secret import Completed, write_all
 from sopuli.lock import Holder, LockDeniedError, LockKey, LockRecord, lock_path
 from sopuli.output.document import SCHEMA_VERSION
 from sopuli.output.emit import EVENT_SCHEMA_VERSION
@@ -574,6 +576,122 @@ def test_a_read_back_that_disagrees_asks_nothing_of_eso(
     assert calls == []
     (warning,) = [
         one for one in document(result)["diagnostics"] if one.get("code") == "SOPULI-W078"
+    ]
+    assert "read-back did not show the promoted password" in warning["message"]
+
+
+#: `CONFIG` with a key of an existing Secret in each tenant's namespace (C19).
+WRITING_CONFIG = CONFIG + (
+    "    kubernetes:\n"
+    "      context: prod-cluster\n"
+    '      namespace: "acme-{tenant}"\n'
+    "      secret: acme-db\n"
+    "      key: DB_PASSWORD\n"
+)
+
+
+def fake_cluster(
+    monkeypatch: pytest.MonkeyPatch, held: str = LIVE
+) -> tuple[dict[str, Any], list[list[str]]]:
+    """kubectl against one Secret in `acme-alpha` whose key holds ``held``."""
+    cluster: dict[str, Any] = {
+        "kind": "Secret",
+        "metadata": {"name": "acme-db", "namespace": "acme-alpha", "resourceVersion": "1"},
+        "data": {"DB_PASSWORD": base64.b64encode(held.encode()).decode()},
+    }
+    calls: list[list[str]] = []
+
+    def kubectl(argv: list[str], stdin: bytes | None) -> Completed:
+        calls.append(argv)
+        if "get" in argv:
+            return Completed(0, json.dumps(cluster).encode())
+        assert stdin is not None
+        cluster.update(json.loads(stdin))
+        return Completed(0)
+
+    monkeypatch.setattr(
+        "sopuli.cli.write_all",
+        lambda wanted: write_all(wanted, runner=kubectl, find=lambda: "kubectl"),
+    )
+    return cluster, calls
+
+
+def test_a_rotation_sets_the_secret_key_to_the_promoted_password(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """C19: rotate promotes through the same step as apply, so it writes too."""
+    cluster, calls = fake_cluster(monkeypatch)
+    harness = estate()
+
+    result = run(
+        runner, write_config(WRITING_CONFIG), "--select", "tenant=alpha", "--output", "json"
+    )
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert [call[3] for call in calls] == ["get", "replace"]
+    promoted = stored(harness["store"], "apps/acme/appdb-alpha")["DB_CREDENTIALS"]
+    held = base64.b64decode(cluster["data"]["DB_PASSWORD"]).decode()
+    assert held == promoted["acme_web_user"]
+    assert held != LIVE
+
+
+def test_a_rotation_repairs_a_key_one_failed_write_behind(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key still holds `previous`, which an earlier failed write left
+    there. The rotation reads it in the vault, so it writes the key."""
+    earlier = "Quiet-Lantern-Harbor-2"
+    cluster, _ = fake_cluster(monkeypatch, held=earlier)
+    documents = {
+        path: {**body, "previous": {"acme_web_user": earlier}}
+        for path, body in _two_targets().items()
+    }
+    harness = estate(documents=documents)
+
+    result = run(
+        runner, write_config(WRITING_CONFIG), "--select", "tenant=alpha", "--output", "json"
+    )
+
+    assert result.exit_code == ExitCode.SUCCESS
+    promoted = stored(harness["store"], "apps/acme/appdb-alpha")["DB_CREDENTIALS"]
+    assert base64.b64decode(cluster["data"]["DB_PASSWORD"]).decode() == promoted["acme_web_user"]
+
+
+def test_a_read_back_that_disagrees_writes_no_secret_key(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§8 step 8: the vault may not serve what was promoted, so the key is not
+    written, and W079 says why."""
+
+    class Lagging(MemoryStore):
+        def read(self, path: str, *, version: int | None = None) -> Stored | None:
+            found = super().read(path, version=version)
+            if found is None or "previous" not in found.data:
+                return found
+            stale = dict(found.data)
+            stale["DB_CREDENTIALS"] = {"acme_web_user": LIVE}
+            return replace(found, data=stale)
+
+    _, calls = fake_cluster(monkeypatch)
+    estate(store=Lagging())
+
+    result = run(
+        runner, write_config(WRITING_CONFIG), "--select", "tenant=alpha", "--output", "json"
+    )
+
+    assert result.exit_code == ExitCode.PARTIAL
+    assert calls == []
+    (warning,) = [
+        one for one in document(result)["diagnostics"] if one.get("code") == "SOPULI-W079"
     ]
     assert "read-back did not show the promoted password" in warning["message"]
 

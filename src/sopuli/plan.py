@@ -102,6 +102,7 @@ ACTION_KINDS = frozenset(
         "verify",
         "sql_write",
         "external_secret_refresh",
+        "kubernetes_secret_write",
     )
 )
 
@@ -134,6 +135,10 @@ class PlanUnit:
     #: to refresh after this unit's promotion (C18), as ``context``,
     #: ``namespace`` and ``name``, or ``None``.
     external_secret: dict[str, str] | None = None
+    #: `creds apply` and `creds rotate` only: the key of a Kubernetes Secret
+    #: set to `current` after this unit's promotion (C19), as ``context``,
+    #: ``namespace``, ``name`` and ``key``, or ``None``.
+    kubernetes_secret: dict[str, str] | None = None
 
     def as_json(self) -> dict[str, Any]:
         """The run schema's ``plan.units[]`` item.
@@ -157,6 +162,8 @@ class PlanUnit:
             item["current"] = self.current
         if self.external_secret is not None:
             item["external_secret"] = dict(self.external_secret)
+        if self.kubernetes_secret is not None:
+            item["kubernetes_secret"] = dict(self.kubernetes_secret)
         return item
 
 
@@ -243,19 +250,33 @@ def build(config: Config, *, intent: Sequence[str], refreshes: bool = False) -> 
 
     One addition is per unit. With ``refreshes``, which `creds apply` and
     `creds rotate` pass, a unit whose application names an ExternalSecret
-    also intends ``external_secret_refresh`` after its promotion (C18). That
-    is where the promotion goes, not a different thing done to the account.
+    also intends ``external_secret_refresh`` after its promotion (C18), and
+    one whose application names the key of a Secret intends
+    ``kubernetes_secret_write`` (C19). That is where the promotion goes, not a
+    different thing done to the account.
     """
     kinds = _checked_intent(intent)
     refreshed = (*kinds, *_checked_intent(["external_secret_refresh"]))
+    written = (*kinds, *_checked_intent(["kubernetes_secret_write"]))
     environments = _environments(config)
+
+    def unit_intent(binding: Binding) -> tuple[str, ...]:
+        if not refreshes:
+            return kinds
+        if binding.external_secret is not None:
+            return refreshed
+        if binding.kubernetes_secret is not None:
+            return written
+        return kinds
+
     units = tuple(
         PlanUnit(
             account=binding.account,
             target=binding.target,
-            intent=refreshed if refreshes and binding.external_secret is not None else kinds,
+            intent=unit_intent(binding),
             secret=_secret_json(binding),
             external_secret=_external_secret_json(binding) if refreshes else None,
+            kubernetes_secret=_kubernetes_secret_json(binding) if refreshes else None,
         )
         for binding in config.bindings
     )
@@ -351,6 +372,13 @@ def _external_secret_json(binding: Binding) -> dict[str, str] | None:
     if ref is None:
         return None
     return {"context": ref.context, "namespace": ref.namespace, "name": ref.name}
+
+
+def _kubernetes_secret_json(binding: Binding) -> dict[str, str] | None:
+    ref = binding.kubernetes_secret
+    if ref is None:
+        return None
+    return {"context": ref.context, "namespace": ref.namespace, "name": ref.name, "key": ref.key}
 
 
 def _secret_json(binding: Binding) -> dict[str, Any] | None:

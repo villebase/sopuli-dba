@@ -681,7 +681,9 @@ password in it by hand.
 **When it fails.** The database and the vault are not rolled back. The run
 prints `SOPULI-W079`, naming the key and kubectl's reason, and exits 4. Run
 `creds apply` again once the cause is fixed: it sets the key and changes
-nothing else.
+nothing else. Do that before the next rotation. After two rotations whose
+writes both failed, the key holds a password the vault no longer has, and you
+set it by hand.
 
 **The role.** A scheduled run needs a kubeconfig of its own. Give it `get`
 and `update` on the named Secrets and nothing else. That is all the write

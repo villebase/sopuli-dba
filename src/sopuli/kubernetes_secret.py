@@ -37,6 +37,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -188,11 +189,12 @@ def write_all(
 
 
 def _write_one(run: Runner, kubectl: str, ref: KubernetesSecretRef, want: Wanted) -> SecretWrite:
-    # The one place the password is unwrapped: it goes into the object kubectl
-    # reads on stdin, and it is what kubectl's error output is cleaned of.
+    # The one place passwords are unwrapped. The new one goes into the object
+    # kubectl reads on stdin, and every one the run knows for the account is
+    # what kubectl's error output is cleaned of.
     plain = want.value.reveal()
     encoded = base64.b64encode(plain.encode("utf-8")).decode("ascii")
-    secrets = (plain, encoded)
+    secrets = _forms(want.value, *want.known)
 
     got = run(get_command(kubectl, ref), None)
     if got.returncode != 0:
@@ -207,14 +209,31 @@ def _write_one(run: Runner, kubectl: str, ref: KubernetesSecretRef, want: Wanted
         _check_replaceable(document, held, want)
     except _RefusedError as refused:
         return SecretWrite(ref, error=str(refused))
+    if held:
+        secrets = (*secrets, *_forms(held))
 
     document["data"][ref.key] = encoded
-    put = run(replace_command(kubectl, ref), json.dumps(document).encode("utf-8"))
+    try:
+        put = run(replace_command(kubectl, ref), json.dumps(document).encode("utf-8"))
+    except OSError as error:
+        # After the get ran, so kubectl was run for this key.
+        return SecretWrite(ref, error=f"kubectl could not be started: {error.strerror or error}")
     if put.returncode != 0:
         return SecretWrite(
             ref, error=f"kubectl replace exited {put.returncode}: {_clean(put.stderr, secrets)}"
         )
     return SecretWrite(ref, changed=True)
+
+
+def _forms(*values: Secret) -> tuple[str, ...]:
+    """Each value as text and as base64, the two forms kubectl's output could
+    quote it in."""
+    forms: list[str] = []
+    for value in values:
+        text = value.reveal()
+        if text:
+            forms.extend((text, base64.b64encode(text.encode("utf-8")).decode("ascii")))
+    return tuple(forms)
 
 
 def _object(stdout: bytes) -> dict[str, Any]:
@@ -261,14 +280,18 @@ def _check_replaceable(document: dict[str, Any], held: Secret | None, want: Want
 
 
 def _clean(stderr: str, secrets: Sequence[str]) -> str:
-    """kubectl's last line of error output, with any copy of the password
-    taken out. kubectl does not echo the object it sends, but a message from
-    an admission webhook may quote anything."""
-    line = last_error_line(stderr)
-    for secret in secrets:
+    """kubectl's last line of error output, with any copy of a password taken
+    out. kubectl does not echo the object it sends, but a message from an
+    admission webhook may quote anything.
+
+    Cleaned before the line is cut to length, so a password that crosses the
+    cut cannot leave its first characters behind. Longest first, so a password
+    that holds another is taken out whole.
+    """
+    for secret in sorted(set(secrets), key=len, reverse=True):
         if secret:
-            line = line.replace(secret, _REDACTED)
-    return line
+            stderr = stderr.replace(secret, _REDACTED)
+    return last_error_line(stderr)
 
 
 def _run(argv: list[str], stdin: bytes | None) -> Completed:
@@ -294,15 +317,20 @@ def _run(argv: list[str], stdin: bytes | None) -> Completed:
     ]
     if stdin is not None:
         readers.append(threading.Thread(target=_feed, args=(process.stdin, stdin), daemon=True))
+    deadline = time.monotonic() + TIMEOUT_SECONDS
     for reader in readers:
         reader.start()
     try:
         returncode = process.wait(timeout=TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         process.kill()
+        process.wait()
         raise
+    # One limit for the whole call, not one per thread. A pipe a credential
+    # plugin still holds then costs what is left of it, and its output may be
+    # cut short, which the caller reads as output that is not a Secret.
     for reader in readers:
-        reader.join(timeout=TIMEOUT_SECONDS)
+        reader.join(timeout=max(0.0, deadline - time.monotonic()))
     return Completed(
         returncode,
         b"".join(out),

@@ -10336,6 +10336,16 @@ def creds_apply(
                 promotions, stolen = _promote_documents(
                     applied, documents, stores, manager=manager, run=run, left_out=left_out
                 )
+            # Under the lock, unlike the refresh. A run that promoted or rolled
+            # back in between could leave the key on a password this run still
+            # knows, and this run would then write one that is no longer
+            # `current` (C19). `resourceVersion` covers a change to the Secret
+            # between its read and its write.
+            writes: dict[KubernetesSecretRef, SecretWrite] = (
+                {}
+                if stolen is not None
+                else _write_kubernetes_secrets(applied, promotions, documents=documents)
+            )
     except LockDeniedError as denied:
         _record_locks(document, manager, denied=denied)
         emitter.event(document, "lock.denied", data=denied_entry(denied))
@@ -10343,15 +10353,6 @@ def creds_apply(
 
     _record_locks(document, manager)
     refreshes = _refresh_external_secrets(applied, promotions)
-    # After the lock is let go, as the refresh is. A run that promotes again
-    # in between leaves the key on a password this run does not know, and the
-    # write is refused; `resourceVersion` catches a change between the read and
-    # the write.
-    writes = (
-        {}
-        if stolen is not None
-        else _write_kubernetes_secrets(applied, promotions, documents=documents)
-    )
     document.results = [_applied_json(record, promotions, refreshes, writes) for record in applied]
     _stream_results(run)
     unchecked = _guardrail_caveats(applied)
@@ -14537,14 +14538,21 @@ def _wanted_in_secret(
     record: _Applied, promotion: _Promotion | None, documents: Mapping[LockKey, Any] | None
 ) -> Wanted | None:
     """`current` after the run, and the other passwords the key may hold before
-    the write, or ``None`` where this row says nothing about `current`."""
+    the write, or ``None`` where this row says nothing about `current`.
+
+    The key may hold any password the document held when the run read it,
+    `current` or `previous`, so a key one failed write behind is repaired by
+    the next promotion or `creds apply`. A key further behind holds a value
+    the vault no longer has, and is refused like any unknown value.
+    """
     source = record.source
     if source is None:
         return None
+    earlier = _previous_as_read(record, documents)
     if promotion is not None and promotion.version is not None:
-        known = () if source.replaces is None else (source.replaces,)
+        known = tuple(one for one in (source.replaces, earlier) if one is not None)
         return Wanted(source.value, known=known)
-    if documents is None or record.binding.secret is None:
+    if documents is None:
         return None
     # Not promoted: `current` is what the vault held. A run that read `current`
     # applied it; one that read `pending` or `previous` carries it as
@@ -14552,12 +14560,18 @@ def _wanted_in_secret(
     current = source.value if source.stage == CURRENT else source.replaces
     if current is None:
         return None
+    return Wanted(current, known=() if earlier is None else (earlier,))
+
+
+def _previous_as_read(record: _Applied, documents: Mapping[LockKey, Any] | None) -> Secret | None:
+    """The account's `previous` in the document as the run read it, or ``None``."""
+    if documents is None or record.binding.secret is None:
+        return None
     stored = documents.get(_lock_key(record.binding))
-    previous = (
-        None if stored is None else stage_layout(record.binding.secret).read(stored.data, PREVIOUS)
-    )
-    known = (Secret(previous),) if isinstance(previous, str) else ()
-    return Wanted(current, known=known)
+    if stored is None:
+        return None
+    previous = stage_layout(record.binding.secret).read(stored.data, PREVIOUS)
+    return Secret(previous) if isinstance(previous, str) else None
 
 
 def _secret_write_for(
@@ -16003,6 +16017,7 @@ def creds_rotate(
     # Bound before the `try` because every path out of it reads this, including
     # the one that returns a refusal from inside the lock.
     refusal: str | None = None
+    writes: dict[KubernetesSecretRef, SecretWrite] = {}
     try:
         # Step 2. One acquisition, held to the end of the sequence, released in
         # the `finally` inside `holding` on every path including this one's
@@ -16026,6 +16041,12 @@ def creds_rotate(
                 selection=selection,
                 into=sequence,
             )
+            # Under the lock, so no other run can promote the document between
+            # this run's promotion and its write of the key (C19).
+            if refusal is None and sequence.stolen is None:
+                writes = _write_kubernetes_secrets(
+                    sequence.applied, sequence.promotions, doubted=sequence.doubted
+                )
     except LockDeniedError as denied:
         _record_locks(document, manager, denied=denied)
         emitter.event(document, "lock.denied", data=denied_entry(denied))
@@ -16041,13 +16062,6 @@ def creds_rotate(
     _record_locks(document, manager)
     refreshes = _refresh_external_secrets(
         sequence.applied, sequence.promotions, doubted=sequence.doubted
-    )
-    writes = (
-        {}
-        if refusal is not None or sequence.stolen is not None
-        else _write_kubernetes_secrets(
-            sequence.applied, sequence.promotions, doubted=sequence.doubted
-        )
     )
     if refusal is None:
         document.results = sequence.staged_json + [

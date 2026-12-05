@@ -6392,6 +6392,34 @@ def test_a_later_apply_repairs_a_key_left_on_the_previous_password(
     assert all(row["changed"] for row in document(result)["results"])
 
 
+def test_a_promotion_repairs_a_key_one_failed_write_behind(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The key still holds the document's `previous`, which an earlier failed
+    write left there. The promotion moves `current` to `previous`, and the key
+    is written all the same: it held a password the run read in the vault."""
+    earlier = "Quiet-Lantern-Harbor-2"
+    cluster, _ = fake_cluster(monkeypatch, held=earlier)
+    estate(
+        documents={
+            f"apps/acme/{target}": {
+                "DB_CREDENTIALS": {"acme_web_user": LIVE},
+                "pending": {"acme_web_user": STAGED},
+                "previous": {"acme_web_user": earlier},
+            }
+            for target in ("appdb-alpha", "appdb-beta")
+        }
+    )
+
+    result = run(runner, write_config(WRITING_CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert {_held_in(cluster, namespace) for namespace in TENANTS} == {STAGED}
+
+
 def test_a_repaired_key_is_counted_and_named_in_the_text_view(
     runner: CliRunner,
     write_config: Callable[[str], Path],

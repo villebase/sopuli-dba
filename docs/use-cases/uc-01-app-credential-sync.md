@@ -762,8 +762,10 @@ same after its promotion.
 
 Where there is no ESO, an application's `kubernetes:` block may name one key
 of an existing Kubernetes Secret instead (`01-configuration.md` §3). Once every
-promotion of the run is written, the tool sets each such key to the
-document's `current`, once per key:
+promotion of the run is written, and while the run still holds its lock, the
+tool sets each such key to the document's `current`, once per key. Under the
+lock, so no other run can promote or roll back the document between this run's
+promotion and its write:
 
 1. `kubectl get secret <name> --output=json`;
 2. it changes `data.<key>` in memory;
@@ -778,15 +780,17 @@ writes only after its own promotion.
 
 The tool never creates a Secret or a key, and it writes a key only where the
 key holds the password alone: the value it replaces must be empty, or the
-account's `current` or `previous`. Any other value, such as a connection
-string, is left as it was. An immutable Secret is refused too.
+account's `current` or `previous` as the run read them. Any other value, such
+as a connection string, is left as it was. An immutable Secret is refused too.
+So a key one failed write behind is repaired by the next run, and a key two
+behind holds a value the vault no longer has, and is set by hand once.
 
 A key that was not written is `SOPULI-W079`. The databases and the vault are
 not rolled back, but the application may still hold the old password, so the
 run exits 4 where it would have exited 0. It is also raised, without running
 `kubectl`, where the promotion write failed, and on `creds rotate` where its
-read-back disagreed. Each row whose application names a key gets a
-`kubernetes_secret_write` action.
+read-back disagreed. Each row whose application names a key, and whose
+`current` the run knows, gets a `kubernetes_secret_write` action.
 
 These rules decide what `apply` does with each account:
 

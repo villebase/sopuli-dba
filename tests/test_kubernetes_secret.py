@@ -243,6 +243,56 @@ def test_kubectls_error_is_cleaned_of_the_password() -> None:
     assert "***" in (result.error or "")
 
 
+def test_a_password_across_the_cut_leaves_nothing_behind() -> None:
+    """The line is cleaned before it is cut to length, so a password that
+    crosses the cut cannot leave its first characters."""
+    # The line is cut at 299 characters, so seven of the password's would be
+    # left before the cut.
+    padding = "x" * 284
+    cluster = Cluster(
+        secret_object(DB_PASSWORD=OLD.reveal()),
+        replace_code=1,
+        stderr=f"denied: {padding}{NEW.reveal()} and more\n",
+    )
+
+    (result,) = write(cluster, prod=Wanted(NEW, known=(OLD,)))
+
+    assert NEW.reveal()[:6] not in (result.error or "")
+    assert "***" in (result.error or "")
+
+
+def test_the_old_passwords_are_cleaned_too() -> None:
+    """The value the key held, `current` or `previous`, still logs in during a
+    rollover window."""
+    cluster = Cluster(
+        secret_object(DB_PASSWORD=OLD.reveal()),
+        replace_code=1,
+        stderr=f"denied: old {OLD.reveal()} / {b64(OLD.reveal())}\n",
+    )
+
+    (result,) = write(cluster, prod=Wanted(NEW, known=(OLD,)))
+
+    assert OLD.reveal() not in (result.error or "")
+    assert b64(OLD.reveal()) not in (result.error or "")
+
+
+def test_a_replace_that_cannot_start_was_still_attempted() -> None:
+    """The get ran, so kubectl was run for the key."""
+
+    class StartsOnce(Cluster):
+        def __call__(self, argv: list[str], stdin: bytes | None) -> Completed:
+            if "replace" in argv:
+                raise PermissionError(13, "Permission denied")
+            return super().__call__(argv, stdin)
+
+    cluster = StartsOnce(secret_object(DB_PASSWORD=OLD.reveal()))
+
+    (result,) = write(cluster, prod=Wanted(NEW, known=(OLD,)))
+
+    assert result.attempted
+    assert result.error == "kubectl could not be started: Permission denied"
+
+
 def test_output_that_is_not_a_secret_is_refused() -> None:
     cluster = Cluster({"kind": "ConfigMap", "data": {}})
 

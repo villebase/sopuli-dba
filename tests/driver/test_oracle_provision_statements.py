@@ -512,7 +512,9 @@ def test_statement_for_each_action(action: Action, text: str) -> None:
 
 def test_statement_for_refuses_a_step_with_no_single_statement() -> None:
     with pytest.raises(ValueError, match="no single statement"):
-        statement_for(Action(ActionKind.DEFAULT_ROLE, "roles", "A"), ACCOUNT, scope=PDB)
+        statement_for(
+            Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=("A",)), ACCOUNT, scope=PDB
+        )
 
 
 # ------------------------------------------------------------ the session ---
@@ -641,10 +643,32 @@ def test_a_kept_lower_case_default_role_is_named_in_its_spelling() -> None:
             **{ROLE_PRIVS_QUERIES[0]: [("ACME_APP_ROLE", "NO", "NO"), ("hand_role", "YES", "NO")]}
         )
     )
-    action = Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,hand_role")
+    action = Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=("ACME_APP_ROLE", "hand_role"))
 
     assert _session(cursor).apply_action("acme_app_user", action, DESIRED) is True
     assert _ddl(cursor) == ['ALTER USER "ACME_APP_USER" DEFAULT ROLE "ACME_APP_ROLE", "hand_role"']
+
+
+def test_a_kept_role_named_with_a_comma_is_quoted_whole() -> None:
+    cursor = _Cursor(
+        _existing(**{ROLE_PRIVS_QUERIES[0]: [("ACME_APP_ROLE", "NO", "NO"), ("a,b", "YES", "NO")]})
+    )
+    action = Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=("a,b", "ACME_APP_ROLE"))
+
+    assert _session(cursor).apply_action("acme_app_user", action, DESIRED) is True
+    assert _ddl(cursor) == ['ALTER USER "ACME_APP_USER" DEFAULT ROLE "a,b", "ACME_APP_ROLE"']
+
+
+def test_a_missing_column_elsewhere_is_the_mapped_error() -> None:
+    """Only a read with a narrower query to try reads ORA-00904 as a missing
+    column; anywhere else it keeps its code, category and hint."""
+    cursor = _Cursor({USER_QUERY: _ora("ORA-00904")})
+
+    with pytest.raises(DriverError) as caught:
+        observe(cursor, "acme_app_user", target="t1")
+
+    assert caught.value.code == "ORA-00904"
+    assert caught.value.category == "database"
 
 
 def test_the_shared_hints_do_not_assume_user_apply() -> None:
@@ -664,7 +688,7 @@ def test_a_conditional_default_role_that_is_already_default_issues_nothing() -> 
 
 def test_a_default_role_step_issues_the_list_the_re_read_gives() -> None:
     cursor = _Cursor(_existing(**{ROLE_PRIVS_QUERIES[0]: [("ACME_APP_ROLE", "NO", "NO")]}))
-    action = Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE")
+    action = Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=("ACME_APP_ROLE",))
 
     assert _session(cursor).apply_action("acme_app_user", action, DESIRED) is True
     assert _ddl(cursor) == ['ALTER USER "ACME_APP_USER" DEFAULT ROLE "ACME_APP_ROLE"']

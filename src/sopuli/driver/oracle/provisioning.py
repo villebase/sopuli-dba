@@ -111,18 +111,22 @@ class _NoSuchColumnError(Exception):
     """A query named a column this release does not have."""
 
 
-def _rows(cursor: Cursor, statement: str, view: str, **binds: Any) -> list[Any]:
+def _rows(
+    cursor: Cursor, statement: str, view: str, *, column_check: bool = False, **binds: Any
+) -> list[Any]:
     """Every row of one read, or a raised error naming ``view``.
 
-    ``ORA-00904`` raises :class:`_NoSuchColumnError`, for the caller that has a
-    narrower query to try. A refused grant names the run-as account's grant.
+    With ``column_check``, ``ORA-00904`` raises :class:`_NoSuchColumnError`, for
+    the caller that has a narrower query to try or refuses on it. Without it,
+    ``ORA-00904`` is mapped like any other code, so its code, category and hint
+    survive. A refused grant names the run-as account's grant.
     """
     try:
         cursor.execute(statement, binds or None)
         return list(cursor.fetchall())
     except Exception as error:  # noqa: BLE001 -- classified, never swallowed
         diagnosis = from_error(error)
-        if diagnosis.code == _NO_SUCH_COLUMN:
+        if column_check and diagnosis.code == _NO_SUCH_COLUMN:
             raise _NoSuchColumnError(view) from error
         if diagnosis.code in _GRANT_CODES:
             raise DictionaryUnreadableError(
@@ -150,7 +154,7 @@ def _limit(max_bytes: Any) -> str:
 def _roles(cursor: Cursor, name: str) -> tuple[RoleGrantState, ...]:
     for statement in ROLE_PRIVS_QUERIES:
         try:
-            rows = _rows(cursor, statement, "DBA_ROLE_PRIVS", name=name)
+            rows = _rows(cursor, statement, "DBA_ROLE_PRIVS", column_check=True, name=name)
         except _NoSuchColumnError:
             continue
         return tuple(RoleGrantState(str(r[0]), _yes(r[1]), _yes(r[2])) for r in rows)
@@ -162,7 +166,7 @@ def _roles(cursor: Cursor, name: str) -> tuple[RoleGrantState, ...]:
 
 def _maintained(cursor: Cursor, target: str) -> frozenset[str]:
     try:
-        rows = _rows(cursor, MAINTAINED_QUERY, "DBA_ROLES")
+        rows = _rows(cursor, MAINTAINED_QUERY, "DBA_ROLES", column_check=True)
     except _NoSuchColumnError:
         raise UnsupportedCapabilityError(
             MAINTAINED_UNREADABLE,
@@ -270,7 +274,7 @@ def missing(
 def _role_problem(cursor: Cursor, role: str) -> str | None:
     """Why ``role`` cannot be granted as a default role, or ``None``."""
     try:
-        rows = _rows(cursor, ROLE_QUERY, "DBA_ROLES", role=role)
+        rows = _rows(cursor, ROLE_QUERY, "DBA_ROLES", column_check=True, role=role)
     except _NoSuchColumnError:
         return f"role {role}: DBA_ROLES.AUTHENTICATION_TYPE cannot be read"
     if not rows:

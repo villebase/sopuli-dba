@@ -1874,8 +1874,10 @@ class Provisioner(Protocol):
 
         A ``default_role`` step re-reads the account first and issues the
         statement only where :func:`sopuli.provision.default_roles_after`
-        returns a value, so the caller can report ``changed`` truthfully.
-        Every other step issues its statement and returns ``True``.
+        returns roles, so the caller can report ``changed`` truthfully. A
+        revoke of a role the account no longer holds, in that exact spelling,
+        returns ``False`` and issues nothing: the target state is reached
+        already. Every other step issues its statement and returns ``True``.
         """
         ...
 

@@ -802,11 +802,11 @@ class OracleSession(ClosesConnection):
             )
         name = Identifier(spelling)
         if action.kind is ActionKind.DEFAULT_ROLE:
-            value = default_roles_after(desired, self.observe_account(account))
-            if value is None:
+            roles = default_roles_after(desired, self.observe_account(account))
+            if roles is None:
                 return False
-            roles = tuple(Identifier(role) for role in value.split(","))
-            self._issue(default_roles(name, roles, scope=self.scope()))
+            names = tuple(Identifier(role) for role in roles)
+            self._issue(default_roles(name, names, scope=self.scope()))
             return True
         if action.kind is ActionKind.REVOKE:
             with traced_cursor(self.connection) as cursor:

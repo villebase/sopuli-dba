@@ -23,7 +23,7 @@ import pytest
 from oracle_harness import Environment
 from sopuli.config.model import AdminAuth, AdminCredential, ExpandedTarget, Quota, Runtime, Target
 from sopuli.driver.protocol import Credential, DriverContext
-from sopuli.provision import Action, ActionKind, Desired, plan
+from sopuli.provision import AMBIGUOUS_ROLE, Action, ActionKind, Desired, Finding, plan
 from sopuli.secrets import Secret
 
 ACCOUNT = "ACME_PROV_USER"
@@ -147,7 +147,7 @@ def test_default_role_none_observed_not_default(estate: Any) -> None:
     actions, _ = plan(desired, observed)
 
     assert [(g.role, g.default) for g in observed.roles] == [(APP_ROLE, False)]
-    assert actions == (Action(ActionKind.DEFAULT_ROLE, "roles", APP_ROLE),)
+    assert actions == (Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=(APP_ROLE,)),)
     assert estate.apply_action(ACCOUNT, actions[0], desired) is True
     assert plan(desired, estate.observe_account(ACCOUNT))[0] == ()
 
@@ -273,7 +273,8 @@ def test_a_kept_lower_case_default_role_keeps_its_spelling_in_default_role(estat
 
     actions, _ = plan(desired, estate.observe_account(ACCOUNT))
 
-    assert actions == (Action(ActionKind.DEFAULT_ROLE, "roles", f"{APP_ROLE},{LOWER_ROLE}"),)
+    roles = (APP_ROLE, LOWER_ROLE)
+    assert actions == (Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=roles),)
     assert estate.apply_action(ACCOUNT, actions[0], desired) is True
     observed = estate.observe_account(ACCOUNT)
     assert sorted((g.role, g.default) for g in observed.roles) == [
@@ -281,6 +282,21 @@ def test_a_kept_lower_case_default_role_keeps_its_spelling_in_default_role(estat
         (LOWER_ROLE, True),
     ]
     assert plan(desired, observed)[0] == ()
+
+
+def test_a_declared_role_held_only_in_another_spelling_is_ambiguous(estate: Any) -> None:
+    """``acme_lower_role`` declared means ``ACME_LOWER_ROLE``. An account that
+    holds only the quoted ``"acme_lower_role"`` holds another role with the same
+    key: the plan names it and grants, revokes and sets nothing for it."""
+    _apply(estate, _desired(estate))
+    _run(estate, f'create role "{LOWER_ROLE}"', f'grant "{LOWER_ROLE}" to {ACCOUNT}')
+    for exact in (False, True):
+        desired = _desired(estate, roles=frozenset({APP_ROLE, LOWER_ROLE}), exact=exact)
+
+        actions, findings = plan(desired, estate.observe_account(ACCOUNT))
+
+        assert actions == ()
+        assert findings == (Finding(AMBIGUOUS_ROLE, f"{LOWER_ROLE.upper()}, {LOWER_ROLE}"),)
 
 
 def test_a_role_that_holds_dba_is_refused(estate: Any) -> None:

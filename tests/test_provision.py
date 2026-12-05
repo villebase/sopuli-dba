@@ -22,6 +22,11 @@ from sopuli.provision import (
 CREATE = Action(ActionKind.CREATE, "account", None)
 
 
+def _default(*roles: str) -> Action:
+    """A valued ``default_role`` step naming ``roles``."""
+    return Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=roles)
+
+
 def _desired(**kw: object) -> Desired:
     base: dict[str, object] = {
         "roles": frozenset({"ACME_APP_ROLE"}),
@@ -64,10 +69,42 @@ def test_converged_account_plans_nothing() -> None:
     assert plan(_desired(), _observed()) == ((), ())
 
 
-def test_case_insensitive_roles() -> None:
+def test_a_declared_role_is_upper_cased() -> None:
     desired = _desired(roles=frozenset({"acme_app_role"}))
-    observed = _observed(roles=(RoleGrantState("acme_app_role", True),))
+    observed = _observed(roles=(RoleGrantState("ACME_APP_ROLE", True),))
     assert plan(desired, observed) == ((), ())
+
+
+def test_a_declared_role_held_only_in_another_spelling_is_ambiguous() -> None:
+    """``acme_lower_role`` declared means ``ACME_LOWER_ROLE``. An account that
+    holds only ``"acme_lower_role"`` holds another role with the same key: the
+    plan names it and grants, revokes and sets no default for it."""
+    for exact in (False, True):
+        desired = _desired(roles=frozenset({"acme_lower_role"}), exact=exact)
+        observed = _observed(roles=(RoleGrantState("acme_lower_role", False),))
+        assert plan(desired, observed) == (
+            (),
+            (Finding("AMBIGUOUS_ROLE", "ACME_LOWER_ROLE, acme_lower_role"),),
+        )
+        assert default_roles_after(desired, observed) is None
+
+
+def test_a_declared_profile_held_in_another_spelling_is_ambiguous() -> None:
+    desired = _desired(profile="acme_prof")
+    observed = _observed(profile="acme_prof")
+    assert plan(desired, observed) == (
+        (),
+        (Finding("AMBIGUOUS_PROFILE", "ACME_PROF, acme_prof"),),
+    )
+
+
+def test_a_kept_role_named_with_a_comma_is_one_name() -> None:
+    observed = _observed(
+        roles=(RoleGrantState("ACME_APP_ROLE", False), RoleGrantState("a,b", True))
+    )
+    # Sorted by key, and "A,B" sorts before "ACME_APP_ROLE".
+    assert plan(_desired(), observed)[0] == (_default("a,b", "ACME_APP_ROLE"),)
+    assert default_roles_after(_desired(), observed) == ("a,b", "ACME_APP_ROLE")
 
 
 def test_a_held_role_keeps_its_spelling_and_compares_by_key() -> None:
@@ -98,10 +135,10 @@ def test_a_kept_default_role_keeps_its_spelling_in_the_default_list() -> None:
         roles=(RoleGrantState("ACME_APP_ROLE", False), RoleGrantState("hand_role", True))
     )
     assert plan(_desired(), observed) == (
-        (Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,hand_role"),),
+        (_default("ACME_APP_ROLE", "hand_role"),),
         (Finding("EXTRA_ROLE", "hand_role"),),
     )
-    assert default_roles_after(_desired(), observed) == "ACME_APP_ROLE,hand_role"
+    assert default_roles_after(_desired(), observed) == ("ACME_APP_ROLE", "hand_role")
 
 
 @pytest.mark.parametrize("exact", [False, True])
@@ -162,7 +199,7 @@ def test_direct_privilege_reported_never_revoked() -> None:
 def test_granted_not_default_plans_default_role() -> None:
     observed = _observed(roles=(RoleGrantState("ACME_APP_ROLE", False),))
     assert plan(_desired(), observed) == (
-        (Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE"),),
+        (_default("ACME_APP_ROLE"),),
         (),
     )
 
@@ -175,7 +212,7 @@ def test_default_role_keeps_extra_default_under_add_only() -> None:
         )
     )
     assert plan(_desired(), observed) == (
-        (Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,HAND_ROLE"),),
+        (_default("ACME_APP_ROLE", "HAND_ROLE"),),
         (Finding("EXTRA_ROLE", "HAND_ROLE"),),
     )
 
@@ -191,7 +228,7 @@ def test_default_role_keeps_builtin_default_under_exact() -> None:
     assert plan(_desired(exact=True), observed) == (
         (
             Action(ActionKind.REVOKE, "HAND_ROLE", None),
-            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,CONNECT"),
+            _default("ACME_APP_ROLE", "CONNECT"),
         ),
         (),
     )
@@ -255,7 +292,7 @@ def test_new_grant_and_held_not_default_plans_one_valued_action() -> None:
     assert plan(desired, observed) == (
         (
             Action(ActionKind.GRANT, "ACME_B_ROLE", None),
-            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,ACME_B_ROLE"),
+            _default("ACME_APP_ROLE", "ACME_B_ROLE"),
         ),
         (),
     )
@@ -275,7 +312,7 @@ def test_default_roles_after_list_mode_adds_new_role() -> None:
             RoleGrantState("HAND_ROLE", True),
         )
     )
-    assert default_roles_after(desired, reread) == "ACME_APP_ROLE,ACME_B_ROLE,HAND_ROLE"
+    assert default_roles_after(desired, reread) == ("ACME_APP_ROLE", "ACME_B_ROLE", "HAND_ROLE")
 
 
 def test_default_roles_after_ignores_role_not_held() -> None:
@@ -339,7 +376,7 @@ def test_exact_keeps_common_grant_as_finding() -> None:
     assert plan(_desired(exact=True), observed) == (
         (
             Action(ActionKind.REVOKE, "HAND_ROLE", None),
-            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,COMMON_ROLE"),
+            _default("ACME_APP_ROLE", "COMMON_ROLE"),
         ),
         (Finding("COMMON_ROLE_KEPT", "COMMON_ROLE"),),
     )

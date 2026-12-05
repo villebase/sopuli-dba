@@ -79,6 +79,7 @@ from sopuli.sql.values import JsonValue
 if TYPE_CHECKING:
     # Imported for the annotations only: `sopuli.sql.statement` reaches
     # `sopuli.safety`, which imports this module.
+    from sopuli.provision import Action, Desired, Observed
     from sopuli.sql.guard import RowGuard
     from sopuli.sql.statement import Statement
 
@@ -219,6 +220,16 @@ ACCOUNT_LOCK_STATE = "account_lock_state"
 #: time rather than calling a real role misspelled.
 ROLE_LOOKUP = "role_lookup"
 
+#: The session may create an account, which UC-4's `user apply` needs for an
+#: account the target does not have. Oracle: ``CREATE USER`` in
+#: ``SESSION_PRIVS``, held directly or through a role.
+ACCOUNT_CREATION = "account_creation"
+
+#: The session may grant and revoke any role. Oracle: ``GRANT ANY ROLE`` in
+#: ``SESSION_PRIVS``. Without it, `user apply` needs ``ADMIN OPTION`` on each
+#: role it grants or revokes, which is read per role at plan time (UC-4 §7.1).
+ROLE_ADMIN = "role_admin"
+
 #: Every capability P1 names. ``tests/driver/test_protocol.py`` checks this
 #: against the table in ``00-principles.md`` itself, so a capability added to the
 #: document and not to the code -- or the reverse -- fails rather than drifts.
@@ -234,6 +245,8 @@ CAPABILITIES = frozenset(
         ACCOUNT_LOCK_STATE,
         ROLE_LOOKUP,
         PASSWORD_VALUE,
+        ACCOUNT_CREATION,
+        ROLE_ADMIN,
     }
 )
 
@@ -1809,6 +1822,60 @@ class StatementRunner(Protocol):
         ``ValueError`` is raised before anything is sent. Raises
         :class:`DriverError`, with the server's code and message, for anything
         the server refuses, and for a session whose connection is lost.
+        """
+        ...
+
+
+@runtime_checkable
+class Provisioner(Protocol):
+    """A session that reads, checks and provisions one account (UC-4).
+
+    Built by the Oracle session. :mod:`sopuli.provision` plans from what
+    :meth:`observe_account` reads, and the steps run through
+    :meth:`create_account` and :meth:`apply_action`.
+    """
+
+    def observe_account(self, account: str) -> Observed:
+        """What the target holds for ``account``, looked up by ``upper()``.
+
+        An account that does not exist is ``Observed(exists=False, ...)``,
+        not an error. A dictionary view the session cannot read raises.
+        """
+        ...
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+    ) -> tuple[str, ...]:
+        """What the target lacks for the run, one name each, such as
+        ``"role ACME_APP_ROLE"``, ``"role ACME_APP_ROLE: no ADMIN OPTION"``,
+        ``"tablespace ACME_DATA"`` or ``"profile ACME_APP_PROFILE"``.
+
+        ``roles`` are the roles the run would grant, and ``revokes`` the roles
+        it would revoke under ``roles_exact``; the session needs the right to
+        grant each of both. An empty tuple means the target can be
+        provisioned. The command turns a non-empty one into exit 5
+        (invariant 4).
+        """
+        ...
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        """Create ``account`` with ``secret`` and ``desired``'s attributes, in
+        one statement. The roles are granted afterwards, by
+        :meth:`apply_action`."""
+        ...
+
+    def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
+        """Run one planned step, and say whether a statement was issued.
+
+        A ``default_role`` step re-reads the account first and issues the
+        statement only where :func:`sopuli.provision.default_roles_after`
+        returns a value, so the caller can report ``changed`` truthfully.
+        Every other step issues its statement and returns ``True``.
         """
         ...
 

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.6.schema.json",
+  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.7.schema.json",
   "title": "sopuli-dba configuration",
   "type": "object",
   "description": "A sopuli-dba configuration file (docs/design/01-configuration.md).\n\nStructural only, and deliberately so. It describes key names, types, closed sets, required keys, and rejects unknown keys -- which is what makes editor completion and P3's \"a typo in a credential tool must never be silently ignored\" work while somebody is typing.\n\nThe rules it does not express are enforced by `sopuli config validate`, whose errors name the offending key: the inline form and `applications:` are mutually exclusive; `secret` and `secret_template` are mutually exclusive; two accounts may not resolve to one secret ref; `require:` may not exceed `length:` or ask for specials a charset does not have; `allow:` belongs to `charset: custom`; an `auth:` block may carry only the keys its own `method:` takes; every vault, policy, group, profile and target name written anywhere must be declared in the section that declares it; a `for_each` must use one inner dimension throughout; a profile may not set a key that would change scope; a `reports.accounts` rule needs `login:`, `settings:`, `oracle.profile` or `postgresql.valid_until`, names each account once across the rules, and may not give an application account an `oracle.profile`; and a `reports.oracle.profiles` name appears once. A file this schema accepts may still be refused there.",
@@ -99,11 +99,11 @@
         "type": "string",
         "minLength": 1
       },
-      "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
+      "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.7. On an override the list replaces the entry's; it is not merged."
     },
     "roles_exact": {
       "type": "boolean",
-      "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
+      "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.7."
     },
     "personal_accounts": {
       "type": "array",
@@ -1035,11 +1035,11 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
+          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.7. On an override the list replaces the entry's; it is not merged."
         },
         "roles_exact": {
           "type": "boolean",
-          "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
+          "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.7."
         },
         "oracle": {
           "$ref": "#/$defs/personal_oracle_options"
@@ -1541,11 +1541,11 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged."
+          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.7. On an override the list replaces the entry's; it is not merged."
         },
         "roles_exact": {
           "type": "boolean",
-          "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.6."
+          "description": "`true` revokes the roles the config does not list, except the product's built-in roles (UC-4 §4). Refused without `roles`. Default `false`. Added in 5.7."
         }
       }
     },
@@ -1610,12 +1610,12 @@
         "default_tablespace": {
           "type": "string",
           "minLength": 1,
-          "description": "The account's default tablespace (UC-4 §3). Added in 5.6."
+          "description": "The account's default tablespace (UC-4 §3). Added in 5.7."
         },
         "temporary_tablespace": {
           "type": "string",
           "minLength": 1,
-          "description": "The account's temporary tablespace (UC-4 §3). Added in 5.6."
+          "description": "The account's temporary tablespace (UC-4 §3). Added in 5.7."
         },
         "quota": {
           "type": "object",
@@ -1624,7 +1624,7 @@
             "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
             "description": "`unlimited`, or a size such as `500M`."
           },
-          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6.",
+          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.7.",
           "propertyNames": {
             "minLength": 1
           }
@@ -1650,12 +1650,12 @@
         "default_tablespace": {
           "type": "string",
           "minLength": 1,
-          "description": "The account's default tablespace (UC-4 §3). Added in 5.6."
+          "description": "The account's default tablespace (UC-4 §3). Added in 5.7."
         },
         "temporary_tablespace": {
           "type": "string",
           "minLength": 1,
-          "description": "The account's temporary tablespace (UC-4 §3). Added in 5.6."
+          "description": "The account's temporary tablespace (UC-4 §3). Added in 5.7."
         },
         "quota": {
           "type": "object",
@@ -1664,7 +1664,7 @@
             "pattern": "^([Uu][Nn][Ll][Ii][Mm][Ii][Tt][Ee][Dd]|[0-9]+[KMGTkmgt]?)$",
             "description": "`unlimited`, or a size such as `500M`."
           },
-          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.6.",
+          "description": "A quota on each named tablespace (UC-4 §3). Added in 5.7.",
           "propertyNames": {
             "minLength": 1
           }
@@ -1673,7 +1673,7 @@
     },
     "kubernetes_options": {
       "type": "object",
-      "description": "The ExternalSecret that creds apply and creds rotate ask External Secrets Operator to refresh after a promotion (C18). Each value may hold §7's tokens. Once the entry and its matching overrides set any key, all three are required.",
+      "description": "What creds apply and creds rotate tell Kubernetes after a promotion: the ExternalSecret that External Secrets Operator is asked to refresh (C18), or the key of an existing Secret that the tool sets to `current` (C19). Each value may hold §7's tokens. Once the entry and its matching overrides set any key, `context` and `namespace` are required, and either `external_secret` or both `secret` and `key`.",
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
@@ -1685,12 +1685,22 @@
         "namespace": {
           "type": "string",
           "minLength": 1,
-          "description": "The ExternalSecret's namespace."
+          "description": "The namespace of the ExternalSecret or the Secret."
         },
         "external_secret": {
           "type": "string",
           "minLength": 1,
           "description": "The ExternalSecret's name."
+        },
+        "secret": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The name of an existing Secret, where there is no ESO."
+        },
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The key of the Secret's data that holds the password alone."
         }
       }
     },
@@ -1745,7 +1755,7 @@
             "type": "string",
             "minLength": 1
           },
-          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.6. On an override the list replaces the entry's; it is not merged.",
+          "description": "The roles each account of the entry must hold (UC-4 §3). Added in 5.7. On an override the list replaces the entry's; it is not merged.",
           "minItems": 1
         }
       }

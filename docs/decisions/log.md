@@ -463,7 +463,7 @@ the register.
   namespace (#1706). A failed refresh is a warning, and the exit code does not
   change. The block resolves like a secret ref: §7's tokens, and `overrides:`
   patch it key by key. Option B, writing a Secret where there is no ESO, is
-  C19, still open (#1704).
+  C19, still open (#1704). [C19](#c19) later decided it: B is built too.
 - **Why:** no secret passes to `kubectl`, so invariants 1 and 2 do not change.
   The kubeconfig needs only `get` and `patch` on the named ExternalSecrets,
   which cannot read a Secret (measured in #1706). The refresh comes after
@@ -481,6 +481,51 @@ the register.
   the target, or from the kubeconfig's current context: the first cannot
   express one database serving two clusters, and the second sends the refresh
   to whichever cluster the operator last used.
+
+## C19
+
+- **Decided:** 2026-12-05, #1704
+- **Question:** A site without External Secrets Operator updates its
+  Kubernetes Secret by hand after a rotation, and without a rollover window
+  the application is down until someone does. After `creds apply` or
+  `creds rotate` promotes a password, should the tool change one key of an
+  existing Secret to `current` itself?
+- **Decision:** the maintainer's: yes. The `kubernetes:` block from
+  [C18](#c18) may name `secret` and `key` in place of `external_secret`. The
+  tool reads the Secret with `kubectl get`, changes `data.<key>` in memory,
+  and writes the object back with `kubectl replace -f -`, the object on stdin.
+  The object carries its `resourceVersion`, so the write fails if the Secret
+  changed in between. The tool never creates a Secret or a key. Five
+  questions were settled with it:
+  1. The write is a new site in invariant 2's list: the password leaves the
+     process to `kubectl` on stdin, as the Secret's store write.
+  2. A failed write fails the account and the exit code is non-zero. Nothing
+     is rolled back. Running `creds apply` again repairs the Secret, because
+     the write is convergent.
+  3. A scheduled run needs a cluster credential beside the database's. The
+     documentation says to scope it to `get` and `update` on the named
+     Secrets. `kubectl` runs under a time limit, so a kubeconfig that waits
+     for a person to log in fails and is reported.
+  4. Only a key that holds the password alone is supported. A key that holds a
+     connection string or a properties file is refused, for now.
+  5. It is a feature of its own, not the first case of C6 (mirror writes).
+     C6 stays deferred.
+- **Why:** it automates what a DBA without ESO already does by hand, with the
+  same kubeconfig. The write comes after the promotion, so the Secret never
+  holds a password the databases do not have. A failed write leaves an
+  application on the old password, which is down without a rollover window,
+  so a scheduler has to see it: a warning, as C18's refresh has, would not be
+  seen. A rollback would change the databases and the vault back for a fault
+  in neither. `replace` with `resourceVersion` gives compare-and-set without
+  a patch file on disk, and it fails on an absent Secret. A block that names
+  both an ExternalSecret and a Secret is refused, because ESO owns the Secret
+  it writes and would undo the tool's write. A generic mirror interface (C6)
+  would be designed around one backend.
+- **Rejected:** a warning and an unchanged exit code, as C18 has, because
+  nothing else would show that an application is down. A run without a TTY
+  refused, because a scheduled rotation is where the write helps most.
+  Creating an absent Secret or key: a wrong name would then go unnoticed.
+  Designing C6 now.
 
 ## P1
 

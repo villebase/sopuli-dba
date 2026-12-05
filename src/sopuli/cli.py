@@ -137,6 +137,7 @@ from sopuli.config.expansion import declared_at
 from sopuli.config.model import (
     Delivery,
     ExternalSecretRef,
+    KubernetesSecretRef,
     Notify,
     PersonalAccountRule,
     Vault,
@@ -194,6 +195,7 @@ from sopuli.diagnostics import (
     handover_left_behind,
     identity_unchecked,
     install_diagnostics,
+    kubernetes_secret_not_written,
     lock_broken,
     lock_diagnostics,
     lockout_ended,
@@ -283,6 +285,7 @@ from sopuli.driver.survey import AccountSurvey, OptionalView, StateView, Surveye
 from sopuli.exit_codes import ExitCode
 from sopuli.extras import MISSING_MODULE, missing_kind
 from sopuli.generate import Candidate, DocumentWrite
+from sopuli.handover import deliver_then
 from sopuli.install_shape import Component
 from sopuli.install_shape import survey as install_survey
 from sopuli.invocation import (
@@ -305,6 +308,8 @@ from sopuli.keyring_change import (
 )
 from sopuli.keyring_survey import survey as keyring_survey
 from sopuli.kubernetes_refresh import Refresh, describe, refresh_all
+from sopuli.kubernetes_secret import SecretWrite, Wanted, write_all
+from sopuli.kubernetes_secret import describe as describe_secret_key
 from sopuli.lock.errors import LockDeniedError, LockError, LockStolenError
 from sopuli.lock.inspect import declared_locks, mode_of, reset_region, resolvable_locks, survey
 from sopuli.lock.inspect import discover as discover_locks
@@ -3553,6 +3558,18 @@ def _reset_actions(
     return (*done, (_RESET_STATEMENTS[after], False, failed.message))
 
 
+class _DriverPartialError(Exception):
+    """A `PartialAccountChangeError` that the driver's reset call raised.
+
+    `_reset_one` builds a partial row only for this one: the same error from
+    anywhere else is a fault, and becomes the generic ERROR row.
+    """
+
+    def __init__(self, error: PartialAccountChangeError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 def _partial_reset(
     error: PartialAccountChangeError,
     *,
@@ -3602,8 +3619,10 @@ def _reset_one(
     printing: a password shown to a DBA has been shown, and one printed without
     having been set tells them something false, which they will then pass on. So
     the value on the screen is the account's password by the time anybody reads
-    it. The unseen path prefers the other order, and gets it when a method that
-    delivers elsewhere lands.
+    it. The unseen path takes the other order: the hand-over first, because the
+    change ends the old password, then the change. `sopuli.handover.deliver_then`
+    runs that order, and this function calls it on both paths: with no backend it
+    only draws and runs the change.
 
     **The password is drawn after the state is read**, not before: the byte limit
     the policy is validated against is a property of the target, and a
@@ -3758,32 +3777,17 @@ def _reset_one(
         # delivery could not delete (SOPULI-W061).
         receipt: Receipt | None = None
         wrote_flags = False
-        try:
-            secret = generate(policy, limit=limit, target=target.name)
-            # **UC-2 6.4's other order, and this is the branch that makes it
-            # two orders rather than one.** The rule is that the
-            # irreversible step goes last, and what is irreversible differs by
-            # path: on the seen path it is the print, so the DDL comes first; on
-            # an unseen one it is the DDL, because it kills the old password, so
-            # the hand-over comes first.
-            #
-            # Compare the failures, which is how §6.4 argues it. Delivery fails
-            # here and the DDL never runs: the store holds a value that
-            # authenticates nothing and **the person's old password still
-            # works**, so nobody is worse off. The other order fails the other
-            # way -- an account with a password nobody holds, and the person who
-            # could not log in now cannot be helped by themselves either.
-            #
-            # The backend says which name it takes (`stored_name`).
-            receipt = (
-                None
-                if backend is None
-                else backend.deliver(
-                    secret,
-                    account=state.name if backend.stored_name else account,
-                    target=target.name,
-                )
-            )
+        partial: PartialAccountChangeError | None = None
+        drawn: Secret | None = None
+
+        def _delivered(made: Receipt | None) -> None:
+            nonlocal receipt
+            receipt = made
+
+        def _change(secret: Secret) -> tuple[AccountChange, ...]:
+            """The change itself, which `deliver_then` runs after the delivery."""
+            nonlocal sent, wrote_flags, partial, drawn
+            drawn = secret
             # Read before the call, and kept on a failure only where the driver
             # says the password's statement went out (`_carried`): a statement
             # the server refuses has still carried the password across the
@@ -3802,44 +3806,20 @@ def _reset_one(
                     token=receipt.token if receipt is not None else None,
                 )
             try:
-                changes = session.reset_password(
+                return session.reset_password(
                     account,
                     secret,
                     expire=decision.expire,
                     keep_rollover=keep_rollover,
                 )
-                partial = None
             except PartialAccountChangeError as error:
                 if not any(one.action == PASSWORD_SET for one in error.completed):
-                    # The unlock committed and the set did not. The
-                    # account's password is what it was, so on the unseen path the
-                    # token already made retrieves a value that authenticates
-                    # nothing -- 6.4's recoverable failure -- and nothing is handed
-                    # over. What the row must not do is say nothing changed.
-                    # Nothing was set, so flags written for it come out (§6.3).
-                    if kept is not None and wrote_flags:
-                        _unrecord_flags(
-                            kept, error, path=record_at, account=account, target=target.name
-                        )
-                    return replace(
-                        _partial_reset(
-                            error,
-                            account=account,
-                            target=target.name,
-                            status=status,
-                            started=started,
-                        ),
-                        overridden=overridden,
-                        caveats=caveats,
-                        encryption=sent if _carried(error) else None,
-                        audited=audited,
-                        left_behind=receipt.left_behind if receipt is not None else None,
-                    )
-                changes, partial = error.completed, error
-        except AssertionError:
-            # Invariant 2 held against a record document: a fault, never a row.
-            raise
-        except Exception as error:  # noqa: BLE001 -- a per-target finding
+                    raise _DriverPartialError(error) from error
+                partial = error
+                return error.completed
+
+        def _error_row(error: Exception) -> _Reset:
+            """The ERROR row for a failure of the change or of its handling."""
             reported = _finding(error)
             flags_note = (
                 _unrecord_flags(
@@ -3867,6 +3847,81 @@ def _reset_one(
                 audited=audited,
                 left_behind=receipt.left_behind if receipt is not None else None,
             )
+
+        try:
+            # **UC-2 6.4's other order, and this is the branch that makes it
+            # two orders rather than one.** The rule is that the
+            # irreversible step goes last, and what is irreversible differs by
+            # path: on the seen path it is the print, so the DDL comes first; on
+            # an unseen one it is the DDL, because it kills the old password, so
+            # the hand-over comes first.
+            #
+            # Compare the failures, which is how §6.4 argues it. Delivery fails
+            # here and the DDL never runs: nothing has changed and **the
+            # person's old password still works**, so nobody is worse off. A
+            # change that fails after the delivery leaves the store holding a
+            # value that authenticates nothing, and the old password works
+            # still. The other order fails the other
+            # way -- an account with a password nobody holds, and the person who
+            # could not log in now cannot be helped by themselves either.
+            #
+            # The backend says which name it takes (`stored_name`).
+            handed = deliver_then(
+                policy,
+                limit=limit,
+                target=target,
+                account=state.name if backend is not None and backend.stored_name else account,
+                backend=backend,
+                ddl=_change,
+                on_delivered=_delivered,
+            )
+            changes = handed.changes
+        except _DriverPartialError as marked:
+            # The driver's call raised this, and only that call (`_change`
+            # marks it): the unlock committed and the set did not. The
+            # account's password is what it was, so on the unseen path the
+            # token already made retrieves a value that authenticates
+            # nothing -- 6.4's recoverable failure -- and nothing is handed
+            # over. What the row must not do is say nothing changed.
+            # Nothing was set, so flags written for it come out (§6.3).
+            try:
+                original = marked.error
+                partial_note: str | None = None
+                if kept is not None and wrote_flags:
+                    partial_note = _unrecord_flags(
+                        kept, original, path=record_at, account=account, target=target.name
+                    )
+                    wrote_flags = False
+                row = _partial_reset(
+                    original,
+                    account=account,
+                    target=target.name,
+                    status=status,
+                    started=started,
+                )
+                return replace(
+                    row,
+                    detail=f"{row.detail} -- {partial_note}" if partial_note else row.detail,
+                    overridden=overridden,
+                    caveats=caveats,
+                    encryption=sent if _carried(original) else None,
+                    audited=audited,
+                    left_behind=receipt.left_behind if receipt is not None else None,
+                )
+            except AssertionError:
+                raise
+            except Exception as unexpected:  # noqa: BLE001 -- a per-target finding
+                # Building this row failed: report that as the generic row.
+                return _error_row(unexpected)
+        except AssertionError:
+            # Invariant 2 held against a record document: a fault, never a row.
+            raise
+        except Exception as error:  # noqa: BLE001 -- a per-target finding
+            return _error_row(error)
+
+        if drawn is None:
+            raise RuntimeError("the change ran without a drawn password")
+        secret = drawn
 
         # The row is built **before** the hand-over, and that is not style.
         # `_hand_over` prompts, and declining raises `click.Abort`. Raised before
@@ -10332,6 +10387,16 @@ def creds_apply(
                 promotions, stolen = _promote_documents(
                     applied, documents, stores, manager=manager, run=run, left_out=left_out
                 )
+            # Under the lock, unlike the refresh. A run that promoted or rolled
+            # back in between could leave the key on a password this run still
+            # knows, and this run would then write one that is no longer
+            # `current` (C19). `resourceVersion` covers a change to the Secret
+            # between its read and its write.
+            writes: dict[KubernetesSecretRef, SecretWrite] = (
+                {}
+                if stolen is not None
+                else _write_kubernetes_secrets(applied, promotions, documents=documents)
+            )
     except LockDeniedError as denied:
         _record_locks(document, manager, denied=denied)
         emitter.event(document, "lock.denied", data=denied_entry(denied))
@@ -10339,7 +10404,7 @@ def creds_apply(
 
     _record_locks(document, manager)
     refreshes = _refresh_external_secrets(applied, promotions)
-    document.results = [_applied_json(record, promotions, refreshes) for record in applied]
+    document.results = [_applied_json(record, promotions, refreshes, writes) for record in applied]
     _stream_results(run)
     unchecked = _guardrail_caveats(applied)
     document.diagnostics.extend(unchecked)
@@ -10386,11 +10451,14 @@ def creds_apply(
     document.diagnostics.extend(unconfirmed_promotions)
     unrefreshed = _unrefreshed(refreshes)
     document.diagnostics.extend(unrefreshed)
+    unwritten = _unwritten(applied, writes)
+    document.diagnostics.extend(unwritten)
     states = [record.outcome.state for record in applied]
     # `mutated`, not `changed`: an account this run unlocked and did not need to
     # re-password changed, and a summary counting only the DDL would call a run that
-    # touched the estate an unchanged one.
-    changed = sum(1 for record in applied if record.mutated)
+    # touched the estate an unchanged one. A Secret key the run wrote counts too,
+    # as its row's `changed` does (C19).
+    changed = sum(1 for record in applied if record.mutated or _secret_written(record, writes))
     if stolen is not None:
         # `sopuli.lock.errors` leaves this split to the command, because only the
         # command knows what it had applied: 7 says nothing happened, which is true
@@ -10413,11 +10481,15 @@ def creds_apply(
             promoted=all(one.version is not None for one in promotions.values() if one.promotable),
             promotable=any(one.promotable for one in promotions.values()),
         )
+        code = _exit_after_secret_writes(code, writes)
     document.finish(
         code,
         summarise_apply(states, changed=changed, unpromoted=_unpromoted(applied, promotions)),
     )
-    rows = [(record.binding, record.outcome, record.mutated) for record in applied]
+    rows = [
+        (record.binding, record.outcome, record.mutated or _secret_written(record, writes))
+        for record in applied
+    ]
     promoted = sum(1 for one in promotions.values() if one.version is not None)
     # Exit 4's whole purpose is to point at a remedy (P5, UC-1 §5), so the run that
     # earns it says what to type -- narrowed the way this run was narrowed, because
@@ -10456,6 +10528,8 @@ def creds_apply(
         + [one.message for one in skipped_promotions]
         + [one.message for one in unconfirmed_promotions]
         + [one.message for one in unrefreshed]
+        + _written_notes(writes)
+        + [one.message for one in unwritten]
         + [one.message for one in reuse_notices]
         + [one.message for one in unchecked]
         + [one.message for one in clear]
@@ -14461,6 +14535,153 @@ def _unrefreshed(refreshes: Mapping[ExternalSecretRef, Refresh]) -> list[Diagnos
     ]
 
 
+def _write_kubernetes_secrets(
+    applied: Sequence[_Applied],
+    promotions: Mapping[LockKey, _Promotion],
+    *,
+    documents: Mapping[LockKey, Any],
+    repair: bool = True,
+    doubted: frozenset[LockKey] = frozenset(),
+) -> dict[KubernetesSecretRef, SecretWrite]:
+    """Set each Secret key the run's documents name to its `current` (C19).
+
+    After every promotion, once per key. A key bindings share holds one
+    password (`01-configuration.md` §3), so the first row that names it
+    decides what it should hold.
+
+    What `current` is after the run: the promoted value where the document
+    was promoted, and otherwise the value the vault already held. That second
+    case is the repair: a key a failed write left on the old password is set
+    on the next `creds apply`. `creds rotate` passes ``repair=False``, so it
+    writes only after its own promotions. ``documents`` are the documents as
+    the run read them, which give each account's `previous`, a value the key
+    may hold before the write.
+
+    Held back, with ``SOPULI-W079``, without running kubectl: a document whose
+    promotion write failed, since the vault's `current` is then unknown, and
+    `creds rotate`'s documents whose read-back disagreed (``doubted``).
+    """
+    wanted: dict[KubernetesSecretRef, Wanted] = {}
+    held: dict[KubernetesSecretRef, str] = {}
+    for record in applied:
+        binding = record.binding
+        ref = binding.kubernetes_secret
+        if ref is None or binding.secret is None or binding.vault is None:
+            continue
+        if ref in wanted or ref in held:
+            continue
+        key = _lock_key(binding)
+        promotion = promotions.get(key)
+        if promotion is not None and promotion.error is not None:
+            held[ref] = "the vault's promotion failed, so `current` is not known"
+            continue
+        if key in doubted:
+            held[ref] = "the vault's read-back did not show the promoted password"
+            continue
+        promoted = promotion is not None and promotion.version is not None
+        if not promoted and not repair:
+            continue
+        want = _wanted_in_secret(record, promotion, documents)
+        if want is not None:
+            wanted[ref] = want
+    writes = {write.ref: write for write in write_all(wanted)}
+    for ref, reason in held.items():
+        writes[ref] = SecretWrite(ref, error=reason, attempted=False)
+    return writes
+
+
+def _wanted_in_secret(
+    record: _Applied, promotion: _Promotion | None, documents: Mapping[LockKey, Any]
+) -> Wanted | None:
+    """`current` after the run, and the other passwords the key may hold before
+    the write, or ``None`` where this row says nothing about `current`.
+
+    The key may hold any password the document held when the run read it,
+    `current` or `previous`, so a key one failed write behind is repaired by
+    the next promotion or `creds apply`. A key further behind holds a value
+    the vault no longer has, and is refused like any unknown value.
+    """
+    source = record.source
+    if source is None:
+        return None
+    earlier = _previous_as_read(record, documents)
+    if promotion is not None and promotion.version is not None:
+        known = tuple(one for one in (source.replaces, earlier) if one is not None)
+        return Wanted(source.value, known=known)
+    # Not promoted: `current` is what the vault held. A run that read `current`
+    # applied it; one that read `pending` or `previous` carries it as
+    # `replaces`.
+    current = source.value if source.stage == CURRENT else source.replaces
+    if current is None:
+        return None
+    return Wanted(current, known=() if earlier is None else (earlier,))
+
+
+def _previous_as_read(record: _Applied, documents: Mapping[LockKey, Any]) -> Secret | None:
+    """The account's `previous` in the document as the run read it, or ``None``."""
+    if record.binding.secret is None:
+        return None
+    stored = documents.get(_lock_key(record.binding))
+    if stored is None:
+        return None
+    previous = stage_layout(record.binding.secret).read(stored.data, PREVIOUS)
+    return Secret(previous) if isinstance(previous, str) else None
+
+
+def _secret_write_for(
+    record: _Applied, writes: Mapping[KubernetesSecretRef, SecretWrite]
+) -> SecretWrite | None:
+    """What happened to this row's Secret key, or ``None``."""
+    ref = record.binding.kubernetes_secret
+    return None if ref is None else writes.get(ref)
+
+
+def _secret_written(record: _Applied, writes: Mapping[KubernetesSecretRef, SecretWrite]) -> bool:
+    """Whether this run wrote this row's Secret key."""
+    write = _secret_write_for(record, writes)
+    return write is not None and write.changed
+
+
+def _written_notes(writes: Mapping[KubernetesSecretRef, SecretWrite]) -> list[str]:
+    """One line for each Secret key the run wrote, for the text view, where a
+    database row that needed no change would otherwise hide it."""
+    return [
+        f"set {describe_secret_key(write.ref)} to `current`"
+        for write in sorted(
+            writes.values(),
+            key=lambda one: (one.ref.context, one.ref.namespace, one.ref.name, one.ref.key),
+        )
+        if write.changed
+    ]
+
+
+def _unwritten(
+    applied: Sequence[_Applied], writes: Mapping[KubernetesSecretRef, SecretWrite]
+) -> list[Diagnostic]:
+    """``SOPULI-W079`` for each Secret key that was not set to `current`."""
+    accounts: dict[KubernetesSecretRef, list[str]] = {}
+    for record in applied:
+        ref = record.binding.kubernetes_secret
+        if ref is not None:
+            accounts.setdefault(ref, []).append(record.binding.account)
+    return [
+        kubernetes_secret_not_written(
+            describe_secret_key(write.ref), accounts.get(write.ref, []), write.error
+        )
+        for write in writes.values()
+        if write.error is not None
+    ]
+
+
+def _exit_after_secret_writes(code: int, writes: Mapping[KubernetesSecretRef, SecretWrite]) -> int:
+    """Exit 4 where the run would have exited 0 and a Secret key was not
+    written (C19): the databases and the vault are right, and an application
+    may still hold the old password, so the run did only part of its job."""
+    if code == int(ExitCode.SUCCESS) and any(not write.ok for write in writes.values()):
+        return int(ExitCode.PARTIAL)
+    return code
+
+
 def _skipped_pairs(records: Sequence[_Applied]) -> tuple[tuple[str, str], ...]:
     """The (account, target) pairs a guardrail skipped in one document's group.
 
@@ -15053,6 +15274,7 @@ def _applied_json(
     record: _Applied,
     promotions: Mapping[LockKey, _Promotion],
     refreshes: Mapping[ExternalSecretRef, Refresh],
+    writes: Mapping[KubernetesSecretRef, SecretWrite],
 ) -> dict[str, Any]:
     """One `results[]` entry, once the promotion for its document is known."""
     binding = record.binding
@@ -15078,6 +15300,7 @@ def _applied_json(
         error=record.error,
         redraws=record.redraws,
         refresh=_refresh_for(record, promotions, refreshes),
+        secret_write=_secret_write_for(record, writes),
     )
 
 
@@ -15848,6 +16071,7 @@ def creds_rotate(
     # Bound before the `try` because every path out of it reads this, including
     # the one that returns a refusal from inside the lock.
     refusal: str | None = None
+    writes: dict[KubernetesSecretRef, SecretWrite] = {}
     try:
         # Step 2. One acquisition, held to the end of the sequence, released in
         # the `finally` inside `holding` on every path including this one's
@@ -15871,6 +16095,16 @@ def creds_rotate(
                 selection=selection,
                 into=sequence,
             )
+            # Under the lock, so no other run can promote the document between
+            # this run's promotion and its write of the key (C19).
+            if refusal is None and sequence.stolen is None:
+                writes = _write_kubernetes_secrets(
+                    sequence.applied,
+                    sequence.promotions,
+                    documents=sequence.read,
+                    repair=False,
+                    doubted=sequence.doubted,
+                )
     except LockDeniedError as denied:
         _record_locks(document, manager, denied=denied)
         emitter.event(document, "lock.denied", data=denied_entry(denied))
@@ -15889,7 +16123,8 @@ def creds_rotate(
     )
     if refusal is None:
         document.results = sequence.staged_json + [
-            _applied_json(record, sequence.promotions, refreshes) for record in sequence.applied
+            _applied_json(record, sequence.promotions, refreshes, writes)
+            for record in sequence.applied
         ]
     # Every row, once the lock is let go -- `apply`'s arrangement and for its
     # reason: a row is final only once the promotion is decided. The staging
@@ -15924,8 +16159,12 @@ def creds_rotate(
     document.diagnostics.extend(unconfirmed_promotions)
     unrefreshed = _unrefreshed(refreshes)
     document.diagnostics.extend(unrefreshed)
+    unwritten = _unwritten(sequence.applied, writes)
+    document.diagnostics.extend(unwritten)
     states = [record.outcome.state for record in sequence.applied]
-    changed = sum(1 for record in sequence.applied if record.mutated)
+    changed = sum(
+        1 for record in sequence.applied if record.mutated or _secret_written(record, writes)
+    )
 
     if sequence.disagreed:
         # Before the takeover split: a takeover at `--finish-rollover` comes after
@@ -15953,6 +16192,7 @@ def creds_rotate(
             disagreed=len(sequence.disagreed),
             unclosed=sequence.unclosed,
         )
+        code = _exit_after_secret_writes(code, writes)
 
     document.finish(
         code,
@@ -15973,7 +16213,10 @@ def creds_rotate(
         else None
     )
     table = render_rotate(
-        [(record.binding, record.outcome, record.mutated) for record in sequence.applied],
+        [
+            (record.binding, record.outcome, record.mutated or _secret_written(record, writes))
+            for record in sequence.applied
+        ],
         staged=sequence.documents,
         promoted=sum(1 for one in sequence.promotions.values() if one.version is not None),
         disagreed=sequence.disagreed,
@@ -15990,6 +16233,8 @@ def creds_rotate(
         + [one.message for one in skipped_promotions]
         + [one.message for one in unconfirmed_promotions]
         + [one.message for one in unrefreshed]
+        + _written_notes(writes)
+        + [one.message for one in unwritten]
         + [one.message for one in unchecked]
         + [one.message for one in clear]
         + _lock_notices(manager)
@@ -16100,6 +16345,9 @@ class _Rotation:
     failures: int = 0
     staged_json: list[dict[str, Any]] = field(default_factory=list)
     staged_rows: list[tuple[Candidate, str, str]] = field(default_factory=list)
+    #: The documents as read after staging, which give each account's
+    #: `previous` to the Secret write (C19).
+    read: dict[LockKey, Any] = field(default_factory=dict)
     applied: list[_Applied] = field(default_factory=list)
     promotions: dict[LockKey, _Promotion] = field(default_factory=dict)
     disagreed: tuple[str, ...] = ()
@@ -16238,6 +16486,7 @@ def _rotate_estate(
     # Re-read: staging bumped every version this run wrote, and the promotion at
     # step 7 compare-and-sets against the version it is promoting from.
     documents = _read_documents(keys, stores, run=run)
+    into.read = documents
     sources = _sources(rotating, documents, stage=None)
 
     # Steps 5 and 6. The guardrail pass is the decision above, from step 3's

@@ -54,7 +54,7 @@ The whole arrangement is three parties, and **no party talks to more than two**:
 
 | Party | Talks to | Never talks to |
 |---|---|---|
-| **sopuli-dba** | the vault, and the Oracle database. With a `kubernetes:` block (section 5), also the Kubernetes API, through `kubectl`, only to annotate an ExternalSecret | a Kubernetes Secret. It never reads or writes one. It can log in to the vault with the vault's `kubernetes` auth method, but that login goes to the vault, not to Kubernetes |
+| **sopuli-dba** | the vault, and the Oracle database. With a `kubernetes:` block (section 5), also the Kubernetes API, through `kubectl`, only to annotate an ExternalSecret | a Kubernetes Secret. In this setup it never reads or writes one; a site without ESO can have it write one key instead (section 9). It can log in to the vault with the vault's `kubernetes` auth method, but that login goes to the vault, not to Kubernetes |
 | **ESO** | the vault, and the Kubernetes API | any database. It has no idea a database exists |
 | **your application** | the Kubernetes Secret, and the database | the vault. It never authenticates to the vault at all |
 
@@ -89,8 +89,10 @@ failure this whole ordering exists to prevent.
 ## 2. What sopuli writes, exactly
 
 ESO has to be told which field to read, so you need to know the shape of the
-document sopuli writes. This is a real document, read back from the vault after
-the rotation in [rotate-and-sync.md](rotate-and-sync.md). Three values are edited:
+document sopuli writes. This is a real document, read back from the vault on
+2026-12-05 after two rotations with `creds generate` and `creds apply`, run
+against the project's test containers for the `acme` application in
+[rotate-and-sync.md](rotate-and-sync.md). Three values are edited:
 the two passwords, replaced by a description of what is there, and the operator
 identity in `rotated_by`, replaced with a fictional one.
 
@@ -99,15 +101,27 @@ identity in `rotated_by`, replaced with a fictional one.
   "DB_CREDENTIALS": {
     "acme_app_user": "<the password applications should use>"
   },
-  "pending":  {},
+  "origin": {},
+  "pending": {},
+  "policy": {
+    "acme_app_user": "app-standard"
+  },
   "previous": {
     "acme_app_user": "<the password before the last rotation>"
   },
-  "origin":     {},
-  "policy":     { "acme_app_user": "app-standard" },
-  "rotated_at": { "acme_app_user": "2026-09-07T13:57:48.053157Z" },
-  "rotated_by": { "acme_app_user": "dba@workstation" },
-  "targets":    { "acme_app_user": ["free-pdb"] }
+  "reached": {},
+  "rollover": {},
+  "rotated_at": {
+    "acme_app_user": "2026-12-05T18:38:52.708506Z"
+  },
+  "rotated_by": {
+    "acme_app_user": "dba@workstation"
+  },
+  "targets": {
+    "acme_app_user": [
+      "free-pdb"
+    ]
+  }
 }
 ```
 
@@ -136,9 +150,14 @@ Three rules govern that shape, and each one matters for writing the ESO manifest
   and previous — would have made every consumer read a whole document and dig
   through it.
 
-`origin` is empty here because nothing is staged. When something is, it says
-whether the staged password was drawn by the tool or supplied by an external
-system. ESO has no use for it.
+`origin`, `rollover` and `reached` are empty here because nothing is staged.
+They describe a staged `pending`, and the promotion clears them with it. When
+something is staged, `origin` says whether the tool drew the password or an
+external system supplied it. `rollover` marks a `pending` that
+`creds rotate --strategy rollover` staged. `reached` records, on MariaDB, the
+targets where the first login after a change was spent, and whether it passed.
+[UC-1 §3](../use-cases/uc-01-app-credential-sync.md) has the details. ESO has
+no use for any of them.
 
 ---
 
@@ -418,9 +437,10 @@ all.
 python test/k8s_eso_probe.py
 ```
 
-Run on 2026-09-07 against Kubernetes 1.36.1 (the cluster built into Docker
-Desktop), ESO 2.10.0, and sopuli 0.58.0. The last part of what it printed —
-the setup before this is Vault, ESO and the vault role being created:
+Run on 2026-12-05 against Kubernetes 1.36.1 (the cluster built into Docker
+Desktop), ESO 2.10.0, and sopuli at commit `3a29921b`. The last part of
+what it printed — the setup before this is Vault, ESO and the vault role being
+created:
 
 ```
 === sopuli writes the credential to the vault =========================
@@ -429,8 +449,8 @@ the setup before this is Vault, ESO and the vault role being created:
 
 === what sopuli actually wrote ========================================
   $ ... vault kv get -mount=kv -format=json acme/dev/acme
-  top-level keys written:    ['DB_CREDENTIALS', 'origin', 'pending', 'policy', 'rotated_at', 'rotated_by']
-  top-level keys documented: ['DB_CREDENTIALS', 'origin', 'pending', 'policy', 'previous', 'rotated_at', 'rotated_by', 'targets']
+  top-level keys written:    ['DB_CREDENTIALS', 'origin', 'pending', 'policy', 'reached', 'rollover', 'rotated_at', 'rotated_by']
+  top-level keys documented: ['DB_CREDENTIALS', 'origin', 'pending', 'policy', 'previous', 'reached', 'rollover', 'rotated_at', 'rotated_by', 'targets']
   absent as expected: previous -- no `current` existed to move (first adoption)
   absent as expected: targets -- no database confirmed anything (`--promote` asks none)
 
@@ -443,8 +463,8 @@ the setup before this is Vault, ESO and the vault role being created:
   $ kubectl -n sopuli-test wait --for=condition=Ready externalsecret/acme-db-credentials --timeout=120s
 externalsecret.external-secrets.io/acme-db-credentials condition met
   $ kubectl -n sopuli-test get secret acme-db-credentials -o jsonpath={.data.DB_PASSWORD}
-  sha256 in the vault:             292043d7fde9
-  sha256 in the Kubernetes Secret: 292043d7fde9
+  sha256 in the vault:             63c97ad1ff59
+  sha256 in the Kubernetes Secret: 63c97ad1ff59
 
 === is ESO's vault role really read-only? =============================
   $ kubectl -n sopuli-test create token acme-secret-reader --duration=10m
@@ -496,7 +516,9 @@ mount name and the path.
   the config declares has confirmed it. `creds generate --promote` asks no
   database, so it does not write it ([UC-1 §4](../use-cases/uc-01-app-credential-sync.md#--promote-and-its-exception-to-invariant-7-decided-in-257)
   says what it does with an existing one). A completed rotation —
-  which is what section 2 was captured from — has both.
+  which is what section 2 was captured from — has both. Every other key in
+  section 2 is there after `creds generate --promote` too: `pending`, `origin`,
+  `rollover` and `reached` are written empty, as they are after a promotion.
 
 ### What it does not establish
 
@@ -642,15 +664,123 @@ ESO was not tested.
 
 ---
 
+## 9. Without ESO: sopuli writes the Secret's key
+
+A cluster without ESO gets the new password when somebody edits the Secret by
+hand after the rotation. Without a rollover window, the application is down
+until they do. Instead, the `kubernetes:` block can name one key of an
+existing Secret, and sopuli sets it to `current` after each promotion
+([C19](../decisions/log.md#c19)):
+
+```yaml
+applications:
+  - name: acme
+    accounts: [acme_web_user]
+    secret: "vault-dev:acme/pg-dev#DB_CREDENTIALS/{account}"
+    kubernetes:
+      context: prod-cluster
+      namespace: acme
+      secret: acme-db            # must already exist
+      key: DB_PASSWORD           # holds the password alone
+```
+
+This gives up the property in section 1: the machine that runs sopuli can now
+reach both the database and a Secret. It is what a DBA without ESO already
+does by hand, with the same kubeconfig.
+
+**What sopuli does.** It runs `kubectl get secret acme-db --output=json`,
+changes `data.DB_PASSWORD` in memory, and sends the whole Secret back to
+`kubectl replace --filename=-` on standard input. The other keys are kept. The
+Secret carries its `resourceVersion`, so if somebody changed it in between,
+the write fails with `Conflict` and nothing is overwritten.
+
+**What it will not do.** It never creates the Secret or the key. It writes the
+key only where it is empty or holds the account's `current` or `previous`
+password. A key that holds anything else, such as a connection string, is left
+as it was. So the first time, create the key empty, or put the current
+password in it by hand.
+
+**When it fails.** The database and the vault are not rolled back. The run
+prints `SOPULI-W079`, naming the key and kubectl's reason, and exits 4. Run
+`creds apply` again once the cause is fixed: it sets the key and changes
+nothing else. Do that before the next rotation. After two rotations whose
+writes both failed, the key holds a password the vault no longer has, and you
+set it by hand.
+
+**The role.** A scheduled run needs a kubeconfig of its own. Give it `get`
+and `update` on the named Secrets and nothing else. That is all the write
+uses:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sopuli-secret-writer
+  namespace: acme
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["acme-db"]
+    verbs: ["get", "update"]
+```
+
+`get` reads every key of the Secret, so name Secrets that hold this
+application's credentials and nothing else. `kubectl` runs under a 30-second
+limit, so a kubeconfig that waits for a person to log in fails and is
+reported.
+
+### What was run
+
+On 2026-12-05, against Kubernetes 1.36.1 (the cluster built into Docker
+Desktop) and PostgreSQL 16 from the tier-1 stack. The kubeconfig context
+impersonated a service account bound to the role above. A rotation:
+
+```
+$ sopuli --config k8s.yaml creds rotate --confirm
+Plan: 1 account x 1 target = 1 rotation   [dev]
+
+ACCOUNT        TARGET  INTENT                                                                                       SECRET
+acme_web_user  pg-dev  generate, vault_write_pending, verify, password_set, vault_promote, kubernetes_secret_write  vault-dev:acme/pg-dev
+
+After a promotion, these Secret keys are set to `current`:
+  key 'DB_PASSWORD' of Secret sopuli-c19/acme-db on context c19-writer
+
+ACCOUNT        TARGET  STATE    DETAIL
+acme_web_user  pg-dev  IN_SYNC  changed and verified by login
+
+1 changed, 1 promoted to `current`
+
+rotation: staged 1 document, promoted 1 document
+
+2 notes:
+  set key 'DB_PASSWORD' of Secret sopuli-c19/acme-db on context c19-writer to `current`
+```
+
+The second note, not shown, is the stack's `sslmode: disable` warning. The key
+then held the vault's `current` and the Secret's other key was unchanged.
+
+With `update` taken out of the role, a rotation changed the database and the
+vault, and then:
+
+```
+  did not set key 'DB_PASSWORD' of Secret sopuli-c19/acme-db on context c19-writer to the current password of acme_web_user: kubectl replace exited 1: Error from server (Forbidden): error when replacing "STDIN": secrets "acme-db" is forbidden: User "system:serviceaccount:sopuli-c19:writer" cannot update resource "secrets" in API group "" in the namespace "sopuli-c19". The database and the vault were not rolled back, so the application may still hold the old password. Run `creds apply` again once the cause is fixed
+```
+
+It exited 4. With `update` back, `creds apply` set the key and exited 0, and
+the next `creds apply` changed nothing. A key that held a value the vault did
+not know was left as it was, and the run exited 4. No output contained the
+password.
+
+---
+
 ## What is not built yet
 
 Said plainly rather than left for you to discover:
 
-- **sopuli never reads or writes a Kubernetes Secret.** Everything above works
-  because both tools use the vault. The one thing sopuli does in Kubernetes is
-  the optional refresh in section 5, which annotates an ExternalSecret. Writing
-  a Secret where there is no ESO is an open question (#1704). If you want the
-  pods restarted automatically, that is ESO's feature, not this project's.
+- **sopuli does not restart pods.** It writes the vault, and with a
+  `kubernetes:` block it either asks ESO to refresh (section 5) or writes one
+  key of a Secret (section 9). If you want the pods restarted automatically,
+  that is ESO's feature, or your deployment's, not this project's.
 - **sopuli writes to two of the stores ESO can read:** HashiCorp Vault and OCI
   Vault (section 8). A `file` store is one encrypted file on the tool's own
   machine, for development and CI, and ESO cannot read it.

@@ -513,8 +513,8 @@ def test_declared_roles_on_a_target_the_entry_does_not_bind() -> None:
     assert declared_roles(config, "acme_app_user", "appdb-dev-alpha") == (frozenset(), False)
 
 
-def test_schema_5_6_validates_samples() -> None:
-    assert SCHEMA_VERSION == "5.6"
+def test_schema_5_7_validates_samples() -> None:
+    assert SCHEMA_VERSION == "5.7"
     path = Path(__file__).resolve().parents[2] / "docs" / "schemas" / SCHEMA_FILENAME
     validator = Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
     sample = {

@@ -1,0 +1,568 @@
+"""`sopuli user apply` for application accounts on Oracle, on fake sessions (UC-4).
+
+Tier 0. The planner is tested on its own in `test_provision.py`, and the
+Oracle statements and reads in `tests/driver/`. Here: the command's gates, its
+order, the vault read, its JSON and its exit codes. The sessions are opened
+through `_open_sql_session`, as `sql run`'s tests open them, and the store is a
+:class:`~sopuli.store.MemoryStore`.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import click
+import pytest
+from click.testing import CliRunner, Result
+from jsonschema import Draft202012Validator
+
+from conftest import WriteConfig
+from sopuli.cli import cli
+from sopuli.config.model import Quota
+from sopuli.driver.protocol import ACCOUNT_CREATION, ROLE_ADMIN, DriverError, Scope, UserState
+from sopuli.exit_codes import ExitCode
+from sopuli.output.document import SCHEMA_VERSION
+from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
+from sopuli.secrets import Secret
+from sopuli.store import MemoryStore
+from test_cli_sql_run import FakeSession, exit_of
+
+RUN_SCHEMA = json.loads(
+    (
+        Path(__file__).resolve().parents[1]
+        / "docs"
+        / "schemas"
+        / f"sopuli-run-{SCHEMA_VERSION}.schema.json"
+    ).read_text(encoding="utf-8")
+)
+
+RUN_AS = "  run_as: { username: dba_alpha, auth: { method: env, password_env: DBA_ALPHA_PW } }\n"
+
+CONFIG = """version: 1
+defaults:
+RUN_AS  vault: vault-dev
+vaults:
+  vault-dev:
+    type: hashicorp
+    addr: http://127.0.0.1:8200
+    mount: kv
+    kv_version: 2
+    auth: { method: token }
+policies:
+  app-standard:
+    account: { profile: acme_app_prof }
+targets:
+  - name: appdb-alpha
+    type: oracle
+    dsn: db-alpha.example.com:1521/ALPHA
+    admin: { username: C##SOPULI_SVC, auth: { method: env } }
+  - name: appdb-beta
+    type: oracle
+    dsn: db-beta.example.com:1521/BETA
+    admin: { username: C##SOPULI_SVC, auth: { method: env } }
+applications:
+  - name: acme
+    accounts: [acme_app_user]
+    secret_template: "vault-dev:apps/acme/{target}#DB_CREDENTIALS/{account}"
+    policy: app-standard
+    roles: [acme_app_role]
+    oracle:
+      default_tablespace: acme_data
+      temporary_tablespace: temp
+      quota: { acme_data: unlimited }
+""".replace("RUN_AS", RUN_AS)
+
+ACCOUNT = "acme_app_user"
+CURRENT = "Current-Kestrel-4417"
+PENDING = "Pending-Heron-8820"
+
+
+def converged(**changes: Any) -> Observed:
+    """``acme_app_user`` as the config declares it."""
+    observed = Observed(
+        exists=True,
+        roles=(RoleGrantState("ACME_APP_ROLE", True),),
+        direct_privileges=(),
+        default_tablespace="ACME_DATA",
+        temporary_tablespace="TEMP",
+        quotas=(Quota("ACME_DATA", "UNLIMITED"),),
+        owns_segments=False,
+        maintained_roles=frozenset({"CONNECT"}),
+        profile="ACME_APP_PROF",
+    )
+    return replace(observed, **changes)
+
+
+MISSING = Observed(
+    exists=False,
+    roles=(),
+    direct_privileges=(),
+    default_tablespace=None,
+    temporary_tablespace=None,
+    quotas=(),
+    owns_segments=False,
+    maintained_roles=frozenset({"CONNECT"}),
+    profile=None,
+)
+
+
+class ProvisionSession(FakeSession):
+    """A run-as session that holds accounts as :class:`Observed`, and changes them."""
+
+    def __init__(
+        self,
+        target: str,
+        *,
+        accounts: dict[str, Observed] | None = None,
+        lacks: tuple[str, ...] = (),
+        matching: tuple[str, ...] = (),
+        grant_error: Exception | None = None,
+    ) -> None:
+        super().__init__(target)
+        self.accounts = {name.upper(): one for name, one in (accounts or {}).items()}
+        self.lacks = lacks
+        self.matching = matching
+        self.grant_error = grant_error
+        self.created: list[tuple[str, str]] = []
+        self.applied: list[Action] = []
+        self.observed: list[str] = []
+
+    def scope(self) -> Scope:
+        return Scope(
+            type="pdb", read_write=True, capabilities=frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+        )
+
+    def observe_account(self, account: str) -> Observed:
+        self.observed.append(account)
+        return self.accounts.get(account.upper(), MISSING)
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+    ) -> tuple[str, ...]:
+        return self.lacks
+
+    def describe_user(self, account: str) -> UserState:
+        return UserState(name=account.upper(), status="OPEN", password_file_member=False)
+
+    def accounts_matching(
+        self, *, profile: str | None = None, role: str | None = None
+    ) -> tuple[str, ...]:
+        return self.matching
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        self.created.append((account, secret.reveal()))
+        self.accounts[account.upper()] = converged(roles=())
+
+    def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
+        self.applied.append(action)
+        held = self.accounts[account.upper()]
+        if action.kind is ActionKind.GRANT:
+            if self.grant_error is not None:
+                raise self.grant_error
+            granted = RoleGrantState(action.subject.upper(), True)
+            self.accounts[account.upper()] = replace(held, roles=(*held.roles, granted))
+            return True
+        if action.kind is ActionKind.DEFAULT_ROLE:
+            return False
+        if action.kind is ActionKind.ATTRIBUTE and action.subject == "profile":
+            self.accounts[account.upper()] = replace(held, profile=str(action.value).upper())
+        return True
+
+    @property
+    def changes(self) -> list[Any]:
+        return [*self.created, *self.applied]
+
+
+@pytest.fixture
+def estate(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """One session per target name, kept across runs, and one store.
+
+    ``sessions`` maps a target to its :class:`ProvisionSession`, made on first
+    use where the test gave none. ``opened`` lists each opening. ``writes``
+    counts the store's writes after the test seeded it.
+    """
+    store = MemoryStore()
+    writes = {"count": 0}
+    seeding = {"on": True}
+    real_write = store.write
+
+    def write(path: str, data: Any, *, cas: int | None) -> int:
+        if not seeding["on"]:
+            writes["count"] += 1
+        return real_write(path, data, cas=cas)
+
+    monkeypatch.setattr(store, "write", write)
+    sessions: dict[str, ProvisionSession] = {}
+    opened: list[str] = []
+
+    def open_session(target: Any, run: Any, config: Any, as_user: str | None) -> Any:
+        opened.append(target.name)
+        if target.name not in sessions:
+            sessions[target.name] = ProvisionSession(target.name)
+        session = sessions[target.name]
+        session.closed = False
+        return session
+
+    monkeypatch.setattr("sopuli.cli._open_sql_session", open_session)
+    monkeypatch.setattr("sopuli.cli.connect", lambda vault, **_: store)
+    monkeypatch.setenv("DBA_ALPHA_PW", "not-used-by-a-fake")
+    monkeypatch.setenv("VAULT_TOKEN", "not-used-by-a-fake")
+    return {
+        "store": store,
+        "sessions": sessions,
+        "opened": opened,
+        "writes": writes,
+        "seeding": seeding,
+    }
+
+
+def seed(estate: dict[str, Any], target: str, **stages: str) -> None:
+    """The account's document on ``target``, with ``current`` and ``pending``."""
+    body: dict[str, Any] = {}
+    if "current" in stages:
+        body["DB_CREDENTIALS"] = {ACCOUNT: stages["current"]}
+    if "pending" in stages:
+        body["pending"] = {ACCOUNT: stages["pending"]}
+    estate["store"].write(f"apps/acme/{target}", body, cas=0)
+
+
+def apply(
+    write_config: WriteConfig, *args: str, config: str = CONFIG, json_out: bool = False
+) -> Result:
+    path = write_config(config)
+    output = ["--output", "json"] if json_out else []
+    return CliRunner().invoke(cli, ["--config", str(path), *output, "user", "apply", *args])
+
+
+def document(result: Result) -> dict[str, Any]:
+    """The run document on stdout. A real run prints its plan to stderr first."""
+    loaded: dict[str, Any] = json.loads(result.stdout)
+    Draft202012Validator(RUN_SCHEMA).validate(loaded)
+    return loaded
+
+
+def only(estate: dict[str, Any], *targets: str) -> None:
+    """Give each named target a session holding nothing, before the run."""
+    for target in targets:
+        estate["sessions"][target] = ProvisionSession(target)
+
+
+def message(result: Result) -> str:
+    return click.unstyle(str(result.exception) if result.exception else result.output)
+
+
+def changed_on(estate: dict[str, Any], targets: Iterable[str]) -> list[Any]:
+    return [change for target in targets for change in estate["sessions"][target].changes]
+
+
+# ----------------------------------------------------------------- creating ---
+
+
+def test_creates_missing_with_vault_current(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    seed(estate, "appdb-alpha", current=CURRENT)
+
+    result = apply(write_config, "--target", "appdb-alpha", json_out=True)
+
+    loaded = document(result)
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    session = estate["sessions"]["appdb-alpha"]
+    assert session.created == [(ACCOUNT, CURRENT)]
+    assert [(a.kind, a.subject) for a in session.applied] == [(ActionKind.GRANT, "ACME_APP_ROLE")]
+    (row,) = loaded["results"]
+    assert (row["state"], row["changed"]) == ("CREATED", True)
+    assert [(a["kind"], a["applied"]) for a in row["actions"]] == [
+        ("create", True),
+        ("grant", True),
+    ]
+    assert CURRENT not in result.output
+
+
+def test_refuses_missing_current_names_generate(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    seed(estate, "appdb-alpha", pending=PENDING)
+
+    result = apply(write_config, "--target", "appdb-alpha")
+
+    assert exit_of(result) == ExitCode.FAILURE, result.output
+    assert "creds generate --promote" in message(result)
+    assert estate["sessions"]["appdb-alpha"].changes == []
+
+
+def test_creates_with_current_while_pending_staged_and_says_run_creds_apply(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §5.1: the create goes ahead with `current`, never `pending`, and the
+    result tells the operator to finish the rotation. An existing account with a
+    staged `pending` gets its roles only."""
+    seed(estate, "appdb-alpha", current=CURRENT, pending=PENDING)
+    seed(estate, "appdb-beta", current=CURRENT, pending=PENDING)
+    estate["sessions"]["appdb-beta"] = ProvisionSession(
+        "appdb-beta", accounts={ACCOUNT: converged(roles=())}
+    )
+
+    result = apply(write_config, json_out=True)
+
+    loaded = document(result)
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert estate["sessions"]["appdb-alpha"].created == [(ACCOUNT, CURRENT)]
+    beta = estate["sessions"]["appdb-beta"]
+    assert beta.created == []
+    assert [a.kind for a in beta.applied] == [ActionKind.GRANT, ActionKind.DEFAULT_ROLE]
+    alpha_row = next(row for row in loaded["results"] if row["target"] == "appdb-alpha")
+    assert any("creds apply" in one["message"] for one in alpha_row["warnings"])
+    beta_row = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
+    assert "warnings" not in beta_row
+    assert PENDING not in result.output
+
+
+def test_never_writes_vault(write_config: WriteConfig, estate: dict[str, Any]) -> None:
+    seed(estate, "appdb-alpha", current=CURRENT, pending=PENDING)
+    seed(estate, "appdb-beta", current=CURRENT)
+    estate["seeding"]["on"] = False
+
+    result = apply(write_config)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert estate["writes"]["count"] == 0
+
+
+# ------------------------------------------------------- plan-time refusals ---
+
+
+def test_refuses_missing_role_on_any_target_changes_nothing(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Review Focus 4: a role missing on the second target refuses the whole
+    run, so the first target, which has everything, is not changed either."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    seed(estate, "appdb-beta", current=CURRENT)
+    only(estate, "appdb-alpha")
+    estate["sessions"]["appdb-beta"] = ProvisionSession("appdb-beta", lacks=("role ACME_APP_ROLE",))
+
+    result = apply(write_config, json_out=True)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    loaded = document(result)
+    assert "appdb-beta" in loaded["error"]["message"]
+    assert "role ACME_APP_ROLE" in loaded["error"]["message"]
+    assert changed_on(estate, ["appdb-alpha", "appdb-beta"]) == []
+    assert all(session.closed for session in estate["sessions"].values())
+
+
+def test_refuses_an_ambiguous_role(write_config: WriteConfig, estate: dict[str, Any]) -> None:
+    """`AMBIGUOUS_ROLE` from the planner refuses the run at plan time."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    held = (RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("acme_app_role", True))
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha", accounts={ACCOUNT: converged(roles=held)}
+    )
+
+    result = apply(write_config, "--target", "appdb-alpha")
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    assert "AMBIGUOUS_ROLE" in message(result)
+    assert estate["sessions"]["appdb-alpha"].changes == []
+
+
+PREDICATE = (
+    CONFIG
+    + """personal_accounts:
+  - role: acme_hand_role
+    roles: [acme_read_role]
+"""
+)
+
+
+def test_refuses_an_account_two_rules_with_roles_admit(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A `role:` rule with roles that admits the application's account on a
+    target refuses the run: the plan cannot tell which rule's roles it means."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha", accounts={ACCOUNT: converged()}, matching=("ACME_APP_USER",)
+    )
+
+    result = apply(
+        write_config, "--application", "acme", "--target", "appdb-alpha", config=PREDICATE
+    )
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    assert "more than one" in message(result)
+    assert estate["sessions"]["appdb-alpha"].changes == []
+
+
+def test_refuses_a_personal_user_apply_entry_until_it_is_built(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Personal accounts are #1749. Refused from the config alone, exit 2."""
+    result = apply(write_config, config=PREDICATE)
+
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert "personal" in result.output
+    assert "acme_hand_role" in result.output
+    assert estate["opened"] == []
+
+
+def test_refuses_service_account_as_run_as(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    config = CONFIG.replace("username: dba_alpha", "username: c##sopuli_svc")
+
+    result = apply(write_config, config=config, json_out=True)
+
+    assert exit_of(result) == ExitCode.ABORTED, result.output
+    assert document(result)["error"]["code"] == "SOPULI-20010"
+    assert estate["opened"] == []
+
+
+#: A PostgreSQL target, bound by an application with no roles, which loads:
+#: `roles` is refused on a binding of another product (UC-4 §3).
+POSTGRES = (
+    CONFIG.replace(
+        "applications:",
+        """  - name: pg-gamma
+    type: postgresql
+    dsn: pg-gamma.example.com:5432
+    postgres: { database: acme }
+    labels: { product: postgresql }
+    admin: { username: sopuli_svc, auth: { method: env } }
+applications:""",
+    )
+    .replace("    dsn: db-alpha", "    labels: { product: oracle }\n    dsn: db-alpha")
+    .replace("    dsn: db-beta", "    labels: { product: oracle }\n    dsn: db-beta")
+    .replace(
+        "    roles: [acme_app_role]\n",
+        "    roles: [acme_app_role]\n    targets: { match: { product: oracle } }\n",
+    )
+    + """  - name: acme-reports
+    accounts: [acme_report_user]
+    targets: { match: { product: postgresql } }
+    secret_template: "vault-dev:apps/acme/{target}#DB_CREDENTIALS/{account}"
+"""
+)
+
+
+def test_refuses_postgresql_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
+    """A selected target of a product `user apply` is not built on refuses the
+    whole run, exit 5, before anything connects (UC-4 §4)."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+
+    result = apply(write_config, config=POSTGRES, json_out=True)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    assert document(result)["error"]["code"] == "SOPULI-20006"
+    assert estate["opened"] == []
+
+
+# ---------------------------------------------------- converging, previewing ---
+
+
+def test_second_run_changed_false_no_audit_record(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Invariant 9: the second run finds the account set up, issues nothing,
+    and reports `changed: false` on every result."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    seed(estate, "appdb-beta", current=CURRENT)
+
+    first = apply(write_config, json_out=True)
+    assert first.exit_code == ExitCode.SUCCESS, first.output
+    before = len(changed_on(estate, ["appdb-alpha", "appdb-beta"]))
+
+    second = apply(write_config, json_out=True)
+
+    loaded = document(second)
+    assert second.exit_code == ExitCode.SUCCESS, second.output
+    assert len(changed_on(estate, ["appdb-alpha", "appdb-beta"])) == before
+    assert [(row["state"], row["changed"]) for row in loaded["results"]] == [
+        ("IN_SYNC", False),
+        ("IN_SYNC", False),
+    ]
+    assert loaded["summary"]["changed"] == 0
+
+
+def test_a_grant_that_fails_after_the_create_names_the_role_and_exits_4(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §6: the account exists with fewer roles than declared, the result
+    says which role was not granted, and the other target goes on."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    seed(estate, "appdb-beta", current=CURRENT)
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha",
+        grant_error=DriverError("ORA-01031: insufficient privileges", code="ORA-01031"),
+    )
+
+    result = apply(write_config, json_out=True)
+
+    loaded = document(result)
+    assert result.exit_code == ExitCode.PARTIAL, result.output
+    alpha, beta = loaded["results"]
+    assert (alpha["state"], alpha["changed"]) == ("ERROR", True)
+    assert [(a["kind"], a["applied"]) for a in alpha["actions"]] == [
+        ("create", True),
+        ("grant", False),
+    ]
+    assert alpha["error"]["code"] == "ORA-01031"
+    assert beta["state"] == "CREATED"
+
+
+def test_dry_run_connects_plans_changes_nothing(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Invariant 8. The preview reads each account and plans; a default-role
+    step on an existing account shows as depending on the grant."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["sessions"]["appdb-beta"] = ProvisionSession(
+        "appdb-beta", accounts={ACCOUNT: converged(roles=())}
+    )
+
+    result = apply(write_config, "--dry-run")
+
+    text = click.unstyle(result.output)
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert sorted(estate["opened"]) == ["appdb-alpha", "appdb-beta"]
+    assert estate["sessions"]["appdb-alpha"].observed == [ACCOUNT]
+    assert changed_on(estate, ["appdb-alpha", "appdb-beta"]) == []
+    assert "create the account with the vault's `current`" in text
+    assert "if the grant leaves a declared role out" in text
+
+
+def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[str, Any]) -> None:
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["sessions"]["appdb-beta"] = ProvisionSession(
+        "appdb-beta",
+        accounts={
+            ACCOUNT: converged(
+                roles=(
+                    RoleGrantState("ACME_APP_ROLE", True),
+                    RoleGrantState("ACME_HAND_ROLE", True),
+                ),
+                direct_privileges=("CREATE SESSION",),
+            )
+        },
+    )
+
+    result = apply(write_config, json_out=True)
+
+    loaded = document(result)
+    assert loaded["schema_version"] == "1.112"
+    assert loaded["command"] == "user.apply"
+    beta = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
+    assert beta["provision_findings"] == [
+        {"code": "EXTRA_ROLE", "subject": "ACME_HAND_ROLE"},
+        {"code": "DIRECT_PRIVILEGE", "subject": "CREATE SESSION"},
+    ]

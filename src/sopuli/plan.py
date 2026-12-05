@@ -102,6 +102,11 @@ ACTION_KINDS = frozenset(
         "verify",
         "sql_write",
         "external_secret_refresh",
+        "create",
+        "grant",
+        "revoke",
+        "default_role",
+        "attribute",
     )
 )
 

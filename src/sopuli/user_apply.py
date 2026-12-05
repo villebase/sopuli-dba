@@ -1,0 +1,419 @@
+"""`sopuli user apply` for application accounts: plan, check, and run (UC-4).
+
+The command line, the gates, the vault read and the output live in
+`sopuli.cli` and `sopuli.output.user_apply_view`. This module holds the work
+on one target, in two halves that never mix:
+
+* :func:`plan_target` reads each account, plans it with
+  :func:`sopuli.provision.plan`, and collects what refuses the run at plan
+  time (UC-4 §4). It changes nothing;
+* :func:`apply_target` runs the planned steps on one target, in the plan's
+  order, and reports each step and whether a statement was issued.
+
+The run-as session does the work (UC-4 §2). The command refuses the whole run
+when any target has a plan-time problem, so :func:`apply_target` runs only
+after every target has been planned and checked.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from sopuli.apply import attributes_for
+from sopuli.check import ACCOUNT_MISSING, DRIFT, ERROR, IN_SYNC
+from sopuli.config.model import Binding, Config, OracleOptions, declared_roles
+from sopuli.config.selection import select
+from sopuli.driver import guardrails
+from sopuli.driver.protocol import ACCOUNT_CREATION, DriverError
+from sopuli.exit_codes import ExitCode
+from sopuli.output.document import Error
+from sopuli.provision import (
+    AMBIGUOUS_PROFILE,
+    AMBIGUOUS_ROLE,
+    Action,
+    ActionKind,
+    Desired,
+    Finding,
+    plan,
+)
+from sopuli.secrets import Secret
+from sopuli.store.protocol import StoreError
+
+#: The run document's name for the command, as `require_command` checks it.
+COMMAND = "user.apply"
+
+#: An account this run created, and then granted its declared roles.
+CREATED = "CREATED"
+#: An account the guardrails turned away (`02-oracle-privileges.md` §4).
+SKIPPED = "SKIPPED"
+
+#: The planner's findings that refuse the run at plan time.
+_AMBIGUOUS = frozenset({AMBIGUOUS_ROLE, AMBIGUOUS_PROFILE})
+
+#: Turns an exception into a result's ``error``, keeping the vendor code.
+Finder = Callable[[Exception], Error]
+
+
+class ProvisioningRefusedError(DriverError):
+    """A plan-time refusal of `user apply`: exit 5, and nothing changed anywhere.
+
+    A role, profile or tablespace a target lacks, a right the run-as account
+    lacks, an ambiguous name, an account two rules admit, or a target of a
+    product `user apply` is not built on (UC-4 §4, invariant 4).
+    """
+
+    category = "capability"
+    exit_code = ExitCode.UNSUPPORTED_CAPABILITY
+
+
+class NoCurrentPasswordError(StoreError):
+    """An account to create whose vault document has no ``current``: exit 1.
+
+    UC-1 §5 reports a stage that holds nothing as a failure, not as a missing
+    capability, and `user apply` takes the same code (UC-4 §4).
+    """
+
+
+@dataclass(frozen=True)
+class AccountPlan:
+    """One account on one target: what it is, and what the run would do."""
+
+    binding: Binding
+    desired: Desired
+    exists: bool
+    actions: tuple[Action, ...]
+    findings: tuple[Finding, ...]
+    #: Why the guardrails turn the account away, or ``None``.
+    refusal: str | None = None
+
+    @property
+    def creates(self) -> bool:
+        return any(action.kind is ActionKind.CREATE for action in self.actions)
+
+
+@dataclass(frozen=True)
+class TargetPlan:
+    """Every selected account on one target, and what refuses the run there."""
+
+    target: str
+    accounts: tuple[AccountPlan, ...]
+    problems: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Step:
+    """One planned step, and whether its statement was issued."""
+
+    kind: str
+    detail: str
+    applied: bool
+
+
+@dataclass
+class AccountResult:
+    """One account on one target after the run, or after a dry run."""
+
+    account: str
+    target: str
+    state: str
+    changed: bool
+    steps: list[Step] = field(default_factory=list)
+    findings: tuple[Finding, ...] = ()
+    detail: str | None = None
+    error: Error | None = None
+    #: Sentences for ``results[].warnings``, such as a staged `pending`.
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def set_up(self) -> bool:
+        """Whether the account matches the config at the end (UC-4 §6)."""
+        return self.state not in (ERROR, SKIPPED)
+
+
+def desired_for(config: Config, binding: Binding) -> Desired:
+    """What the config declares for one application account on one target.
+
+    The roles come from :func:`~sopuli.config.model.declared_roles`, the
+    profile from the policy's ``account.profile`` (UC-4 §3), and the Oracle
+    creation attributes from the application entry.
+    """
+    roles, exact = declared_roles(config, binding.account, binding.target)
+    oracle = OracleOptions()
+    for application in config.applications:
+        named = {account.upper() for account in application.accounts}
+        if application.name == binding.application and binding.account.upper() in named:
+            oracle = application.oracle
+            break
+    return Desired(
+        roles=roles,
+        exact=exact,
+        profile=attributes_for(config, binding).profile,
+        default_tablespace=oracle.default_tablespace,
+        temporary_tablespace=oracle.temporary_tablespace,
+        quotas=oracle.quota,
+    )
+
+
+def plan_target(
+    session: Any,
+    config: Config,
+    target: str,
+    target_type: str,
+    bindings: Sequence[Binding],
+    *,
+    declared: frozenset[str],
+) -> TargetPlan:
+    """Read and plan every account on one target, and name what refuses the run.
+
+    Each problem is one line, ``<target>: <account>: <what>``. Nothing is
+    changed. An existing account is reviewed by the guardrails, which no flag
+    waives here (UC-4 §4); one they turn away is planned with its refusal and
+    is not checked further.
+    """
+    accounts: list[AccountPlan] = []
+    problems: list[str] = []
+    others = _other_rules(session, config, target)
+    for binding in bindings:
+        desired = desired_for(config, binding)
+        observed = session.observe_account(binding.account)
+        actions, findings = plan(desired, observed)
+        refusal = None
+        if observed.exists:
+            refusal = _guardrails(session, binding.account, target_type, declared)
+        accounts.append(
+            AccountPlan(binding, desired, observed.exists, actions, findings, refusal=refusal)
+        )
+        here = f"{target}: {binding.account}"
+        problems += [
+            f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS
+        ]
+        if binding.account.upper() in others:
+            problems.append(
+                f"{here}: admitted by more than one entry that declares roles "
+                f"(also `personal_accounts:` {others[binding.account.upper()]})"
+            )
+        if refusal is not None:
+            continue
+        problems += [f"{here}: {one}" for one in _lacks(session, desired, actions)]
+    return TargetPlan(target, tuple(accounts), tuple(problems))
+
+
+def _guardrails(
+    session: Any, account: str, target_type: str, declared: frozenset[str]
+) -> str | None:
+    """Why §4's guardrails turn ``account`` away, or ``None``."""
+    state = session.describe_user(account)
+    if state is None:
+        return None
+    review = guardrails.review(
+        state,
+        declared=declared,
+        sets_password=False,
+        every_account=guardrails.every_verb(target_type),
+    )
+    if review.permitted:
+        return None
+    return "; ".join(refusal.reason for refusal in review.refusals)
+
+
+def _other_rules(session: Any, config: Config, target: str) -> dict[str, str]:
+    """The accounts a `personal_accounts:` predicate with roles admits here.
+
+    Such an account would take its roles from two entries, so the run refuses
+    it (UC-4 §3). Only a predicate can overlap an application's account: a
+    name declared twice is refused when the file loads (invariant 5).
+    """
+    admitted: dict[str, str] = {}
+    for rule in config.personal_accounts:
+        if not rule.is_predicate or not rule.is_user_apply_entry:
+            continue
+        if all(expanded.name != target for expanded in select(config, rule.targets)):
+            continue
+        names = session.accounts_matching(profile=rule.profile, role=rule.role)
+        for name in names:
+            admitted.setdefault(str(name).upper(), rule.label)
+    return admitted
+
+
+def _lacks(session: Any, desired: Desired, actions: Sequence[Action]) -> list[str]:
+    """What the target lacks for this account's steps (UC-4 §4)."""
+    grants = frozenset(a.subject for a in actions if a.kind is ActionKind.GRANT)
+    revokes = frozenset(a.subject for a in actions if a.kind is ActionKind.REVOKE)
+    creates = any(a.kind is ActionKind.CREATE for a in actions)
+    attributes = {a.subject: a.value for a in actions if a.kind is ActionKind.ATTRIBUTE}
+    tablespaces: set[str] = set()
+    if creates:
+        tablespaces |= {
+            name
+            for name in (desired.default_tablespace, desired.temporary_tablespace)
+            if name is not None
+        }
+        tablespaces |= {quota.tablespace for quota in desired.quotas}
+    for subject, value in attributes.items():
+        if subject in ("default_tablespace", "temporary_tablespace") and value is not None:
+            tablespaces.add(value)
+        elif subject.startswith("quota."):
+            tablespaces.add(subject[len("quota.") :])
+    profile = desired.profile if creates or "profile" in attributes else None
+    lacking = list(
+        session.check_provisionable(
+            grants, profile=profile, tablespaces=frozenset(tablespaces), revokes=revokes
+        )
+    )
+    scope = session.scope()
+    if creates and not scope.supports(ACCOUNT_CREATION):
+        lacking.append("privilege CREATE USER")
+    if actions and scope.read_write is False:
+        lacking.append("a database open read-write")
+    return lacking
+
+
+def refuse_problems(plans: Sequence[TargetPlan]) -> None:
+    """Refuse the whole run where any target has a plan-time problem (exit 5)."""
+    problems = [problem for one in plans for problem in one.problems]
+    if not problems:
+        return
+    raise ProvisioningRefusedError(
+        "user apply is refused, and nothing was changed on any target:\n  " + "\n  ".join(problems),
+        hint=(
+            "create the role, profile or tablespace, give the run-as account the right "
+            "it lacks, or correct the config; UC-4 §4 lists each refusal"
+        ),
+    )
+
+
+def refuse_no_current(missing: Sequence[Binding]) -> None:
+    """Refuse a run with an account to create and no ``current`` for it (exit 1)."""
+    if not missing:
+        return
+    pairs = ", ".join(f"{one.account} on {one.target}" for one in missing)
+    raise NoCurrentPasswordError(
+        f"the vault holds no `current` password for {pairs}, so it cannot be created; "
+        "nothing was changed on any target",
+        hint="seed it with `sopuli creds generate --promote`, then run `user apply` again",
+    )
+
+
+#: Each step's verb, as the plan says it and as a done step says it.
+_VERBS = {
+    ActionKind.CREATE: ("create", "created"),
+    ActionKind.GRANT: ("grant", "granted"),
+    ActionKind.REVOKE: ("revoke", "revoked"),
+    ActionKind.DEFAULT_ROLE: ("set", "set"),
+    ActionKind.ATTRIBUTE: ("set", "set"),
+}
+
+
+def _object(action: Action) -> str:
+    """What one step acts on, in words."""
+    if action.kind is ActionKind.CREATE:
+        return "the account with the vault's `current`"
+    if action.kind is ActionKind.DEFAULT_ROLE:
+        if action.conditional:
+            return "the default roles, if the grant leaves a declared role out"
+        return "the default roles to " + ", ".join(action.roles)
+    if action.kind is ActionKind.ATTRIBUTE:
+        return f"{action.subject} to {action.value}"
+    return action.subject
+
+
+def step_detail(action: Action, *, done: bool = False) -> str:
+    """One step in words: as the plan says it, or, with ``done``, as a step
+    the run issued says it. Also ``actions[].detail``."""
+    plan_verb, done_verb = _VERBS[action.kind]
+    return f"{done_verb if done else plan_verb} {_object(action)}"
+
+
+def _outcome(action: Action, issued: bool) -> str:
+    """A step the run reached: what it did, or why it issued nothing."""
+    if issued:
+        return step_detail(action, done=True)
+    if action.kind is ActionKind.DEFAULT_ROLE:
+        return "the default roles already hold every declared role"
+    if action.kind is ActionKind.REVOKE:
+        return f"{action.subject} is no longer held"
+    return step_detail(action)
+
+
+def apply_target(
+    session: Any,
+    plans: Sequence[AccountPlan],
+    *,
+    secrets: Mapping[str, Secret],
+    preview: bool,
+    finding: Finder,
+) -> list[AccountResult]:
+    """Run each account's steps on one target, in the plan's order (UC-4 §6).
+
+    ``secrets`` maps an account to create, by ``upper()``, to the vault's
+    ``current``. Under ``preview`` nothing is issued, and the state says what
+    the run found: ``ACCOUNT_MISSING``, ``DRIFT`` or ``IN_SYNC``. A step that
+    fails stops that account's remaining steps; the result names each one not
+    done, and the next account goes on.
+    """
+    return [
+        _apply_account(session, one, secrets=secrets, preview=preview, finding=finding)
+        for one in plans
+    ]
+
+
+def _apply_account(
+    session: Any,
+    one: AccountPlan,
+    *,
+    secrets: Mapping[str, Secret],
+    preview: bool,
+    finding: Finder,
+) -> AccountResult:
+    account, target = one.binding.account, one.binding.target
+    if one.refusal is not None:
+        return AccountResult(account, target, SKIPPED, False, detail=one.refusal)
+    if preview:
+        state = ACCOUNT_MISSING if one.creates else DRIFT if one.actions else IN_SYNC
+        planned = [Step(a.kind.value, step_detail(a), False) for a in one.actions]
+        return AccountResult(account, target, state, False, planned, one.findings)
+
+    steps: list[Step] = []
+    for index, action in enumerate(one.actions):
+        try:
+            if action.kind is ActionKind.CREATE:
+                session.create_account(account, secrets[account.upper()], one.desired)
+                issued = True
+            else:
+                issued = session.apply_action(account, action, one.desired)
+        except Exception as error:  # noqa: BLE001 -- the account's finding
+            reported = finding(error)
+            left = [step_detail(a) for a in one.actions[index:]]
+            steps += [Step(a.kind.value, step_detail(a), False) for a in one.actions[index:]]
+            return AccountResult(
+                account,
+                target,
+                ERROR,
+                any(step.applied for step in steps),
+                steps,
+                one.findings,
+                detail=f"{reported.message}; not done: {', '.join(left)}",
+                error=reported,
+            )
+        steps.append(Step(action.kind.value, _outcome(action, issued), issued))
+    state = CREATED if one.creates else IN_SYNC
+    return AccountResult(
+        account, target, state, any(step.applied for step in steps), steps, one.findings
+    )
+
+
+def exit_code(results: Sequence[AccountResult]) -> ExitCode:
+    """0 where every account is set up, 1 where none is, and 4 between (UC-4 §6)."""
+    done = sum(1 for one in results if one.set_up)
+    if done == len(results):
+        return ExitCode.SUCCESS
+    return ExitCode.FAILURE if done == 0 else ExitCode.PARTIAL
+
+
+def failed_row(binding: Binding, error: Error) -> AccountResult:
+    """The result of an account on a target that could not be connected."""
+    return AccountResult(
+        binding.account, binding.target, ERROR, False, detail=error.message, error=error
+    )

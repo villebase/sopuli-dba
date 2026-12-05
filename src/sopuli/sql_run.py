@@ -136,15 +136,18 @@ def connect_all(
     attended: bool,
     need_identity: bool = False,
     env: Mapping[str, str] | None = None,
+    command: str = COMMAND,
 ) -> list[Connection]:
     """Connect every selected target, in the config's order, before any statement runs.
 
-    A target of a product `sql run` is not written for is refused here, with
-    ``SOPULI-20006``, and never connected. For the others, the plan-time checks
-    of UC-3 §2 run first: no run-as account is exit 9, the service account is
-    ``SOPULI-20010``, and a run-as password that nobody can type (``attended``
-    is false) or that is in a keyring this install cannot read is refused too.
-    Each refuses the whole run before a socket opens.
+    A target of a product ``command`` is not written for is refused here, with
+    ``SOPULI-20006``, and never connected. ``command`` is `sql run` unless a
+    caller that connects the same way, `user apply`, names itself. For the
+    others, the plan-time checks of UC-3 §2 run first: no run-as account is
+    exit 9, the service account is ``SOPULI-20010``, and a run-as password
+    that nobody can type (``attended`` is false) or that is in a keyring this
+    install cannot read is refused too. Each refuses the whole run before a
+    socket opens.
 
     Then each target is connected. One that cannot be reached carries its
     error, and the others go on. When a target refuses a typed password, no
@@ -163,7 +166,7 @@ def connect_all(
     supported: list[ExpandedTarget] = []
     for target in targets:
         try:
-            require_command(target.target, COMMAND)
+            require_command(target.target, command)
         except DriverNotImplementedError as error:
             refused[target.name] = finding(error)
             continue

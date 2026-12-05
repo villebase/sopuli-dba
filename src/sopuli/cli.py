@@ -86,6 +86,7 @@ from sopuli import (
     reset_record,
     sql_run,
     suspend,
+    user_apply,
 )
 from sopuli import apply as apply_states
 from sopuli import check as check_states
@@ -155,6 +156,7 @@ from sopuli.config.products import (
 from sopuli.config.scope import refuse_personal_on
 from sopuli.config.secret_refs import SecretRef
 from sopuli.config.selection import LeftOut, narrow, narrow_to_pairs
+from sopuli.config.selection import select as select_targets
 from sopuli.config.sharing import native_layouts, pinned_versions, unsure_layouts
 from sopuli.config.targets import MARIADB, MSSQL, MSSQL_STRICT, MYSQL, USER_AT_HOST_TYPES
 from sopuli.config.vault_env import ADDR_FLAG, DEFAULT_STORE_VARIABLE
@@ -330,7 +332,7 @@ from sopuli.orphans import commands as orphan_commands
 from sopuli.orphans import declared_by as orphans_declared_by
 from sopuli.orphans import find as find_orphans
 from sopuli.orphans import survey_prefix
-from sopuli.output import history_view, privileges_view, report_view, sql_view
+from sopuli.output import history_view, privileges_view, report_view, sql_view, user_apply_view
 from sopuli.output.about_view import render as render_about
 from sopuli.output.account_list_view import build_result as build_account_list_result
 from sopuli.output.account_list_view import render_account_list
@@ -446,6 +448,7 @@ from sopuli.safety import (
     refuse_if_nobody_to_ask,
     refuse_if_over_limit,
     refuse_if_readonly,
+    refuse_run_as_unattended,
     refuse_unconfirmed,
 )
 from sopuli.secrets import Secret
@@ -6862,6 +6865,316 @@ def _open_sql_session(
             # A refused typed password is not kept for another target (UC-3 §2).
             forget_typed(run.prompt, target, resolved.credential.username)
         raise
+
+
+@cli.group("user")
+def user_group() -> None:
+    """Create the declared accounts and keep their roles (UC-4). Oracle.
+
+    The work runs as the account `run_as:` or `--as` names, never as the
+    account the tool uses for its own work.
+    """
+
+
+@user_group.command("apply")
+@select_option
+@click.option(
+    "--as",
+    "as_user",
+    metavar="USER",
+    help="Connect as this account, and ask for its password at the terminal. Wins over `run_as:`.",
+)
+@click.option(
+    "--confirm",
+    is_flag=True,
+    default=False,
+    help="Proceed without asking. Required where `safety.confirm_environments` applies.",
+)
+@global_options
+def user_apply_command(
+    selectors: tuple[str, ...],
+    targets: tuple[str, ...],
+    accounts: tuple[str, ...],
+    groups: tuple[str, ...],
+    applications: tuple[str, ...],
+    as_user: str | None,
+    confirm: bool,
+    run: Invocation,
+) -> str:
+    """Create the declared application accounts that are missing, and grant their roles.
+
+    On each selected target the command creates a declared account that does
+    not exist, with the vault's `current` password, and the default and
+    temporary tablespaces, quotas and profile the config declares. It grants
+    each declared role the account lacks and makes it a default role. With
+    `roles_exact: true` it revokes the roles the config does not list, never a
+    built-in role and never a privilege granted directly. It changes the
+    attributes of an existing account that differ, except a default
+    tablespace on an account that owns segments, which it reports. It never
+    changes a password and never writes the vault.
+
+    It connects as the account `run_as:` or `--as` names, which needs `CREATE
+    USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for each role.
+    Before anything changes, the command reads every account on every target
+    and refuses the whole run, exit 5, where a target lacks a declared role,
+    profile or tablespace, the run-as account lacks a right, or a target is not
+    Oracle. An account to create with no `current` in the vault is refused,
+    exit 1: seed it with `creds generate --promote`. While a `pending` is
+    staged, the account is created with `current`, and `creds apply` finishes
+    the rotation.
+
+    Running it twice changes nothing the second time. Exit 0 when every
+    account matches the config, 4 when some do and some do not, and 1 when
+    none does. Personal accounts are not built yet.
+    """
+    document = run.document
+    action = "provisioning accounts"
+    refuse_if_readonly(run.resolved, action=action)
+    if as_user is not None and run.prompt is None:
+        raise click.UsageError("--as needs a terminal to ask for the password")
+    run = _ask_once_per_login(run, as_user)
+
+    selection = selected(selectors, targets, accounts, groups, applications)
+    refuse_unknown(run.config, selection)
+    _refuse_personal_user_apply(run.config, selection)
+    config = _narrow(run.config, selection)
+    document.selection = selection.as_json() or None
+    config = binding_stores.complete(config, env=os.environ, estate=run.config)
+    run = _with_estate_safety(run, config)
+    refuse_if_readonly(run.resolved, action=action, estate=config)
+
+    bindings = list(config.bindings)
+    reached = _targets_of(config, bindings)
+    _refuse_unbuilt(reached)
+    refuse_run_as_unattended(reached, as_user, attended=run.prompt is not None)
+    plan = plan_builder.build(config, intent=_user_apply_intent(config, bindings))
+    refuse_if_over_limit(run.resolved, plan.blast_radius, action=action)
+    _record_plan(
+        plan,
+        run,
+        noun="account",
+        confirmation_required=bool(bindings) and _asks_environments(plan, run),
+    )
+    if not bindings:
+        document.finish(ExitCode.SUCCESS, Summary())
+        return render_plan(plan, noun="account") + "\n\nnothing to apply"
+    # The plan is complete only once every account is read, so it is shown
+    # after the reads, before the question (#1261).
+    demand = _refuse_unconfirmable(
+        plan, run, action=action, confirmed=confirm, noun="account", show=False
+    )
+
+    connections = sql_run.connect_all(
+        replace(config, expanded_targets=tuple(reached)),
+        as_user,
+        open_session=lambda target, who: _open_sql_session(target, run, config, who),
+        finding=_finding,
+        attended=run.prompt is not None,
+        command=user_apply.COMMAND,
+    )
+    try:
+        plans = _plan_user_apply(connections, config, bindings, run)
+        secrets, notes = _user_apply_secrets(plans, config, run)
+        steps = [one for each in plans.values() for one in each.accounts]
+        document.plan_text = "\n\n".join(
+            [
+                document.plan_text or render_plan(plan, noun="account"),
+                user_apply_view.render_steps(steps),
+            ]
+        )
+        _ask_environments(plan, run, demand, action=action, noun="account")
+        if not run.dry_run:
+            _show_plan(plan, run, noun="account")
+        results: list[user_apply.AccountResult] = []
+        # Each target a `CREATE USER` carried a password to, and how (SOPULI-W031).
+        sent: list[tuple[str, Encryption]] = []
+        for one in sorted(connections, key=lambda each: each.target.name):
+            name = one.target.name
+            if one.session is None:
+                error = one.error or Error(category="connectivity", message="not connected")
+                on_target = [binding for binding in bindings if binding.target == name]
+                results += [user_apply.failed_row(binding, error) for binding in on_target]
+                continue
+            done = user_apply.apply_target(
+                one.session,
+                plans[name].accounts,
+                secrets={acct: secret for (at, acct), secret in secrets.items() if at == name},
+                preview=run.dry_run,
+                finding=_finding,
+            )
+            if any(step.kind == "create" and step.applied for row in done for step in row.steps):
+                sent.append((name, one.session.scope().encryption))
+            results += done
+    finally:
+        sql_run.close_all(connections)
+
+    for row in results:
+        note = notes.get((row.target, row.account.upper()))
+        if note is not None and row.state in (user_apply.CREATED, check_states.ACCOUNT_MISSING):
+            row.notes.append(note)
+    document.results = [user_apply_view.build_result(row) for row in results]
+    clear = encryption_diagnostics(sent)
+    document.diagnostics.extend(clear)
+    document.finish(user_apply.exit_code(results), user_apply_view.summarise(results))
+    told = render_notices(
+        [*sorted({note for row in results for note in row.notes}), *(one.message for one in clear)]
+    )
+    head = document.plan_text if run.dry_run else render_plan(plan, noun="account")
+    body = user_apply_view.render(results, preview=run.dry_run)
+    return "\n".join([f"{head}\n\n{body}", *told])
+
+
+def _refuse_personal_user_apply(config: Config, selection: Selection) -> None:
+    """Refuse a selection that holds a `personal_accounts:` entry `user apply`
+    acts on: personal accounts are not built yet (#1749).
+
+    Decided from the command line and the config alone, before anything
+    connects (UC-4 §4). `--application` selects application entries only. A
+    named entry is left out where `--account` names none of its accounts.
+    """
+    if selection.applications:
+        return
+    on = {
+        target.name
+        for target in filter_estate(
+            config, replace(selection, accounts=(), applications=())
+        ).expanded_targets
+    }
+    wanted = {account.upper() for account in selection.accounts}
+    found = []
+    for rule in config.personal_accounts:
+        if not rule.is_user_apply_entry:
+            continue
+        if not any(target.name in on for target in select_targets(config, rule.targets)):
+            continue
+        if wanted and rule.accounts and not wanted & {name.upper() for name in rule.accounts}:
+            continue
+        found.append(rule.label)
+    if found:
+        raise click.UsageError(
+            "the selection holds `personal_accounts:` entries that `user apply` acts on ("
+            + "; ".join(found)
+            + "), and personal accounts are not built yet; select application accounts "
+            "with --application"
+        )
+
+
+def _refuse_unbuilt(reached: Sequence[ExpandedTarget]) -> None:
+    """Refuse the whole run where a selected target's product has no `user
+    apply`, exit 5, with ``SOPULI-20006`` (UC-4 §4). Nothing connects, so a run
+    never leaves one product set up and another not."""
+    for target in reached:
+        try:
+            require_command(target.target, user_apply.COMMAND)
+        except DriverNotImplementedError as error:
+            raise user_apply.ProvisioningRefusedError(
+                error.message, hint=error.hint, code=error.code
+            ) from error
+
+
+def _user_apply_intent(config: Config, bindings: Sequence[Binding]) -> list[str]:
+    """What `user apply` may do to each account; ``revoke`` only under `roles_exact`."""
+    exact = any(user_apply.desired_for(config, binding).exact for binding in bindings)
+    return ["create", "grant", *(["revoke"] if exact else []), "default_role", "attribute"]
+
+
+def _plan_user_apply(
+    connections: Sequence[sql_run.Connection],
+    config: Config,
+    bindings: Sequence[Binding],
+    run: Invocation,
+) -> dict[str, user_apply.TargetPlan]:
+    """Read and plan every account on every connected target, and refuse the
+    whole run on any plan-time problem (UC-4 §4).
+
+    A run-as login a target refuses stops the run here, exit 6, before any
+    change (UC-4 §6). A target that could not be reached is planned nothing;
+    its accounts are reported as failed.
+    """
+    for one in connections:
+        if one.login_refused or one.not_attempted:
+            error = one.error
+            raise AuthenticationError(
+                f"the run-as login was refused on {one.target.name}"
+                + (f": {error.message}" if error is not None else ""),
+                code=None if error is None else error.code,
+                hint="nothing was changed on any target; check the password and run it again",
+            )
+    declared = _declared_accounts(run)
+    plans: dict[str, user_apply.TargetPlan] = {}
+    for one in connections:
+        if one.session is None:
+            continue
+        name = one.target.name
+        plans[name] = user_apply.plan_target(
+            one.session,
+            config,
+            name,
+            one.target.target.type,
+            [binding for binding in bindings if binding.target == name],
+            declared=declared,
+        )
+    user_apply.refuse_problems(list(plans.values()))
+    for one in connections:
+        location = encryption_required_at(one.target, config, run.resolved)
+        if one.session is None or location is None:
+            continue
+        if any(account.creates for account in plans[one.target.name].accounts):
+            refusal = _unencrypted(
+                one.session.scope().encryption, target=one.target.name, location=location
+            )
+            if refusal is not None:
+                raise refusal
+    return plans
+
+
+def _user_apply_secrets(
+    plans: Mapping[str, user_apply.TargetPlan], config: Config, run: Invocation
+) -> tuple[dict[tuple[str, str], Secret], dict[tuple[str, str], str]]:
+    """The vault's `current` for each account to create, and a note for each
+    one whose application has a `pending` staged (UC-4 §5.1).
+
+    Keyed by target and account, ``upper()``. The vault is read, never
+    written, and nothing is locked. An account with no `current` refuses the
+    whole run, exit 1.
+    """
+    creating = [
+        one.binding
+        for plan in plans.values()
+        for one in plan.accounts
+        if one.creates and one.refusal is None
+    ]
+    if not creating:
+        return {}, {}
+    readable = [one for one in creating if one.secret is not None and one.vault is not None]
+    keys = _document_keys(readable)
+    documents: Mapping[LockKey, Any] = {}
+    if keys:
+        stores = _staged_stores(_stores_for({key.store for key in keys}, config, run=run), run)
+        documents = _read_documents(keys, stores, run=run)
+    secrets: dict[tuple[str, str], Secret] = {}
+    notes: dict[tuple[str, str], str] = {}
+    missing = []
+    for binding in creating:
+        stored = _stored_document(binding, documents) if binding in readable else None
+        source = (
+            None
+            if stored is None or binding.secret is None
+            else apply_states.source_for(stored.data, binding.secret, stage=CURRENT)
+        )
+        if source is None:
+            missing.append(binding)
+            continue
+        key = (binding.target, binding.account.upper())
+        secrets[key] = source.value
+        if _has_pending(binding, documents):
+            notes[key] = (
+                f"{binding.account} on {binding.target}: a `pending` password is staged, and "
+                "the account is created with `current`; run `sopuli creds apply` to finish "
+                "the rotation"
+            )
+    user_apply.refuse_no_current(missing)
+    return secrets, notes
 
 
 @cli.group("report")

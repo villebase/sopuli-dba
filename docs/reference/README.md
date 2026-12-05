@@ -19,6 +19,7 @@ generated from the same definitions that `--help` reads.
 - [`sopuli report`](report.md): Read-only reports across the declared targets (UC-5).
 - [`sopuli sql`](sql.md): Run one statement on the selected targets (UC-3).
 - [`sopuli target`](target.md): Inspect the estate.
+- [`sopuli user`](user.md): Create the declared accounts and keep their roles (UC-4).
 - [`sopuli vault`](vault.md): Look at what the stores hold beyond what the config declares.
 
 ## Global options

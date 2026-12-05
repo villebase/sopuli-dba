@@ -1895,7 +1895,9 @@ The tool reads `CREATE USER` and `GRANT ANY ROLE` from `SESSION_PRIVS`, as the
 `account_creation` and `role_admin` capabilities (`00-principles.md` P1), so a
 privilege held through a role counts. Without `GRANT ANY ROLE` it reads
 `ADMIN OPTION` on each role from `USER_ROLE_PRIVS`, which counts a direct
-grant only. Neither view needs a grant.
+grant only. Neither view needs a grant. Before any statement on an existing
+account, the run reads it as the guardrails of §4 read an account, so the
+run-as account needs the reads §2 gives the service account for them.
 
 A run-as account that lacks one of these, for the account or role it needs it
 for, refuses the run at plan time with exit 5, and the message names the

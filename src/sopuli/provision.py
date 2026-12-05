@@ -5,9 +5,27 @@ the target holds, and returns the actions that close the gap, plus findings the
 run reports and never acts on. It does no I/O and imports nothing from
 ``sopuli.driver``: a driver reads :class:`Observed` and runs the actions.
 
-Names are matched by ``upper()`` (invariant 5). No action touches a password:
-the password is set at create only, and the create carries the attributes in
-the same statement, so a missing account yields no ``attribute`` action.
+Names are matched by ``upper()`` (invariant 5). A declared role is upper-cased,
+the spelling Oracle stores for an unquoted name. A held role keeps the spelling
+the target gave, and is compared through :attr:`RoleGrantState.key`, so a revoke
+and a default-role list name it as the target spells it. No action touches a
+password: the password is set at create only, and the create carries the
+attributes in the same statement, so a missing account yields no ``attribute``
+action.
+
+Findings:
+
+* ``EXTRA_ROLE``: a role the config does not list, kept under add-only;
+* ``COMMON_ROLE_KEPT``: a common grant ``roles_exact`` cannot revoke;
+* ``DIRECT_PRIVILEGE``: a system privilege granted directly, never revoked;
+* ``TABLESPACE_NOT_MOVED``: a default tablespace left as it is, because the
+  account owns segments;
+* ``AMBIGUOUS_ROLE``: the account holds two roles whose names differ only in
+  case, such as ``"hand_role"`` and ``HAND_ROLE``. They compare equal, so the
+  plan cannot tell which one the config means. Its subject lists both
+  spellings. The plan acts on neither, and plans no default-role step, because
+  that statement would name the whole set. The command refuses the target at
+  plan time.
 """
 
 from __future__ import annotations
@@ -21,47 +39,67 @@ EXTRA_ROLE = "EXTRA_ROLE"
 COMMON_ROLE_KEPT = "COMMON_ROLE_KEPT"
 DIRECT_PRIVILEGE = "DIRECT_PRIVILEGE"
 TABLESPACE_NOT_MOVED = "TABLESPACE_NOT_MOVED"
+AMBIGUOUS_ROLE = "AMBIGUOUS_ROLE"
 
 
 @dataclass(frozen=True)
 class RoleGrantState:
-    """One role granted directly to the account, and whether it is a default role."""
+    """One role granted directly to the account, and whether it is a default role.
+
+    ``role`` is the spelling the target gave. Compare through :attr:`key`.
+    """
 
     role: str
     default: bool
     common: bool = False
     """Granted commonly (``CONTAINER=ALL``): a PDB session cannot revoke it."""
 
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "role", self.role.upper())
+    @property
+    def key(self) -> str:
+        """The name as roles are compared: ``upper()``."""
+        return self.role.upper()
 
 
-def _merge_roles(roles: tuple[RoleGrantState, ...]) -> dict[str, tuple[bool, bool]]:
-    """One ``(default, common)`` pair for each role.
+@dataclass(frozen=True)
+class _Held:
+    """One held role after merging its rows: its spelling, and its state."""
+
+    spelling: str
+    default: bool
+    common: bool
+
+
+def _merge_roles(roles: tuple[RoleGrantState, ...]) -> tuple[dict[str, _Held], dict[str, str]]:
+    """The held roles by key, and the ambiguous keys with their spellings.
 
     A role can have two rows, a common grant and a local one. The merged role is
-    default if any row is, and common if any row is, whatever the row order.
+    default if any row is, and common if any row is, whatever the row order. Two
+    spellings of one key are two roles, and that key is ambiguous: it is left
+    out of the first map, and the second names its spellings.
     """
-    merged: dict[str, tuple[bool, bool]] = {}
+    spellings: dict[str, set[str]] = {}
+    merged: dict[str, _Held] = {}
     for g in roles:
-        default, common = merged.get(g.role, (False, False))
-        merged[g.role] = (default or g.default, common or g.common)
-    return merged
+        spellings.setdefault(g.key, set()).add(g.role)
+        was = merged.get(g.key, _Held(g.role, False, False))
+        merged[g.key] = _Held(g.role, was.default or g.default, was.common or g.common)
+    ambiguous = {k: ", ".join(sorted(s)) for k, s in spellings.items() if len(s) > 1}
+    return {k: h for k, h in merged.items() if k not in ambiguous}, ambiguous
 
 
 def _kept_extras(desired: Desired, observed: Observed) -> tuple[set[str], set[str], set[str]]:
-    """The roles the config does not list, as ``(extras, kept, revoked)``.
+    """The keys of the roles the config does not list, as ``(extras, kept, revoked)``.
 
     Add-only keeps every extra. ``exact`` keeps an Oracle-maintained role and a
-    common grant, and revokes the rest.
+    common grant, and revokes the rest. An ambiguous key is in none of them.
     """
     wanted = {r.upper() for r in desired.roles}
-    held = _merge_roles(observed.roles)
+    held, _ = _merge_roles(observed.roles)
     maintained = {r.upper() for r in observed.maintained_roles}
     extras = set(held) - wanted
     if not desired.exact:
         return extras, extras, set()
-    kept = {r for r in extras if r in maintained or held[r][1]}
+    kept = {r for r in extras if r in maintained or held[r].common}
     return extras, kept, extras - kept
 
 
@@ -143,25 +181,27 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
         grants = tuple(Action(ActionKind.GRANT, r, None) for r in sorted(wanted))
         return (Action(ActionKind.CREATE, "account", None), *grants), ()
 
-    held = _merge_roles(observed.roles)
+    held, ambiguous = _merge_roles(observed.roles)
     maintained = {r.upper() for r in observed.maintained_roles}
     _, kept, revoked = _kept_extras(desired, observed)
-    findings: list[Finding] = []
+    findings = [Finding(AMBIGUOUS_ROLE, ambiguous[k]) for k in sorted(ambiguous)]
     actions: list[Action] = []
 
-    new_grants = sorted(wanted - set(held))
+    new_grants = sorted(wanted - set(held) - set(ambiguous))
     actions += [Action(ActionKind.GRANT, r, None) for r in new_grants]
-    actions += [Action(ActionKind.REVOKE, r, None) for r in sorted(revoked)]
-    for r in sorted(kept - maintained):
+    actions += [Action(ActionKind.REVOKE, held[k].spelling, None) for k in sorted(revoked)]
+    for k in sorted(kept - maintained):
         code = COMMON_ROLE_KEPT if desired.exact else EXTRA_ROLE
-        findings.append(Finding(code, r))
+        findings.append(Finding(code, held[k].spelling))
 
     # The default-role step. A declared role already held and not default plans
     # the statement now. A role this run grants is checked after the grant: the
     # views cannot show whether the account's default is ALL, and a fixed list
     # would replace ALL, so the executor re-reads and calls default_roles_after.
+    # With an ambiguous role held there is none: the list would name the set,
+    # so default_roles_after returns None and no conditional step is planned.
     value = default_roles_after(desired, observed)
-    if new_grants:
+    if new_grants and not ambiguous:
         after = replace(
             observed,
             roles=(*observed.roles, *(RoleGrantState(r, False) for r in new_grants)),
@@ -237,12 +277,18 @@ def default_roles_after(desired: Desired, observed: Observed) -> str | None:
     because ``ALTER USER ... DEFAULT ROLE`` replaces the whole set: the declared
     roles held, plus the kept roles that are already default. Under add-only a
     kept role is every other role held. Under ``exact`` it is only an
-    Oracle-maintained role, as the rest are revoked.
+    Oracle-maintained role, as the rest are revoked. A declared role is named
+    upper-cased and a kept role in its held spelling, sorted by key. Where the
+    account holds an ambiguous role (``AMBIGUOUS_ROLE``) it is ``None``: no list
+    can name the set.
     """
     wanted = {r.upper() for r in desired.roles}
-    held = _merge_roles(observed.roles)
+    held, ambiguous = _merge_roles(observed.roles)
+    if ambiguous:
+        return None
     mine = wanted & set(held)
-    if all(held[r][0] for r in mine):
+    if all(held[r].default for r in mine):
         return None
     _, kept, _ = _kept_extras(desired, observed)
-    return ",".join(sorted(mine | {r for r in kept if held[r][0]}))
+    names = {k: k for k in mine} | {k: held[k].spelling for k in kept if held[k].default}
+    return ",".join(names[k] for k in sorted(names))

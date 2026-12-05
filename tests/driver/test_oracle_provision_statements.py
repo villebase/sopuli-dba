@@ -305,7 +305,15 @@ def test_observe_a_missing_account() -> None:
 
     assert observed.exists is False
     assert observed.roles == ()
-    assert len(cursor.asked) == 1
+    assert [sql for sql, _ in cursor.asked] == [USER_QUERY, MAINTAINED_QUERY]
+
+
+def test_observe_refuses_a_missing_account_where_dba_roles_has_no_oracle_maintained() -> None:
+    """A create is refused on such a release too (UC-4 §7.1)."""
+    cursor = _Cursor({USER_QUERY: [], MAINTAINED_QUERY: _ora("ORA-00904")})
+
+    with pytest.raises(UnsupportedCapabilityError):
+        observe(cursor, "acme_app_user", target="t1")
 
 
 def test_observe_sets_owns_segments() -> None:
@@ -431,29 +439,22 @@ def test_check_names_a_revoke_without_admin_option() -> None:
     )
 
 
-def test_an_upper_cased_revoke_passes_on_the_one_admin_held_role_it_names() -> None:
-    """The planner upper-cases a held role, so a revoke subject is matched by
-    ``upper()`` against the roles held WITH ADMIN OPTION."""
+def test_a_revoke_passes_on_the_admin_held_role_of_its_exact_spelling() -> None:
+    """The plan names a held role as the dictionary spells it, so a revoke
+    needs ADMIN OPTION on that exact spelling."""
     cursor = _Cursor(_present(**{ADMIN_OPTION_QUERY: [("ACME_APP_ROLE",), ("hand_role",)]}))
 
-    assert _missing(cursor, revokes=frozenset({"HAND_ROLE"})) == ()
-
-
-def test_a_revoke_two_admin_held_roles_match_is_refused() -> None:
-    cursor = _Cursor(
-        _present(**{ADMIN_OPTION_QUERY: [("ACME_APP_ROLE",), ("hand_role",), ("HAND_ROLE",)]})
-    )
-
+    assert _missing(cursor, revokes=frozenset({"hand_role"})) == ()
     assert _missing(cursor, revokes=frozenset({"HAND_ROLE"})) == (
-        "role HAND_ROLE: the name is ambiguous, it matches HAND_ROLE and hand_role",
+        "role HAND_ROLE: no ADMIN OPTION",
     )
 
 
 def test_a_revoke_with_no_admin_held_role_is_refused() -> None:
     cursor = _Cursor(_present())
 
-    assert _missing(cursor, revokes=frozenset({"HAND_ROLE"})) == (
-        "role HAND_ROLE: no ADMIN OPTION",
+    assert _missing(cursor, revokes=frozenset({"hand_role"})) == (
+        "role hand_role: no ADMIN OPTION",
     )
 
 
@@ -611,8 +612,8 @@ def test_create_account_issues_create_user() -> None:
             'ALTER USER "ACME_APP_USER" TEMPORARY TABLESPACE "TEMP"',
         ),
         (
-            # The planner upper-cases a held role; the revoke names the one held.
-            Action(ActionKind.REVOKE, "HAND_ROLE", None),
+            # The plan names a held role in its own spelling, used as given.
+            Action(ActionKind.REVOKE, "hand_role", None),
             'REVOKE "hand_role" FROM "ACME_APP_USER"',
         ),
     ],
@@ -624,14 +625,33 @@ def test_apply_action_issues_one_statement(action: Action, text: str) -> None:
     assert _ddl(cursor) == [text]
 
 
-def test_apply_action_refuses_a_revoke_two_held_roles_match() -> None:
-    cursor = _Cursor(_existing(**{HELD_ROLES_QUERY: [("hand_role",), ("HAND_ROLE",)]}))
+@pytest.mark.parametrize("held", [[("ACME_APP_ROLE",)], [("ACME_APP_ROLE",), ("HAND_ROLE",)]])
+def test_a_revoke_of_a_role_no_longer_held_issues_nothing(held: list[Any]) -> None:
+    """The target state is reached already; only the exact spelling counts."""
+    cursor = _Cursor(_existing(**{HELD_ROLES_QUERY: held}))
+    action = Action(ActionKind.REVOKE, "hand_role", None)
 
-    with pytest.raises(DriverError, match="hand_role"):
-        _session(cursor).apply_action(
-            "acme_app_user", Action(ActionKind.REVOKE, "HAND_ROLE", None), DESIRED
-        )
+    assert _session(cursor).apply_action("acme_app_user", action, DESIRED) is False
     assert _ddl(cursor) == []
+
+
+def test_a_kept_lower_case_default_role_is_named_in_its_spelling() -> None:
+    cursor = _Cursor(
+        _existing(
+            **{ROLE_PRIVS_QUERIES[0]: [("ACME_APP_ROLE", "NO", "NO"), ("hand_role", "YES", "NO")]}
+        )
+    )
+    action = Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,hand_role")
+
+    assert _session(cursor).apply_action("acme_app_user", action, DESIRED) is True
+    assert _ddl(cursor) == ['ALTER USER "ACME_APP_USER" DEFAULT ROLE "ACME_APP_ROLE", "hand_role"']
+
+
+def test_the_shared_hints_do_not_assume_user_apply() -> None:
+    for code in ("ORA-01919", "ORA-01924", "ORA-00959", "ORA-02380"):
+        hint = RULES[code].hint or ""
+        assert "plan" not in hint
+        assert "user apply" not in hint
 
 
 def test_a_conditional_default_role_that_is_already_default_issues_nothing() -> None:

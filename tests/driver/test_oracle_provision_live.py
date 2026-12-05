@@ -235,8 +235,7 @@ def test_check_provisionable_names_missing_role_and_admin_option(run_as: Any) ->
 
 
 def test_roles_exact_revokes_a_lower_case_role_by_its_own_spelling(estate: Any) -> None:
-    """A quoted lower-case role reaches the plan upper-cased; the revoke names
-    the role the account holds."""
+    """A quoted lower-case role keeps its spelling from the read to the revoke."""
     desired = _desired(estate)
     _apply(estate, desired)
     _run(estate, f'create role "{LOWER_ROLE}"', f'grant "{LOWER_ROLE}" to {ACCOUNT}')
@@ -244,7 +243,7 @@ def test_roles_exact_revokes_a_lower_case_role_by_its_own_spelling(estate: Any) 
 
     actions, _ = plan(exact, estate.observe_account(ACCOUNT))
 
-    assert actions == (Action(ActionKind.REVOKE, LOWER_ROLE.upper(), None),)
+    assert actions == (Action(ActionKind.REVOKE, LOWER_ROLE, None),)
     # The tier-1 account holds GRANT ANY ROLE, so this covers that path only;
     # the next test covers ADMIN OPTION.
     revokes = frozenset({actions[0].subject})
@@ -256,6 +255,32 @@ def test_roles_exact_revokes_a_lower_case_role_by_its_own_spelling(estate: Any) 
     )
     assert estate.apply_action(ACCOUNT, actions[0], exact) is True
     assert plan(exact, estate.observe_account(ACCOUNT))[0] == ()
+    # Revoked already: the target state is reached, and nothing is sent.
+    assert estate.apply_action(ACCOUNT, actions[0], exact) is False
+
+
+def test_a_kept_lower_case_default_role_keeps_its_spelling_in_default_role(estate: Any) -> None:
+    """Add-only keeps a default role the config does not list, so the DEFAULT
+    ROLE list names it, in its own spelling, beside the declared role."""
+    desired = _desired(estate)
+    _apply(estate, desired)
+    _run(
+        estate,
+        f'create role "{LOWER_ROLE}"',
+        f'grant "{LOWER_ROLE}" to {ACCOUNT}',
+        f'alter user {ACCOUNT} default role "{LOWER_ROLE}"',
+    )
+
+    actions, _ = plan(desired, estate.observe_account(ACCOUNT))
+
+    assert actions == (Action(ActionKind.DEFAULT_ROLE, "roles", f"{APP_ROLE},{LOWER_ROLE}"),)
+    assert estate.apply_action(ACCOUNT, actions[0], desired) is True
+    observed = estate.observe_account(ACCOUNT)
+    assert sorted((g.role, g.default) for g in observed.roles) == [
+        (APP_ROLE, True),
+        (LOWER_ROLE, True),
+    ]
+    assert plan(desired, observed)[0] == ()
 
 
 def test_a_role_that_holds_dba_is_refused(estate: Any) -> None:
@@ -270,9 +295,9 @@ def test_a_role_that_holds_dba_is_refused(estate: Any) -> None:
     assert found == (f"role {ADMIN_WRAPPER}: holds DBA, which guardrail check 4 refuses",)
 
 
-def test_an_upper_cased_revoke_passes_on_a_lower_case_admin_role(estate: Any, run_as: Any) -> None:
-    """The plan names a held role upper-cased; a run-as account that holds the
-    quoted lower-case role WITH ADMIN OPTION may revoke it."""
+def test_a_revoke_passes_on_a_lower_case_admin_role(estate: Any, run_as: Any) -> None:
+    """The plan names a held role in its own spelling; a run-as account that
+    holds the quoted lower-case role WITH ADMIN OPTION may revoke it."""
     _run(
         estate, f'create role "{LOWER_ROLE}"', f'grant "{LOWER_ROLE}" to {RUN_AS} with admin option'
     )
@@ -281,7 +306,7 @@ def test_an_upper_cased_revoke_passes_on_a_lower_case_admin_role(estate: Any, ru
         frozenset(),
         profile=None,
         tablespaces=frozenset(),
-        revokes=frozenset({LOWER_ROLE.upper(), HAND_ROLE}),
+        revokes=frozenset({LOWER_ROLE, HAND_ROLE}),
     )
 
     assert found == (f"role {HAND_ROLE}: no ADMIN OPTION",)

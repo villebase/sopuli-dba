@@ -70,6 +70,67 @@ def test_case_insensitive_roles() -> None:
     assert plan(desired, observed) == ((), ())
 
 
+def test_a_held_role_keeps_its_spelling_and_compares_by_key() -> None:
+    held = RoleGrantState("hand_role", True)
+    assert held.role == "hand_role"
+    assert held.key == "HAND_ROLE"
+
+
+def test_exact_revokes_a_lower_case_role_by_its_held_spelling() -> None:
+    observed = _observed(
+        roles=(RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("hand_role", False))
+    )
+    assert plan(_desired(exact=True), observed) == (
+        (Action(ActionKind.REVOKE, "hand_role", None),),
+        (),
+    )
+
+
+def test_an_extra_role_is_reported_in_its_held_spelling() -> None:
+    observed = _observed(
+        roles=(RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("hand_role", True))
+    )
+    assert plan(_desired(), observed) == ((), (Finding("EXTRA_ROLE", "hand_role"),))
+
+
+def test_a_kept_default_role_keeps_its_spelling_in_the_default_list() -> None:
+    observed = _observed(
+        roles=(RoleGrantState("ACME_APP_ROLE", False), RoleGrantState("hand_role", True))
+    )
+    assert plan(_desired(), observed) == (
+        (Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,hand_role"),),
+        (Finding("EXTRA_ROLE", "hand_role"),),
+    )
+    assert default_roles_after(_desired(), observed) == "ACME_APP_ROLE,hand_role"
+
+
+@pytest.mark.parametrize("exact", [False, True])
+def test_two_held_roles_with_one_key_are_ambiguous(exact: bool) -> None:
+    """``"hand_role"`` and ``HAND_ROLE`` are two roles that compare equal: the
+    plan names them and acts on neither, nor on the default set they are in."""
+    observed = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", False),
+            RoleGrantState("hand_role", True),
+            RoleGrantState("HAND_ROLE", False),
+        )
+    )
+    assert plan(_desired(exact=exact), observed) == (
+        (),
+        (Finding("AMBIGUOUS_ROLE", "HAND_ROLE, hand_role"),),
+    )
+
+
+def test_a_declared_role_held_in_two_spellings_is_ambiguous() -> None:
+    observed = _observed(
+        roles=(RoleGrantState("acme_app_role", True), RoleGrantState("ACME_APP_ROLE", True))
+    )
+    assert plan(_desired(), observed) == (
+        (),
+        (Finding("AMBIGUOUS_ROLE", "ACME_APP_ROLE, acme_app_role"),),
+    )
+
+
 def test_add_only_keeps_extra_and_reports() -> None:
     observed = _observed(
         roles=(RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("HAND_ROLE", True))

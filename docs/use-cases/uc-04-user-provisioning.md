@@ -455,8 +455,12 @@ The account's name is created in upper case, the spelling that an unquoted
 `CREATE USER acme_app_user` gives, so every later verb finds it by `upper()`.
 A role, tablespace or profile name from the config is upper-cased in the same
 way, and the plan checks at plan time that the target has it in that spelling.
-A role to revoke is a name the dictionary gave back, and the statement uses it
-as given, so a role created quoted in lower case is revoked by its own name. A
+A role the account holds keeps the spelling the dictionary gave back, from the
+read to the statement, so a role created quoted in lower case is revoked, or
+kept in a `DEFAULT ROLE` list, by its own name. Roles are compared by
+`upper()`, so an account that holds two roles whose names differ only in case,
+such as `"hand_role"` and `HAND_ROLE`, is refused at plan time, exit 5: the
+plan cannot tell which one the config means. A
 password that contains `"` is
 refused, never escaped (invariant 11), and generation never draws one. A
 common user, `C##…`, gets `CONTAINER=ALL`, as UC-1's `ALTER USER` does. On

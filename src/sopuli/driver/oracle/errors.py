@@ -195,9 +195,10 @@ RULES: dict[str, _Rule] = {
             "query in a read-only one"
         ),
     ),
-    # `user apply` (UC-4 §7.1). The plan checks each role, profile and
-    # tablespace, and the right to grant each role, before anything changes, so
-    # these arrive only where the database changed after the plan read it.
+    # Added for `user apply` (UC-4 §7.1), and worded for any command, since this
+    # table is shared. `user apply` checks each role, profile and tablespace at
+    # plan time, so there these arrive only where the database changed after
+    # the plan read it.
     "ORA-01920": _Rule(
         NAME_IN_USE,
         "config",
@@ -211,33 +212,33 @@ RULES: dict[str, _Rule] = {
         MISSING_OBJECT,
         "database",
         hint=(
-            "the role does not exist on this target. The plan found it, so it was dropped "
-            "during the run; create it again, or remove it from the config's roles"
+            "the role does not exist on this target, or the session cannot see it; "
+            "check its name in DBA_ROLES, create it, or name one that exists"
         ),
     ),
     "ORA-01924": _Rule(
         MISSING_OBJECT,
         "database",
         hint=(
-            "the role is not granted to the account, or does not exist. The plan read the "
-            "account before the run, so something changed it; run `user apply` again"
+            "the role is not granted to that account, or does not exist on this target; "
+            "DBA_ROLE_PRIVS shows what the account holds"
         ),
     ),
     "ORA-00959": _Rule(
         MISSING_OBJECT,
         "database",
         hint=(
-            "the tablespace does not exist on this target. The plan found it, so it was "
-            "dropped during the run; create it again, or change the config's tablespace"
+            "the tablespace does not exist on this target, or the session cannot see it; "
+            "check its name in DBA_TABLESPACES, or name one that exists"
         ),
     ),
     "ORA-02380": _Rule(
         MISSING_OBJECT,
         "database",
         hint=(
-            "the profile does not exist on this target. The plan found it, so it was "
-            "dropped during the run; sopuli never creates a profile (Q4), so create it "
-            "by hand or name one that exists"
+            "the profile does not exist on this target, or the session cannot see it; "
+            "sopuli never creates a profile (Q4), so create it by hand or name one "
+            "that exists"
         ),
     ),
     "ORA-01932": _Rule(

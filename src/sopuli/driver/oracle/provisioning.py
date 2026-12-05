@@ -179,11 +179,13 @@ def _maintained(cursor: Cursor, target: str) -> frozenset[str]:
 def observe(cursor: Cursor, account: str, *, target: str) -> Observed:
     """``account`` on this target, looked up by ``upper()``.
 
-    A missing account reads nothing more. ``target`` names the target in a
-    refusal.
+    ``ORACLE_MAINTAINED`` is read for a missing account too, so a release
+    without the column refuses a create as well (UC-4 §7.1). Nothing else is
+    read for a missing account. ``target`` names the target in a refusal.
     """
     name = account.upper()
     users = _rows(cursor, USER_QUERY, "DBA_USERS", name=name)
+    maintained = _maintained(cursor, target)
     if not users:
         return Observed(
             exists=False,
@@ -193,7 +195,7 @@ def observe(cursor: Cursor, account: str, *, target: str) -> Observed:
             temporary_tablespace=None,
             quotas=(),
             owns_segments=False,
-            maintained_roles=frozenset(),
+            maintained_roles=maintained,
             profile=None,
         )
     _, default_ts, temporary_ts, profile = users[0]
@@ -209,7 +211,7 @@ def observe(cursor: Cursor, account: str, *, target: str) -> Observed:
         temporary_tablespace=_text(temporary_ts),
         quotas=tuple(Quota(str(r[0]), _limit(r[1])) for r in quotas),
         owns_segments=bool(segments and segments[0][0]),
-        maintained_roles=_maintained(cursor, target),
+        maintained_roles=maintained,
         profile=_text(profile),
     )
 
@@ -230,8 +232,8 @@ def missing(
     """What the target lacks for the run, one name each, in a fixed order.
 
     ``roles`` are the roles the run would grant, as the config declares them,
-    and are upper-cased. ``revokes`` are those it would revoke, as the plan
-    names them, and are matched by ``upper()`` (:func:`_admin_problems`).
+    and are upper-cased. ``revokes`` are those it would revoke, in the held
+    spelling the plan carries, and are matched exactly (:func:`_admin_problems`).
     ``role_admin`` is whether
     the session holds ``GRANT ANY ROLE``; without it each of both needs
     ``ADMIN OPTION``.
@@ -292,50 +294,28 @@ def _admin_role_problem(cursor: Cursor, role: str) -> str | None:
     return None
 
 
-def held_spelling(cursor: Cursor, account: str, role: str) -> str:
-    """How the dictionary spells ``role`` among ``account``'s direct grants.
+def holds_role(cursor: Cursor, account: str, role: str) -> bool:
+    """Whether ``account`` still holds ``role`` directly, in that exact spelling.
 
-    The planner compares roles by ``upper()``, so a revoke's subject may not be
-    the spelling the account holds. A revoke names the held role as given. No
-    match, or two, is refused rather than guessed.
+    A revoke of a role the account no longer holds has nothing to do: the
+    target state is reached already.
     """
     rows = _rows(cursor, HELD_ROLES_QUERY, "DBA_ROLE_PRIVS", name=account)
-    matches = sorted({str(r[0]) for r in rows if str(r[0]).upper() == role.upper()})
-    if len(matches) == 1:
-        return matches[0]
-    if not matches:
-        raise DriverError(
-            f'role "{role}" is no longer granted to "{account}"',
-            hint="something changed the account after the plan read it; run `user apply` again",
-        )
-    raise DriverError(
-        f'"{account}" holds {len(matches)} roles named {role} in different cases: '
-        + ", ".join(matches),
-        hint="the tool compares names by upper() and cannot tell which to revoke; "
-        "revoke it by hand",
-    )
+    return any(str(r[0]) == role for r in rows)
 
 
 def _admin_problems(cursor: Cursor, *, grants: list[str], revokes: list[str]) -> list[str]:
     """Each role the run-as account cannot grant or revoke for want of ADMIN OPTION.
 
-    A grant names a declared role, upper-cased, so it needs that exact
-    spelling. A revoke subject comes from the plan, which compares roles by
-    ``upper()``, so it passes where exactly one admin-held role matches it that
-    way, and is refused as ambiguous where two do, as
-    :func:`held_spelling` refuses the revoke itself.
+    A grant names a declared role, upper-cased, and a revoke a held role, as
+    the dictionary spells it. Each needs ADMIN OPTION on that exact spelling. A
+    name held in two spellings never reaches here: the planner reports it as
+    ``AMBIGUOUS_ROLE`` and plans no action for it.
     """
     if not grants and not revokes:
         return []
     held = {str(r[0]) for r in _rows(cursor, ADMIN_OPTION_QUERY, "USER_ROLE_PRIVS")}
-    found = [f"role {role}: no ADMIN OPTION" for role in grants if role not in held]
-    for role in revokes:
-        matches = sorted(r for r in held if r.upper() == role.upper())
-        if not matches:
-            found.append(f"role {role}: no ADMIN OPTION")
-        elif len(matches) > 1:
-            found.append(f"role {role}: the name is ambiguous, it matches {' and '.join(matches)}")
-    return found
+    return [f"role {role}: no ADMIN OPTION" for role in [*grants, *revokes] if role not in held]
 
 
 #: The prefix of a quota attribute's subject, ``quota.<TABLESPACE>``.
@@ -347,8 +327,8 @@ def statement_for(action: Action, account: Identifier, *, scope: Scope) -> State
 
     A role to grant, a profile and a tablespace come from the config, and are
     upper-cased: the plan found them by that spelling (:func:`missing`). A role
-    to revoke comes from the dictionary and is used as given; the session first
-    finds the held spelling (:func:`held_spelling`). A ``create`` goes through
+    to revoke is the held spelling the plan carries from the read, and is used
+    as given. A ``create`` goes through
     :func:`~sopuli.driver.oracle.statements.create_user`, and a
     ``default_role`` step through
     :func:`~sopuli.driver.oracle.statements.default_roles` after a re-read, so

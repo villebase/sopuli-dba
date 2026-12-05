@@ -78,7 +78,7 @@ from sopuli.driver.oracle.errors import INSTALL_SCRIPT, from_error, statement_ti
 from sopuli.driver.oracle.grants import survey_grants
 from sopuli.driver.oracle.limits import resolve as resolve_limit
 from sopuli.driver.oracle.privileges import CDB_ROOT, audit
-from sopuli.driver.oracle.provisioning import held_spelling, statement_for
+from sopuli.driver.oracle.provisioning import holds_role, statement_for
 from sopuli.driver.oracle.provisioning import missing as missing_for_provisioning
 from sopuli.driver.oracle.provisioning import observe as observe_provisioned
 from sopuli.driver.oracle.rollover import alter_profile_ddl, is_enabled
@@ -785,7 +785,10 @@ class OracleSession(ClosesConnection):
         A ``default_role`` step, valued or conditional, re-reads the account
         first, so the list is the one the grants left
         (:func:`~sopuli.provision.default_roles_after`). Where that returns
-        nothing, no statement is issued and the step reports ``False``.
+        nothing, no statement is issued and the step reports ``False``. A
+        revoke names the role in the held spelling the plan carries. Where the
+        account no longer holds it, the target state is reached already, and
+        the step reports ``False`` with no statement.
         """
         if action.kind is ActionKind.CREATE:
             raise ValueError("a create goes through create_account")
@@ -807,8 +810,8 @@ class OracleSession(ClosesConnection):
             return True
         if action.kind is ActionKind.REVOKE:
             with traced_cursor(self.connection) as cursor:
-                held = held_spelling(cursor, spelling, action.subject)
-            action = replace(action, subject=held)
+                if not holds_role(cursor, spelling, action.subject):
+                    return False
         self._issue(statement_for(action, name, scope=self.scope()))
         return True
 

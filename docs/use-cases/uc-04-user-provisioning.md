@@ -173,6 +173,13 @@ the account would then leave the declared set. So the loader refuses, exit 9,
 an entry with `roles_exact: true` whose `role:` is not in its `roles`
 (open: #1744).
 
+**A `profile:` predicate keeps its own profile.** On an entry declared by
+`profile:`, a policy whose `account.profile` names another profile would move
+each admitted account off the profile that admits it, and so out of the
+declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
+from its policy's `account.profile` (open: #1744). The comparison is by
+`upper()`, as the profile names are compared elsewhere.
+
 The config schema gains these keys, including each product's block (§7), as
 optional keys, a minor bump
 (open: #1744).
@@ -183,19 +190,24 @@ optional keys, a minor bump
 
 **Selection.** `user apply` takes the selectors of `creds apply`: application,
 target, group and account. A selection may hold application accounts and
-personal accounts. A run that would change a personal account needs the
-account named with `--account`, as every `account` verb does (UC-2 §2). Without
-it the run is a usage error, exit 2.
+personal accounts. A run whose selection includes a `personal_accounts:`
+entry needs the account named with `--account`, as every `account` verb does
+(UC-2 §2), whatever the targets hold. So the rule is checked from the command
+line and the config alone, before anything connects. Without `--account` such
+a run is a usage error, exit 2.
 
 **The plan.** For each account and target, the plan lists what the run will do,
 in this order:
 
 1. `create`, where the account does not exist;
-2. a `grant` for each declared role the account lacks;
-3. a `revoke` for each role the config does not list, only with `roles_exact`;
-4. a `default role` change, where a declared role is granted but not in effect
+2. on SQL Server, a `create user` for each database in `mssql.databases` where
+   the login has no user yet, whether the login is new or already existed
+   (§7.5);
+3. a `grant` for each declared role the account lacks;
+4. a `revoke` for each role the config does not list, only with `roles_exact`;
+5. a `default role` change, where a declared role is granted but not in effect
    at logon;
-5. an `attribute` change for each attribute that differs on an existing
+6. an `attribute` change for each attribute that differs on an existing
    account.
 
 Or it lists nothing, where the account already matches the config. A new
@@ -224,23 +236,31 @@ expiry: that is UC-1's or UC-2's work. An attribute that would be a half-change
 on an account with data is reported and not changed. §7.1 has Oracle's case.
 
 **Plan-time refusals.** These refuse the whole run before anything changes on
-any target (invariant 4). The run exits 5, and the message names the target and
-what is missing:
+any target (invariant 4). The message names the target and what is missing.
+These exit 5, P5's code for a capability the target or driver does not
+have:
 
 - a declared role, profile or tablespace that the target does not have;
 - a run-as account that lacks a privilege the run needs on that target, such
   as the right to create an account, or to grant or revoke one of the roles
   the run would grant or revoke;
 - a declared role that guardrail check 4 refuses (below);
-- an application account to create whose vault document has no `current`
-  (§5.1);
-- a personal account to create where no unseen delivery method is allowed
-  (§5.2);
 - a selected target of a product on which `user apply` is not built, with
   `SOPULI-20006`. Nothing runs on any target, so a run never leaves one product
   set up and another not.
 
-§7 adds each product's own refusals.
+§7 adds each product's own refusals, which exit 5 too. Two refusals take the
+code an existing verb already uses for the same thing:
+
+- an application account to create whose vault document has no `current`
+  exits 1, P5's generic failure. `creds apply` reports a stage that holds
+  nothing as a failed account, not as a missing capability (UC-1 §5), and a
+  run where no account could be done exits 1;
+- a personal account to create where `delivery.method` is not permitted by
+  `safety.delivery.allowed_methods` exits 8, as `account reset-password`
+  refuses it: the file is right, and a safety setting says no. A
+  `delivery.method: manual` for a create exits 9, P5's "configuration invalid
+  — missing, unreadable, or refused by validation" (UC-4 §5.2).
 
 **`--dry-run`** connects, reads each account and plans. It changes nothing,
 delivers nothing, takes no lock and writes no record. It refuses what the real
@@ -330,8 +350,12 @@ undone goes last). Then the grants, then the record:
 3. grant the declared roles;
 4. write UC-2 §3.1's metadata record.
 
-The run takes UC-2 §3.3's lock before it connects, as a reset does, so a reset
-of the same account cannot run at the same time. The record is the one a reset
+The run takes UC-2 §3.3's lock for each account the plan will create, and only
+for those. Only the plan knows which accounts are missing, so the run takes
+the locks after the plan and before the first delivery, all of them before
+anything changes. A reset of the same account then cannot run at the same
+time. An existing personal account takes no lock: nothing is drawn for it. The
+record is the one a reset
 writes, so a later reset sees the account's history. Where no `reset_records:`
 block is configured, no record is written and no lock is taken, and the run
 warns at plan time, as a reset does (UC-2 §3.4).
@@ -344,13 +368,19 @@ drawn, delivered or recorded, and its password is untouched.
 ## 6. Order and failure
 
 Targets run one after another, sorted by name. On one target, the changes run
-in the plan's order (§4): create, grant, revoke, default role, attributes. Each
-statement commits on its own. There is no rollback across statements or across
-targets.
+in the plan's order (§4): create, database users on SQL Server, grant, revoke,
+default role, attributes. Each statement commits on its own. There is no
+rollback across statements or across targets.
 
 **A grant that fails after the create.** The account exists with fewer roles
 than declared. The result names each role that was not granted, and the
 account is not counted as set up. A second run grants the rest.
+
+**A database user that fails after the login is created, on SQL Server.** The
+login exists, and has no user in that database. The result names the
+database, and the account is not counted as set up. A second run sees the
+login, plans a `create user` for each database that still lacks one (§4), and
+grants the roles there.
 
 **A personal account.** The order of §5.2 decides what a failure leaves:
 
@@ -358,6 +388,7 @@ account is not counted as set up. A second run grants the rest.
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
 | the create, after the delivery | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
+| a database user, after the create, on SQL Server | the login, with its owner holding its password, and no user in that database | creates the missing users and grants their roles, and does not touch the password |
 | a grant, after the create | the account, with its owner holding its password, and fewer roles than declared | grants the rest, and does not touch the password |
 
 **A second run converges** (invariant 9). Every part of the target state is
@@ -369,11 +400,13 @@ only when the account is created, so a second run draws none.
 **Exit codes.** A run where every account matches the config at the end exits
 `0`. A run where some accounts are set up and some are not exits `4`, and the
 result names what is left. A run where no account could be set up exits `1`.
-A plan-time refusal exits `5` (§4). A run-as login that a target refuses
+A plan-time refusal exits `5`, except the two that §4 gives the codes of
+`creds apply` and `account reset-password`: `1` for a missing `current`, and
+`8` or `9` for the delivery method. A run-as login that a target refuses
 stops the run before any change, with exit `6`, P5's code for an
 authentication failure, as in `sql run`. A personal account's create that
-finds UC-2's lock held by another run exits `7`, before it connects, as a
-reset does (UC-2 §3.3). An abort, a declined confirmation or Ctrl-C exits
+finds UC-2's lock held by another run exits `7`, P5's "lock held by another
+process", after the plan and before anything changes (§5.2). An abort, a declined confirmation or Ctrl-C exits
 `8`, as for every verb.
 
 ---
@@ -431,6 +464,15 @@ default: the built-in roles under `roles_exact`, and the built-in and extra
 roles under add-only. So a kept role keeps its state. An account that has
 `CREATE SESSION` only through `CONNECT` can still log in.
 
+**A declared role that cannot be in effect at logon.** Oracle does not let a
+role that is enabled by a package (`IDENTIFIED USING`), or by the operating
+system or a directory (`IDENTIFIED EXTERNALLY` or `GLOBALLY`), be a default
+role, and a global role cannot be granted to a local user. The tool reads
+`DBA_ROLES.AUTHENTICATION_TYPE`, and refuses such a declared role at plan
+time, exit 5, naming the role and its type. On a release whose `DBA_ROLES`
+has no such column, the tool cannot tell, and refuses the declared roles at
+plan time rather than guess.
+
 **Never revoked by `roles_exact`.** The roles that
 `DBA_ROLES.ORACLE_MAINTAINED` marks `Y`, such as `CONNECT` and `RESOURCE`.
 Where the target's `DBA_ROLES` has no such column, the tool cannot tell a
@@ -470,8 +512,11 @@ profiles, so a policy with `account.profile` is refused by the absent
 
 **In effect at logon.** A member uses a role's privileges without `SET ROLE`
 only through an inherited membership. From 16 the tool grants a declared role
-`WITH INHERIT TRUE`, and counts a membership whose `inherit_option` is false as
-not in effect. On 13 to 15 a membership is inherited when the member role has
+`WITH INHERIT TRUE`. An existing membership in a declared role whose
+`inherit_option` is false is not in effect, so the plan refuses that account
+at plan time, exit 5, and names the membership. The tool does not grant it
+again: someone chose the option, and the config does not say otherwise. On
+13 to 15 a membership is inherited when the member role has
 the `INHERIT` attribute, which a role has by default. On those releases an
 existing account with `NOINHERIT` would never have a declared role in effect,
 so the plan refuses that account at plan time and names `NOINHERIT`. The tool
@@ -591,6 +636,11 @@ Each statement is a batch of its own, never inside `EXEC`. The server takes a
 HV3). What a server audit keeps of the create's text is not measured; for
 `ALTER LOGIN … HASHED` the audit's `BATCH_COMPLETED_GROUP` keeps the last half
 of the value's hex digits (unverified: uc4-mssql-create-text).
+
+A login that already exists may lack a user in a database the entry names,
+such as after a run where one `CREATE USER` failed. The plan then has a
+`create user` step for each such database (§4), and runs it whether or not the
+login was created in this run, so a second run converges.
 
 **The attributes.** `mssql.databases`: the databases in which the login gets a
 user. `roles` names database roles, and each is granted in each of these

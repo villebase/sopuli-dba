@@ -18,11 +18,11 @@ build issue. The umbrella issue is #1742. The Oracle parts are these:
 | Part | Issue |
 |---|---|
 | This document | #1743 |
-| The config keys `roles`, `roles_exact` and the Oracle creation attributes | built, in config schema 5.6 (#1744) |
+| The config keys `roles`, `roles_exact` and the Oracle creation attributes | built, in config schema 5.7 (#1744) |
 | The planner, which compares the config with an account and lists the changes | built (#1745) |
 | The Oracle statements and reads | built (#1746) |
-| The deliver-then-DDL step, shared with `account reset-password` | not built (open: #1747) |
-| `user apply` for application accounts on Oracle | built, in run schema 1.112 (#1748) |
+| The deliver-then-DDL step, shared with `account reset-password` | built (#1747) |
+| `user apply` for application accounts on Oracle | built, in run schema 1.114 (#1748) |
 | `user apply` for personal accounts on Oracle | not built (open: #1749) |
 
 Until personal accounts are built, `user apply` refuses a selection that holds
@@ -196,7 +196,7 @@ config that loads today keeps loading. The policy is the entry's `policy:`, or
 profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as
-optional keys, a minor bump. Schema 5.6 has `roles`, `roles_exact` and Oracle's
+optional keys, a minor bump. Schema 5.7 has `roles`, `roles_exact` and Oracle's
 three attributes. `../design/01-configuration.md` §3 has the key reference.
 
 ---
@@ -781,7 +781,7 @@ DBA's run-as account.
   per-target results that say what was created, granted, revoked and set. Each
   result lists the extra roles kept under add-only, the direct privileges
   found, and an attribute that was reported and not changed. This is run
-  schema 1.112, a minor bump, and a sample is checked against the schema
+  schema 1.114, a minor bump, and a sample is checked against the schema
   (invariant 12). `03-json-output.md` §3 has the state `CREATED`, the five
   action kinds and `results[].provision_findings`.
 - **A personal account's create** records the hand-over in

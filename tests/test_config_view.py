@@ -331,6 +331,48 @@ def test_a_binding_carries_its_external_secret_in_json(validator: Draft202012Val
     assert [f"{list(e.path)}: {e.message}" for e in validator.iter_errors(run.to_dict())] == []
 
 
+def _writing() -> dict[str, Any]:
+    """`DOCUMENT` with a `kubernetes:` block that names a Secret's key (C19)."""
+    application = {
+        **DOCUMENT["applications"][0],
+        "kubernetes": {
+            "context": "{env}-cluster",
+            "namespace": "acme-{tenant}",
+            "secret": "acme-db",
+            "key": "DB_PASSWORD",
+        },
+    }
+    return {**DOCUMENT, "applications": [application]}
+
+
+def test_the_resolved_view_shows_the_secret_key_only_where_one_is_named(config: Config) -> None:
+    assert "K8S SECRET KEY" not in render_text(PATHS, config, resolved=True)
+
+    text = render_text(PATHS, build_config(_writing()), resolved=True)
+
+    assert "K8S SECRET KEY" in text
+    assert "dev-cluster:acme-alpha/acme-db#DB_PASSWORD" in text
+    assert "EXTERNAL SECRET" not in text
+
+
+def test_a_binding_carries_its_secret_key_in_json(validator: Draft202012Validator) -> None:
+    document = _writing()
+    section = build_section(PATHS, build_config(document), document, resolved=True)
+
+    assert section["bindings"][0]["kubernetes_secret"] == {
+        "context": "dev-cluster",
+        "namespace": "acme-alpha",
+        "name": "acme-db",
+        "key": "DB_PASSWORD",
+    }
+    from sopuli.output.document import RunDocument, Summary
+
+    run = RunDocument.start("config.show")
+    run.config = section
+    run.finish(0, Summary(total=2, ok=2, changed=0, failed=0))
+    assert [f"{list(e.path)}: {e.message}" for e in validator.iter_errors(run.to_dict())] == []
+
+
 def test_bindings_are_grouped_under_the_application_that_owns_them(config: Config) -> None:
     assert "bindings: acme (1 account, 2 targets)" in render_text(PATHS, config, resolved=True)
 

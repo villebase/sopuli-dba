@@ -6,7 +6,7 @@ for text output that keep it consistent with both.
 `sopuli/output/` produces them, and CI validates the output against the
 published schemas.
 
-Schemas: [`../schemas/sopuli-run-1.112.schema.json`](../schemas/sopuli-run-1.112.schema.json),
+Schemas: [`../schemas/sopuli-run-1.114.schema.json`](../schemas/sopuli-run-1.114.schema.json),
 [`../schemas/sopuli-event-1.25.schema.json`](../schemas/sopuli-event-1.25.schema.json)
 Examples, each from a real run:
 [`../schemas/example-creds-check-drift.json`](../schemas/example-creds-check-drift.json),
@@ -2546,7 +2546,7 @@ or renaming one is major.
 `NO_RULE`, `UNDECLARED`, `PROFILE_MISSING`, `READ`, `COMMITTED`, `ROLLED_BACK`,
 `GUARD_FAILED`, `NOT_ATTEMPTED`, `CREATED`
 
-**`user apply` has one state of its own** (UC-4), from run schema 1.112:
+**`user apply` has one state of its own** (UC-4), from run schema 1.114:
 `CREATED`, an account the run created and then granted its declared roles. An
 account that already existed and matches the config at the end is `IN_SYNC`,
 and `changed` says whether the run issued a statement on it. A dry run reports
@@ -2629,11 +2629,11 @@ rotations in progress must not count these, and `check` correctly finds no
 **`action_kind`** — `none`, `generate`, `vault_write_pending`, `vault_promote`,
 `vault_rollback`, `password_set`, `rollover_start`, `rollover_finish`,
 `account_unlock`, `account_lock`, `password_expire`, `attribute_set`, `verify`,
-`sql_write`, `external_secret_refresh`, `create`, `grant`, `revoke`,
-`default_role`, `attribute`
+`sql_write`, `external_secret_refresh`, `kubernetes_secret_write`, `create`,
+`grant`, `revoke`, `default_role`, `attribute`
 
 `create`, `grant`, `revoke`, `default_role` and `attribute` (from run schema
-1.112) are `user apply`'s steps (UC-4 §4), in the order it runs them. A unit's
+1.114) are `user apply`'s steps (UC-4 §4), in the order it runs them. A unit's
 `plan.units[].intent` lists the kinds of the steps planned for that account
 once every account is read, and is `none` for an account that matches the
 config or that the guardrails turn away. Each step is also in
@@ -2665,6 +2665,23 @@ or an earlier call on the same context timed out. The detail says whether ESO
 took the request. The tool annotates each ExternalSecret
 once a run, after every promotion, so the rows of one ExternalSecret share one
 action. A failure is `SOPULI-W078`, and the exit code does not change.
+
+`kubernetes_secret_write` (from run schema 1.112) is `creds apply`'s and
+`creds rotate`'s write of `current` into the key of an existing Kubernetes
+Secret that an application's `kubernetes:` block names (C19,
+`01-configuration.md` §3). It is in the intent of each unit whose application
+names a key, and the unit's `kubernetes_secret` names it as `context`,
+`namespace`, `name` and `key`. In `results[]` it follows `vault_promote`.
+`creds apply` adds it to every row whose application names a key and whose
+`current` the run knows, promoted or not, because a later run repairs a key an
+earlier write missed; `creds rotate` adds it only to the rows of a promoted
+document. A row with no password read, such as one whose document was not
+found, gets none. `applied` is whether the key
+was written: false where it already held `current`, so a second run reports
+`changed: false`, and false where it was not written. A key that was written
+makes the row `changed: true`. The tool writes each key once a run, after
+every promotion, so the rows of one key share one action. A failure is
+`SOPULI-W079`, and the run exits 4 where it would have exited 0.
 
 The action list is a readable trace of the UC-1 §8 sequence. A completed rotation
 of one account on one target reads:
@@ -2809,7 +2826,9 @@ not contract and may improve.
 | `SOPULI-W076` | A SQL Server target is a replica of an Availability Group, and the group has a replica that no target of the run reached (#1538, decision 4; #1550). From run schema 1.106. A login and its password are each replica's own, so a password set on one replica is not set on another, and each replica has to be a target of its own (`02-mssql-privileges.md` §4). The replicas' names come from `sys.availability_replicas`, which the tool login reads with `ALTER ANY LOGIN` alone, and are compared by `upper()` with each reached SQL Server target's `SERVERPROPERTY('ServerName')`. A declared target that was down, or that `--select` left out, has no name the run read, so it is named too: the message says the run did not reach the replica, and asks for every replica declared and reached. Where the target's own `ServerName` is not among its replicas, as for a server renamed after its group was made, or where the replicas cannot be read, nothing is compared, and a note on the target says so. **One per target**, naming each replica not reached, from `doctor` only. A warning and not a refusal: a group whose other replicas are managed some other way is a site's choice. Printed in the text view |
 | `SOPULI-W077` | `creds apply` or `creds rotate` changed a SQL Server login that was locked out after failed logins (`LOCKED(TIMED)`), on a host that is not Linux, and the change ended the lockout (#1551). From run schema 1.107. The change sends the value with `CHECK_POLICY = OFF`, which unlocks the login and sets its `BadPasswordCount` to 0, and turning the policy on again keeps it unlocked (`02-mssql-privileges.md` §6.2, WP4). So the server no longer shows that somebody tried wrong passwords, and the warning says so. **One per account** whose change was sent, also where its confirmation failed after it; where the statement failed after it went out, the message says the change may have ended the lockout. `--dry-run` with the pre-flight, and `creds rotate --dry-run`, raise it for each locked-out login the run would change. A login a person disabled (`LOCKED`) is not changed, and gets none. Nor does one applied from `current`, which no change is sent for: it is reported `LOCKED`. Printed in the text view |
 | `SOPULI-W078` | `creds apply` or `creds rotate` promoted a document, and could not ask External Secrets Operator to refresh the ExternalSecret that an application's `kubernetes:` block names for it (C18, #1706). From run schema 1.110. The message names the ExternalSecret, its namespace and context, and what failed: `kubectl` not on `PATH`, a non-zero exit with kubectl's last line of error output, or no answer in 30 seconds. After a timeout, the other ExternalSecrets on that context are not tried, and each gets the warning with `not tried`, so an unreachable cluster costs one timeout. `creds rotate` also raises it, without running `kubectl`, for an ExternalSecret that reads a document whose read-back disagreed or failed (UC-1 §8 step 8, `SOPULI-W012`): ESO would copy whatever the vault serves. Either way ESO reads the vault again at its next `refreshInterval`, as it would without the block, so it is a warning and **the exit code does not change**. kubectl gets the operator's environment without the tool's own variables: every `SOPULI_*` and `VAULT_TOKEN`. **One per ExternalSecret**, however many rows it covers. Printed in the text view |
-| `SOPULI-W079` | `user apply` created an application account, or under `--dry-run` would create it, with the vault's `current` while the application's document has a `pending` staged (UC-4 §5.1). `creds apply` sets `pending` on the new account and confirms it, so the promotion still waits for every declared target (invariant 7). From run schema 1.112. On the account's `results[].warnings[]`, and printed in the text view. The exit code does not change |
+| `SOPULI-W079` | `creds apply` or `creds rotate` did not set the key of a Kubernetes Secret that an application's `kubernetes:` block names to the document's `current` (C19, #1704). From run schema 1.112. The message names the key, the Secret, its namespace and context, the accounts whose password it holds, and why: `kubectl` not on `PATH` when the write runs, a non-zero exit from `kubectl get` or `kubectl replace` with kubectl's last line of error output (a `Conflict` where the Secret changed between the read and the write), no answer in 30 seconds, a Secret without the key, an immutable Secret, or a key that holds a value the vault does not know for the account, such as a connection string. It is also raised without running `kubectl` where the document's promotion write failed, and on `creds rotate` where its read-back disagreed or failed. Any copy of a password the run knows for the account, as text, JSON-escaped or base64, and any of the Secret's `data` values, is replaced by `***` in kubectl's output before it is cut to length. A `replace` that does not finish in 30 seconds says the key may or may not have been written, because the server can take it before kubectl is stopped. The databases and the vault are not rolled back, and an application may still hold the old password, so **the run exits 4** where it would have exited 0. `creds apply` writes the key once the cause is fixed, while the key still holds the vault's `current` or `previous`; a key two failed writes behind holds a value the vault no longer has, and is set by hand. **One per key**, however many rows it covers. Printed in the text view |
+| `SOPULI-W080` | `creds apply` or `creds rotate` planned an ExternalSecret refresh (C18) or a Secret write (C19), and `kubectl` is not on `PATH` (#1711). From run schema 1.113. Raised while the plan is built, before any login or vault write. The message names every ExternalSecret ESO will not be asked to refresh and every key that will not be set. `creds apply` raises it for every selected ExternalSecret whatever the run then promotes, because which documents are promoted is known only under the lock; a scheduled `creds apply` that promotes nothing therefore raises it on each run until kubectl is installed. `creds rotate` counts only the accounts it will rotate, so one that `--max-age-days` leaves out is not named. A run that plans only refreshes goes on, and `SOPULI-W078` follows for each ExternalSecret after the promotion. A run that plans a Secret write is refused instead, with exit 5 and `error.category` `capability`, so this warning comes from its `--dry-run`. A warning: the exit code does not change. **One per run.** Printed in the text view |
+| `SOPULI-W081` | `user apply` created an application account, or under `--dry-run` would create it, with the vault's `current` while the application's document has a `pending` staged (UC-4 §5.1). `creds apply` sets `pending` on the new account and confirms it, so the promotion still waits for every declared target (invariant 7). From run schema 1.114. On the account's `results[].warnings[]`, and printed in the text view. The exit code does not change |
 
 `sopuli/diagnostics.py` is the registry. `tests/test_lock_view.py` asserts that
 nothing emits a code the registry does not describe.
@@ -2925,6 +2944,12 @@ sites `CLAUDE.md` invariant 2 lists:
 On `one_time_link` the password reaches `pysequoia` in the process, and only
 ciphertext goes to the Yopass server. That encryption is the method's store
 write, so it falls under site 1 (decided in #445).
+
+The key of a Kubernetes Secret that an application's `kubernetes:` block names
+gets the promoted password from `kubectl replace`, which reads the Secret on
+stdin. That call is the Secret's store write, so it falls under site 1 too
+(C19, #1704). The password is never on `kubectl`'s command line, and its
+output goes to pipes, not files.
 
 The tool also presents credentials to the services it calls: the vault login,
 the vault token on the wire, and a webhook URL ([C9](../decisions/log.md#c9)).

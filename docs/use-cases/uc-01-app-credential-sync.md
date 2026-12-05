@@ -758,6 +758,51 @@ databases and the vault are right, and ESO catches up at its next refresh. Each
 promoted row gets an `external_secret_refresh` action. `creds rotate` does the
 same after its promotion.
 
+**After the promotion: write the Secret's key** ([C19](../decisions/log.md#c19))
+
+Where there is no ESO, an application's `kubernetes:` block may name one key
+of an existing Kubernetes Secret instead (`01-configuration.md` §3). Once every
+promotion of the run is written, and while the run still holds its lock, the
+tool sets each such key to the document's `current`, once per key. Under the
+lock, so no other run can promote or roll back the document between this run's
+promotion and its write:
+
+1. `kubectl get secret <name> --output=json`;
+2. it changes `data.<key>` in memory;
+3. `kubectl replace --filename=-`, with the object on stdin. The object
+   carries its `resourceVersion`, so the write fails with `Conflict` if the
+   Secret changed in between.
+
+The write is convergent. A key that already holds `current` is not written,
+and its row reports `changed: false`. `creds apply` sets the key on every run,
+promoted or not, so a run after a failed write repairs it. `creds rotate`
+writes only after its own promotion.
+
+The tool never creates a Secret or a key, and it writes a key only where the
+key holds the password alone: the value it replaces must be empty, or the
+account's `current` or `previous` as the run read them. Any other value, such
+as a connection string, is left as it was. An immutable Secret is refused too.
+So a key one failed write behind is repaired by the next run, and a key two
+behind holds a value the vault no longer has, and is set by hand once.
+
+A key that was not written is `SOPULI-W079`. The databases and the vault are
+not rolled back, but the application may still hold the old password, so the
+run exits 4 where it would have exited 0. It is also raised, without running
+`kubectl`, where the promotion write failed, and on `creds rotate` where its
+read-back disagreed. Each row whose application names a key, and whose
+`current` the run knows, gets a `kubernetes_secret_write` action.
+
+**Before anything changes: look for `kubectl`** (#1711)
+
+Both kinds of block need `kubectl`, and the tool looks for it while it builds
+the plan. If it is not on `PATH`, a run with a Secret write is refused with
+exit 5, before the first login, because the write would otherwise fail after
+the promotion and leave the application on the old password. This is
+invariant 4's rule for a missing capability. A `--dry-run` with a Secret
+write, and any run whose blocks only name ExternalSecrets, get `SOPULI-W080`
+and go on. A real run then raises `SOPULI-W078` for each ExternalSecret after
+the promotion, as before, since C18's refresh never changes a run's outcome.
+
 These rules decide what `apply` does with each account:
 
 - **The database is asked before it is changed.** Invariant 9 makes `apply` a

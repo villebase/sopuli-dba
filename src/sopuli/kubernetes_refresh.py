@@ -165,13 +165,14 @@ def _refresh_one(run: Runner, argv: list[str], ref: ExternalSecretRef) -> Refres
             ref, f"kubectl could not be started: {error.strerror or error}", attempted=False
         )
     if completed.returncode != 0:
-        return Refresh(ref, f"kubectl exited {completed.returncode}: {_detail(completed)}")
+        detail = last_error_line(completed.stderr or "")
+        return Refresh(ref, f"kubectl exited {completed.returncode}: {detail}")
     return Refresh(ref)
 
 
-def _detail(completed: subprocess.CompletedProcess[str]) -> str:
+def last_error_line(stderr: str) -> str:
     """kubectl's last line of error output, which is where it says what failed."""
-    lines = [line.strip() for line in (completed.stderr or "").splitlines() if line.strip()]
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
     if not lines:
         return "no error output"
     last = lines[-1]

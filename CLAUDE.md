@@ -86,6 +86,9 @@ detail.
    ciphertext leaves. That call is its store write, as the vault write is (#445).
    `onepassword_share` passes the password to 1Password's SDK in the process,
    which writes it into an item. That call is its store write too (#446).
+   An application's `kubernetes:` block with `secret` and `key` passes the
+   promoted password to `kubectl replace` on stdin, inside the Secret it
+   writes. That call is the Secret's store write too (C19, #1704).
    `keyring set` passes the tool's own credential, such as a vault token, which
    the operator typed or piped in, to the OS keyring the tool reads it back
    from. No managed password takes that path (#1417).

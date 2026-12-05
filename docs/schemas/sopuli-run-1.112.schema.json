@@ -70,8 +70,7 @@
         "report.history",
         "keyring.set",
         "keyring.delete",
-        "sql.run",
-        "user.apply"
+        "sql.run"
       ]
     },
     "invocation": {
@@ -734,6 +733,31 @@
                   }
                 },
                 "description": "Added in 1.110: the ExternalSecret that `creds apply` and `creds rotate` ask External Secrets Operator to refresh after this binding's document is promoted, from the application's `kubernetes:` block (01-configuration.md 3, C18). Absent where the application has none."
+              },
+              "kubernetes_secret": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "context",
+                  "namespace",
+                  "name",
+                  "key"
+                ],
+                "properties": {
+                  "context": {
+                    "type": "string"
+                  },
+                  "namespace": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  }
+                },
+                "description": "Added in 1.112: the key of an existing Kubernetes Secret that `creds apply` and `creds rotate` set to this binding's `current`, from the application's `kubernetes:` block (01-configuration.md 3, C19). Absent where the application names none."
               }
             }
           }
@@ -960,6 +984,31 @@
                   }
                 },
                 "description": "`creds apply` and `creds rotate` only (added in 1.110): the ExternalSecret that External Secrets Operator is asked to refresh after this unit's document is promoted, from the application's `kubernetes:` block (C18). Absent where the application has none."
+              },
+              "kubernetes_secret": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "context",
+                  "namespace",
+                  "name",
+                  "key"
+                ],
+                "properties": {
+                  "context": {
+                    "type": "string"
+                  },
+                  "namespace": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "key": {
+                    "type": "string"
+                  }
+                },
+                "description": "`creds apply` and `creds rotate` only (added in 1.112): the key of an existing Kubernetes Secret that is set to `current` after this unit's document is promoted, from the application's `kubernetes:` block (C19). Absent where the application names none."
               }
             }
           }
@@ -1659,13 +1708,9 @@
         "verify",
         "sql_write",
         "external_secret_refresh",
-        "create",
-        "grant",
-        "revoke",
-        "default_role",
-        "attribute"
+        "kubernetes_secret_write"
       ],
-      "description": "`create`, `grant`, `revoke`, `default_role` and `attribute` (added in 1.112) are `user apply`'s steps (UC-4 §4), in the order it runs them: create the account with the vault's `current`, grant a declared role, revoke a role the config does not list under `roles_exact`, set the default roles, and change one attribute, such as the profile or a quota. The action's `detail` names the role or the attribute. `applied` is whether the run issued the statement: a `default_role` step re-reads the account after the grants and issues nothing where every declared role is already a default role, and a `revoke` of a role the account no longer holds issues nothing. A dry run issues nothing, so every step has `applied: false`. `external_secret_refresh` (added in 1.110) is `creds apply`'s and `creds rotate`'s request to External Secrets Operator, after a promotion, to refresh the ExternalSecret the application's `kubernetes:` block names (C18). `applied` is true once kubectl ran; the detail says whether it worked. `sql_write` (added in 1.109) is `sql run --write`'s one action on each target: run the statement, and commit it where its row count passes the guard (UC-3)."
+      "description": "`kubernetes_secret_write` (added in 1.112) is `creds apply`'s and `creds rotate`'s write of the promoted password into the key of an existing Kubernetes Secret that the application's `kubernetes:` block names (C19). `applied` is true where the key was written, and false where it already held `current` or was not written; the detail says which. `external_secret_refresh` (added in 1.110) is `creds apply`'s and `creds rotate`'s request to External Secrets Operator, after a promotion, to refresh the ExternalSecret the application's `kubernetes:` block names (C18). `applied` is true once kubectl ran; the detail says whether it worked. `sql_write` (added in 1.109) is `sql run --write`'s one action on each target: run the statement, and commit it where its row count passes the guard (UC-3)."
     },
     "state": {
       "type": "string",
@@ -1693,10 +1738,9 @@
         "COMMITTED",
         "ROLLED_BACK",
         "GUARD_FAILED",
-        "NOT_ATTEMPTED",
-        "CREATED"
+        "NOT_ATTEMPTED"
       ],
-      "description": "`CREATED` (added in 1.112) is `user apply`'s state for an account the run created, and whose declared roles it then granted (UC-4). An account that already existed and matches the config at the end is `IN_SYNC`, `changed` saying whether the run issued a statement; a dry run reports a missing account as `ACCOUNT_MISSING` and one it would change as `DRIFT`. `READ`, `COMMITTED`, `ROLLED_BACK`, `GUARD_FAILED` and `NOT_ATTEMPTED` (added in 1.109) are `sql run`'s states (UC-3): a read answered; a write was committed; a write was rolled back, on a dry run or because it changed no row; a write was rolled back because its row count failed the row guard; the target was not tried, because a real write stopped at an earlier target or an earlier target refused the password typed for the same user. `PROFILE_MISSING` (added in 1.86) is a `report accounts` result about a target, with `account` `-`: a profile that a `reports.accounts` rule or an application's policy expects on this target does not exist there. One result for the target, however many accounts are expected on it; it is a problem, and the run exits 3. `missing_profile` and `expected_by` say which profile and what expects it. `REPORT_OK`, `REPORT_PROBLEM`, `NOT_CHECKED`, `NO_RULE` and `UNDECLARED` (added in 1.82) are `report accounts`' states (UC-5 §3): every check had a rule, ran and passed; a check found a problem; a check could not run truthfully on this target; nothing in the file states a profile or a setting for the account; the file does not declare the account at all, which is information and never a problem. `VAULT_ONLY` (added in 1.20) is what `creds generate --promote` reports: the vault holds this password and no database has been asked. Distinct from `PENDING_APPLY`, which says a rotation is in flight — here there is none, and `creds apply` is what makes a database match. See `03-json-output.md` §3 for why none of the other values would have been true. `DECLARED` (added in 1.25) is `account list`'s ordinary row: the declaration matched this account and the database has it. It is not a claim about the password — that verb never asks — which is why it is a word of its own rather than `IN_SYNC`, and why an account the declaration names and the database does not have is `ACCOUNT_MISSING`, the value that already meant exactly that."
+      "description": "`READ`, `COMMITTED`, `ROLLED_BACK`, `GUARD_FAILED` and `NOT_ATTEMPTED` (added in 1.109) are `sql run`'s states (UC-3): a read answered; a write was committed; a write was rolled back, on a dry run or because it changed no row; a write was rolled back because its row count failed the row guard; the target was not tried, because a real write stopped at an earlier target or an earlier target refused the password typed for the same user. `PROFILE_MISSING` (added in 1.86) is a `report accounts` result about a target, with `account` `-`: a profile that a `reports.accounts` rule or an application's policy expects on this target does not exist there. One result for the target, however many accounts are expected on it; it is a problem, and the run exits 3. `missing_profile` and `expected_by` say which profile and what expects it. `REPORT_OK`, `REPORT_PROBLEM`, `NOT_CHECKED`, `NO_RULE` and `UNDECLARED` (added in 1.82) are `report accounts`' states (UC-5 §3): every check had a rule, ran and passed; a check found a problem; a check could not run truthfully on this target; nothing in the file states a profile or a setting for the account; the file does not declare the account at all, which is information and never a problem. `VAULT_ONLY` (added in 1.20) is what `creds generate --promote` reports: the vault holds this password and no database has been asked. Distinct from `PENDING_APPLY`, which says a rotation is in flight — here there is none, and `creds apply` is what makes a database match. See `03-json-output.md` §3 for why none of the other values would have been true. `DECLARED` (added in 1.25) is `account list`'s ordinary row: the declaration matched this account and the database has it. It is not a claim about the password — that verb never asks — which is why it is a word of its own rather than `IN_SYNC`, and why an account the declaration names and the database does not have is `ACCOUNT_MISSING`, the value that already meant exactly that."
     },
     "verification": {
       "type": "object",
@@ -2218,33 +2262,6 @@
         "outcome_unknown": {
           "type": "boolean",
           "description": "`sql run --write` (added in 1.109): `true` where the commit was sent and then failed, or the run was interrupted while the statement ran on a real write, so the change may have taken effect. From 1.111 also on MySQL and MariaDB where a rollback could not undo a change to a table without transactions (warning 1196), or a write lost its connection before any commit, so that warning could not be read, a dry run's result included: rows may have changed although nothing was committed. `changed` stays `false` there. The state is then `ERROR`. `false` on every other write result. Absent on a read."
-        },
-        "provision_findings": {
-          "type": "array",
-          "description": "`user apply` (added in 1.112, UC-4): what the run found on the account and did not change. `EXTRA_ROLE` is a role the config does not list, kept because the entry does not set `roles_exact`. `COMMON_ROLE_KEPT` is a role granted commonly (`CONTAINER=ALL`), which `roles_exact` cannot revoke from a PDB session. `DIRECT_PRIVILEGE` is a system privilege granted to the account directly, which the tool never revokes. `TABLESPACE_NOT_MOVED` is a default tablespace left as it is because the account owns segments. A built-in role is not listed. Absent where there is nothing to report.",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "code",
-              "subject"
-            ],
-            "properties": {
-              "code": {
-                "type": "string",
-                "enum": [
-                  "EXTRA_ROLE",
-                  "COMMON_ROLE_KEPT",
-                  "DIRECT_PRIVILEGE",
-                  "TABLESPACE_NOT_MOVED"
-                ]
-              },
-              "subject": {
-                "type": "string",
-                "description": "The role or the privilege as the database spells it, or the attribute, `default_tablespace`."
-              }
-            }
-          }
         }
       }
     },

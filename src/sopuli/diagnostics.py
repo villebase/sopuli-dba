@@ -640,10 +640,19 @@ LOCKOUT_ENDED = "SOPULI-W077"
 #: External Secrets Operator to refresh the ExternalSecret that reads it (C18).
 EXTERNAL_SECRET_NOT_REFRESHED = "SOPULI-W078"
 
+#: `creds apply` or `creds rotate` could not set the key of a Kubernetes Secret
+#: to the document's `current` (C19). The run exits 4.
+KUBERNETES_SECRET_NOT_WRITTEN = "SOPULI-W079"
+
+#: `creds apply` or `creds rotate` planned an ExternalSecret refresh or a
+#: Secret write, and `kubectl` is not on PATH (#1711). Raised while the plan is
+#: built. A run with a Secret write refuses instead; `--dry-run` warns.
+KUBECTL_NOT_FOUND = "SOPULI-W080"
+
 #: `user apply` created an account with `current` while the application's
 #: document has a `pending` staged, so `creds apply` must finish the rotation
 #: (UC-4 §5.1).
-CREATED_DURING_ROTATION = "SOPULI-W079"
+CREATED_DURING_ROTATION = "SOPULI-W081"
 
 #: The config layer's codes, such as ``SOPULI-W004`` and ``SOPULI-W072`` --
 #: imported above rather than defined here. They are raised in the config
@@ -958,6 +967,23 @@ WARNINGS: MappingProxyType[str, str] = MappingProxyType(
             "`creds rotate`'s read-back did not show the promoted password. ESO reads the "
             "vault again at its next `refreshInterval`. One per ExternalSecret. A warning: "
             "the exit code does not change."
+        ),
+        KUBERNETES_SECRET_NOT_WRITTEN: (
+            "`creds apply` or `creds rotate` could not set the key of a Kubernetes Secret "
+            "that an application's `kubernetes:` block names to the document's `current` "
+            "(C19): kubectl failed, the Secret or the key is absent, the key holds a value "
+            "the vault does not know, or the run held the write back. The database and the "
+            "vault are not rolled back. The application may still hold the old password, "
+            "so the run exits 4 where it would have exited 0. `creds apply` writes the key "
+            "once the cause is fixed. One per key."
+        ),
+        KUBECTL_NOT_FOUND: (
+            "`creds apply` or `creds rotate` planned an ExternalSecret refresh (C18) or a "
+            "Secret write (C19), and `kubectl` is not on PATH (#1711). Raised while the plan "
+            "is built, before anything changes. One per run, naming every ExternalSecret and "
+            "key. A run that plans only refreshes goes on, and W078 follows for each one. A "
+            "run that plans a Secret write is refused with exit 5 instead, and `--dry-run` "
+            "shows this warning."
         ),
         CONSTRAINTS_UNREAD: (
             "`creds generate` could not read a target's password constraints, so the "
@@ -1650,6 +1676,36 @@ def external_secret_not_refreshed(external_secret: str, reason: str) -> Diagnost
             "vault again at its next refreshInterval"
         ),
     )
+
+
+def kubernetes_secret_not_written(key: str, accounts: Sequence[str], reason: str) -> Diagnostic:
+    """`SOPULI-W079`: the key of a Kubernetes Secret was not set to `current`
+    (C19). ``key`` names it as :func:`sopuli.kubernetes_secret.describe` does,
+    ``accounts`` are the accounts whose password it holds, and ``reason`` is
+    what kubectl, the check of the key, or the run said."""
+    names = ", ".join(sorted(set(accounts)))
+    return Diagnostic(
+        level="warning",
+        code=KUBERNETES_SECRET_NOT_WRITTEN,
+        message=(
+            f"did not set {key} to the current password of {names}: {reason}. The database "
+            "and the vault were not rolled back, so the application may still hold the old "
+            "password. Run `creds apply` again once the cause is fixed"
+        ),
+    )
+
+
+def kubectl_not_found(refreshes: Sequence[str], writes: Sequence[str]) -> Diagnostic:
+    """`SOPULI-W080`: the plan needs `kubectl`, and it is not on PATH (#1711).
+    ``refreshes`` name the ExternalSecrets, and ``writes`` the Secret keys, as
+    the two ``describe`` functions do."""
+    parts = ["kubectl was not found on PATH."]
+    if refreshes:
+        parts.append(f"ESO will not be asked to refresh {', '.join(refreshes)}.")
+    if writes:
+        parts.append(f"These keys will not be set to `current`: {', '.join(writes)}.")
+    parts.append("Install kubectl, or put the directory that holds it on PATH.")
+    return Diagnostic(level="warning", code=KUBECTL_NOT_FOUND, message=" ".join(parts))
 
 
 def identity_unchecked(target: str, caveat: str) -> Diagnostic:

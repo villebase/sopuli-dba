@@ -81,21 +81,27 @@ class OracleOptions:
 
 @dataclass(frozen=True)
 class KubernetesOptions:
-    """An application's ``kubernetes:`` block, as written (C18).
+    """An application's ``kubernetes:`` block, as written (C18, C19).
 
     Each key may still hold §7 tokens, and each may be absent: an override can
     supply what the entry leaves out. :mod:`sopuli.config.kubernetes` merges
-    them key by key and requires all three once any is set.
+    them key by key. Once any key is set, ``context`` and ``namespace`` are
+    required, and either ``external_secret`` or both ``secret`` and ``key``.
     """
 
     context: str | None = None
     namespace: str | None = None
     external_secret: str | None = None
+    secret: str | None = None
+    key: str | None = None
 
     @property
     def is_empty(self) -> bool:
         """True when no key is set, which is what an absent block builds."""
-        return self.context is None and self.namespace is None and self.external_secret is None
+        return all(
+            value is None
+            for value in (self.context, self.namespace, self.external_secret, self.secret, self.key)
+        )
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,22 @@ class ExternalSecretRef:
     context: str
     namespace: str
     name: str
+
+
+@dataclass(frozen=True)
+class KubernetesSecretRef:
+    """The key of an existing Kubernetes Secret that one binding writes, with
+    every token expanded (C19).
+
+    An address, like :class:`Binding`'s ``secret``. ``creds apply`` and
+    ``creds rotate`` set ``data.<key>`` to the document's ``current`` once it
+    is promoted. The tool never creates the Secret or the key.
+    """
+
+    context: str
+    namespace: str
+    name: str
+    key: str
 
 
 @dataclass(frozen=True)
@@ -229,6 +251,7 @@ class Binding:
     vault: str | None = None
     policy: str | None = None
     external_secret: ExternalSecretRef | None = None
+    kubernetes_secret: KubernetesSecretRef | None = None
 
 
 # --------------------------------------------------------------- the estate ---

@@ -589,7 +589,7 @@ def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[st
     result = apply(write_config, json_out=True)
 
     loaded = document(result)
-    assert loaded["schema_version"] == "1.112"
+    assert loaded["schema_version"] == "1.114"
     assert loaded["command"] == "user.apply"
     beta = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
     assert beta["provision_findings"] == [
@@ -822,7 +822,7 @@ def test_a_skipped_account_does_not_refuse_the_run(
 def test_a_create_whose_grant_fails_still_says_run_creds_apply(
     write_config: WriteConfig, estate: dict[str, Any]
 ) -> None:
-    """SOPULI-W079 goes on every row whose create was issued."""
+    """SOPULI-W081 goes on every row whose create was issued."""
     seed(estate, "appdb-alpha", current=CURRENT, pending=PENDING)
     estate["sessions"]["appdb-alpha"] = ProvisionSession(
         "appdb-alpha",
@@ -833,7 +833,7 @@ def test_a_create_whose_grant_fails_still_says_run_creds_apply(
 
     (row,) = document(result)["results"]
     assert row["state"] == "ERROR"
-    assert [one["code"] for one in row["warnings"]] == ["SOPULI-W079"]
+    assert [one["code"] for one in row["warnings"]] == ["SOPULI-W081"]
 
 
 #: The predicate binds only `appdb-beta`, and `acme` only `appdb-alpha`.

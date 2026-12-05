@@ -17,7 +17,7 @@ The umbrella issue is #1742. The Oracle parts are these:
 | Part | Issue |
 |---|---|
 | This document | #1743 |
-| The config keys `roles`, `roles_exact` and the Oracle creation attributes | not built (open: #1744) |
+| The config keys `roles`, `roles_exact` and the Oracle creation attributes | built, in config schema 5.7 (#1744) |
 | The planner, which compares the config with an account and lists the changes | not built (open: #1745) |
 | The Oracle statements and reads | not built (open: #1746) |
 | The deliver-then-DDL step, shared with `account reset-password` | not built (open: #1747) |
@@ -115,7 +115,10 @@ account made each change.
 The existing entries gain keys. There is no third kind of account.
 
 The example below declares one application account and two personal accounts.
-None of these keys is built (open: #1744).
+The Oracle keys are built (#1744); the other products' keys are not. `roles`
+and `roles_exact` load on entries that bind Oracle targets only, until each
+product's build lifts that: an entry that binds another product's target is
+refused when the file loads, exit 9. An override may not empty `roles`.
 
 ```yaml
 applications:
@@ -170,19 +173,26 @@ could admit is reported `ACCOUNT_MISSING`, and is not created.
 **`roles_exact` keeps a `role:` predicate's own role.** On an entry declared
 by `role:`, `roles_exact` would revoke the role that admits the account, and
 the account would then leave the declared set. So the loader refuses, exit 9,
-an entry with `roles_exact: true` whose `role:` is not in its `roles`
-(open: #1744).
+an entry with `roles_exact: true` whose `role:` is not in its `roles`. An
+entry with `roles_exact: true` and no `roles` is refused first, as §3's key
+table says.
 
 **A `profile:` predicate keeps its own profile.** On an entry declared by
 `profile:`, a policy whose `account.profile` names another profile would move
 each admitted account off the profile that admits it, and so out of the
 declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
-from its policy's `account.profile` (open: #1744). The comparison is by
-`upper()`, as the profile names are compared elsewhere.
+from its policy's `account.profile`, where the entry is a `user apply` entry.
+A `user apply` entry is an entry that declares non-empty `roles` or any Oracle
+creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`). An
+entry with neither is not one: `user apply` neither grants roles to its
+accounts nor assigns them a profile, so the check leaves it alone and a UC-2
+config that loads today keeps loading. The policy is the entry's `policy:`, or
+`defaults.policy`. A policy with no `account.profile` does not conflict. The comparison is by `upper()`, as the
+profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as
-optional keys, a minor bump
-(open: #1744).
+optional keys, a minor bump. Schema 5.7 has `roles`, `roles_exact` and Oracle's
+three attributes. `../design/01-configuration.md` §3 has the key reference.
 
 ---
 

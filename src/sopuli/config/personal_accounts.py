@@ -27,7 +27,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from sopuli.config.applications import account_owners, build_target_selector
+from sopuli.config.applications import (
+    CREATION_KEYS,
+    account_owners,
+    build_oracle,
+    build_roles,
+    build_roles_exact,
+    build_target_selector,
+)
 from sopuli.config.errors import ROOT, ConfigError, KeyPath
 from sopuli.config.fields import (
     mapping,
@@ -36,9 +43,18 @@ from sopuli.config.fields import (
     sequence,
     string_list,
 )
-from sopuli.config.model import Application, PersonalAccountRule
+from sopuli.config.model import Application, Config, PersonalAccountRule
 
-PERSONAL_ACCOUNT_KEYS = ("accounts", "profile", "role", "targets", "policy")
+PERSONAL_ACCOUNT_KEYS = (
+    "accounts",
+    "profile",
+    "role",
+    "targets",
+    "policy",
+    "roles",
+    "roles_exact",
+    "oracle",
+)
 
 #: The three ways an entry says *which* accounts, of which it may use exactly
 #: one. Ordered as the reference documents them, since a message lists them.
@@ -90,13 +106,56 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
             hint="write one entry per rule; the section is a list",
         )
 
+    role = optional_string(entry, "role", at=at)
+    roles = build_roles(entry, at=at)
+    # Runs before the check below, so an empty `roles:` is refused as that.
+    roles_exact = build_roles_exact(entry, at=at)
+    if roles_exact and role is not None and role.upper() not in {r.upper() for r in roles}:
+        raise ConfigError(
+            f"`roles_exact: true` would revoke the role {role!r} that declares the entry",
+            at=at.key("roles_exact"),
+            hint=f"add {role!r} to `roles:`: without it the accounts would leave the declared set",
+        )
     return PersonalAccountRule(
         accounts=_build_accounts(entry, at=at) if "accounts" in entry else (),
         profile=optional_string(entry, "profile", at=at),
-        role=optional_string(entry, "role", at=at),
+        role=role,
         targets=build_target_selector(entry.get("targets"), at=at.key("targets")),
         policy=optional_string(entry, "policy", at=at),
+        roles=roles,
+        roles_exact=roles_exact,
+        oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=CREATION_KEYS),
     )
+
+
+def check_profile_predicates(config: Config) -> None:
+    """A `profile:` entry `user apply` acts on may not have a policy on another profile.
+
+    UC-4 §3. An entry that is not a `user apply` entry (see
+    ``PersonalAccountRule.is_user_apply_entry``) is not checked: a UC-2 config
+    that loads today keeps loading. The policy is the entry's `policy:`, else
+    `defaults.policy`, read from the file alone. A policy that sets no
+    `account.profile`, or a name `policies:` does not hold, has no conflict to
+    find here.
+    """
+    for index, rule in enumerate(config.personal_accounts):
+        # Only an entry `user apply` acts on is checked (UC-4 §3).
+        if rule.profile is None or not rule.is_user_apply_entry:
+            continue
+        name = rule.policy or config.defaults.policy
+        policy = next((p for p in config.policies if p.name == name), None)
+        profile = policy.account.profile if policy is not None else None
+        if profile is None or profile.upper() == rule.profile.upper():
+            continue
+        raise ConfigError(
+            f"`profile: {rule.profile}` conflicts with policy {name!r}, "
+            f"whose `account.profile` is {profile!r}",
+            at=ROOT.key("personal_accounts").index(index).key("profile"),
+            hint=(
+                "`user apply` would move the accounts the entry admits off its profile, and "
+                "out of the declared set. Use a policy whose profile matches, or none"
+            ),
+        )
 
 
 def _build_accounts(entry: dict[str, Any], *, at: KeyPath) -> tuple[str, ...]:

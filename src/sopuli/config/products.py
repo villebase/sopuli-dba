@@ -33,6 +33,7 @@ from sopuli.config.model import (
     Config,
     ConfigWarning,
     ExpandedTarget,
+    OracleOptions,
     Override,
     Target,
     TargetMssql,
@@ -529,6 +530,79 @@ def refuse_a_container_clause(
             "application of their own, or narrow this one's `targets:`"
         ),
     )
+
+
+def refuse_oracle_attributes(
+    expanded: ExpandedTarget, options: OracleOptions, *, who: str, at: KeyPath
+) -> None:
+    """Oracle's creation attributes (UC-4 §3) bind to Oracle targets only.
+
+    ``who`` starts the message ("the application 'acme'", "a personal account
+    rule") and ``at`` is where the entry's ``oracle:`` block is written. Refused
+    when the file loads, as an `oracle:` block on a target of another product
+    is: a tablespace there would load and do nothing.
+    """
+    product = _PRODUCTS[expanded.target.type]
+    key = options.first_creation_attribute()
+    if product.owner is None or key is None:
+        return
+    raise ConfigError(
+        f"{who} sets `oracle: {key}`, and binds to {product.name} target {expanded.name!r}",
+        at=at.key(key),
+        hint=(
+            "tablespaces and quotas are Oracle's. Move the Oracle targets to an entry of "
+            "their own, or narrow this one's `targets:`"
+        ),
+    )
+
+
+def refuse_roles(expanded: ExpandedTarget, *, key: str | None, who: str, at: KeyPath) -> None:
+    """`roles` and `roles_exact` (UC-4 §3) load on Oracle targets only.
+
+    ``key`` is the key the entry writes (``None`` where it writes none) and
+    ``at`` is the path of that key. Role names are compared by ``upper()``, and
+    PostgreSQL, MySQL and MariaDB role names are case-sensitive, so the keys
+    stay refused on those products until each one's `user apply` is built.
+    """
+    product = _PRODUCTS[expanded.target.type]
+    if product.owner is None or key is None:
+        return
+    raise ConfigError(
+        f"{who} sets `{key}`, and binds to {product.name} target {expanded.name!r}",
+        at=at,
+        hint=(
+            "`user apply` is built on Oracle only. Move the Oracle targets to an entry of "
+            "their own, or narrow this one's `targets:`"
+        ),
+    )
+
+
+def check_personal_oracle_attributes(config: Config) -> None:
+    """A `personal_accounts:` rule's `oracle:` attributes and `roles` reach Oracle only.
+
+    Personal accounts never become bindings, so :mod:`sopuli.config.bindings`
+    does not see them. Run after references are resolved, so the rule's
+    ``targets:`` names exist.
+    """
+    for index, rule in enumerate(config.personal_accounts):
+        where = ROOT.key("personal_accounts").index(index)
+        roles_key = "roles" if rule.roles else ("roles_exact" if rule.roles_exact else None)
+        if not rule.oracle.has_creation_attributes and roles_key is None:
+            continue
+        for expanded in select(config, rule.targets):
+            if roles_key is not None:
+                refuse_roles(
+                    expanded,
+                    key=roles_key,
+                    who="a personal account rule",
+                    at=where.key(roles_key),
+                )
+            refuse_oracle_attributes(
+                expanded,
+                rule.oracle,
+                who="a personal account rule",
+                at=where.key("oracle"),
+            )
 
 
 def named(application: Application) -> str:

@@ -216,7 +216,11 @@ in this order:
 3. a `grant` for each declared role the account lacks;
 4. a `revoke` for each role the config does not list, only with `roles_exact`;
 5. a `default role` change, where a declared role is granted but not in effect
-   at logon;
+   at logon. The step is checked after the grants, because the views cannot
+   show whether an account's default is `ALL`. So an account whose default is
+   `ALL` keeps `ALL`, and a dry run marks the step as depending on the grant.
+   An account whose default is `ALL EXCEPT` a declared role gets a fixed list,
+   so a role granted later is not a default role;
 6. an `attribute` change for each attribute that differs on an existing
    account.
 
@@ -232,8 +236,9 @@ must be a default role. On MySQL and MariaDB it must be a default role too.
 **Roles the config does not list.** By default `user apply` adds only. It
 grants the missing declared roles, and keeps every other role the account
 holds. The result lists each extra role it kept, as `report privileges`
-already shows them. With `roles_exact: true` it revokes the extra roles, with
-two limits:
+already shows them. It does not list the built-in roles, which are
+Oracle-maintained on Oracle. With `roles_exact: true` it revokes the extra
+roles, with two limits:
 
 - it never revokes a built-in role, such as Oracle's `CONNECT` or
   PostgreSQL's `pg_*` roles. §7 lists them for each product;
@@ -468,11 +473,15 @@ policy's `account.profile`. On an existing account:
 has `DEFAULT ROLE ALL`, Oracle's default, so each role granted to it is in
 effect. On an existing account the tool reads `DBA_ROLE_PRIVS.DEFAULT_ROLE`.
 Where a declared role is not a default role, the tool issues
-`ALTER USER … DEFAULT ROLE`. The statement replaces the whole default set, so
-it names the declared roles and every role the run keeps that is already
+`ALTER USER … DEFAULT ROLE`. It checks after the grants, so an account whose
+default is `ALL` keeps `ALL`. An account whose default is `ALL EXCEPT` a
+declared role gets a fixed list. The statement replaces the whole default set,
+so it names the declared roles and every role the run keeps that is already
 default: the built-in roles under `roles_exact`, and the built-in and extra
-roles under add-only. So a kept role keeps its state. An account that has
-`CREATE SESSION` only through `CONNECT` can still log in.
+roles under add-only. So a kept role keeps its state. A role granted commonly
+(`CONTAINER=ALL`) cannot be revoked from a PDB session, so `roles_exact` keeps
+it, reports it, and counts it as kept. An account that has `CREATE SESSION`
+only through `CONNECT` can still log in.
 
 **A declared role that cannot be in effect at logon.** Oracle does not let a
 role that is enabled by a package (`IDENTIFIED USING`), or by the operating

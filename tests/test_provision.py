@@ -1,0 +1,289 @@
+"""The pure planner for ``user apply`` (UC-4 §4, §7.1). No I/O, tier 0."""
+
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+from sopuli.config.model import Quota
+from sopuli.provision import (
+    Action,
+    ActionKind,
+    Desired,
+    Finding,
+    Observed,
+    RoleGrantState,
+    default_roles_after,
+    plan,
+    quota_bytes,
+)
+
+CREATE = Action(ActionKind.CREATE, "account", None)
+
+
+def _desired(**kw: object) -> Desired:
+    base: dict[str, object] = {
+        "roles": frozenset({"ACME_APP_ROLE"}),
+        "exact": False,
+        "profile": None,
+        "default_tablespace": None,
+        "temporary_tablespace": None,
+        "quotas": (),
+    }
+    base.update(kw)
+    return Desired(**base)  # type: ignore[arg-type]
+
+
+def _observed(**kw: object) -> Observed:
+    base: dict[str, object] = {
+        "exists": True,
+        "roles": (RoleGrantState("ACME_APP_ROLE", True),),
+        "direct_privileges": (),
+        "default_tablespace": None,
+        "temporary_tablespace": None,
+        "quotas": (),
+        "owns_segments": False,
+        "maintained_roles": frozenset({"CONNECT", "RESOURCE"}),
+        "profile": None,
+    }
+    base.update(kw)
+    return Observed(**base)  # type: ignore[arg-type]
+
+
+def test_missing_account_creates_then_grants() -> None:
+    desired = _desired(default_tablespace="acme_data", quotas=(Quota("acme_data", "unlimited"),))
+    observed = _observed(exists=False, roles=())
+    assert plan(desired, observed) == (
+        (CREATE, Action(ActionKind.GRANT, "ACME_APP_ROLE", None)),
+        (),
+    )
+
+
+def test_converged_account_plans_nothing() -> None:
+    assert plan(_desired(), _observed()) == ((), ())
+
+
+def test_case_insensitive_roles() -> None:
+    desired = _desired(roles=frozenset({"acme_app_role"}))
+    observed = _observed(roles=(RoleGrantState("acme_app_role", True),))
+    assert plan(desired, observed) == ((), ())
+
+
+def test_add_only_keeps_extra_and_reports() -> None:
+    observed = _observed(
+        roles=(RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("HAND_ROLE", True))
+    )
+    assert plan(_desired(), observed) == ((), (Finding("EXTRA_ROLE", "HAND_ROLE"),))
+
+
+def test_exact_revokes_hand_granted_only() -> None:
+    observed = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", True),
+            RoleGrantState("HAND_ROLE", False),
+            RoleGrantState("CONNECT", False),
+        )
+    )
+    assert plan(_desired(exact=True), observed) == (
+        (Action(ActionKind.REVOKE, "HAND_ROLE", None),),
+        (),
+    )
+
+
+def test_direct_privilege_reported_never_revoked() -> None:
+    observed = _observed(direct_privileges=("CREATE SESSION",))
+    expected = ((), (Finding("DIRECT_PRIVILEGE", "CREATE SESSION"),))
+    assert plan(_desired(), observed) == expected
+    assert plan(_desired(exact=True), observed) == expected
+
+
+def test_granted_not_default_plans_default_role() -> None:
+    observed = _observed(roles=(RoleGrantState("ACME_APP_ROLE", False),))
+    assert plan(_desired(), observed) == (
+        (Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE"),),
+        (),
+    )
+
+
+def test_default_role_keeps_extra_default_under_add_only() -> None:
+    observed = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", False),
+            RoleGrantState("HAND_ROLE", True),
+        )
+    )
+    assert plan(_desired(), observed) == (
+        (Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,HAND_ROLE"),),
+        (Finding("EXTRA_ROLE", "HAND_ROLE"),),
+    )
+
+
+def test_default_role_keeps_builtin_default_under_exact() -> None:
+    observed = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", False),
+            RoleGrantState("CONNECT", True),
+            RoleGrantState("HAND_ROLE", True),
+        )
+    )
+    assert plan(_desired(exact=True), observed) == (
+        (
+            Action(ActionKind.REVOKE, "HAND_ROLE", None),
+            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,CONNECT"),
+        ),
+        (),
+    )
+
+
+def test_existing_account_no_password_action() -> None:
+    desired = _desired(profile="acme_prof", default_tablespace="acme_data", exact=True)
+    observed = _observed(roles=(), profile="DEFAULT")
+    actions, _ = plan(desired, observed)
+    assert {a.kind for a in actions} <= set(ActionKind) - {ActionKind.CREATE}
+    assert all("password" not in a.subject.lower() for a in actions)
+
+
+def test_tablespace_change_with_segments_is_finding_not_action() -> None:
+    desired = _desired(default_tablespace="acme_data")
+    observed = _observed(default_tablespace="USERS", owns_segments=True)
+    assert plan(desired, observed) == (
+        (),
+        (Finding("TABLESPACE_NOT_MOVED", "default_tablespace"),),
+    )
+
+
+def test_tablespace_change_without_segments_is_attribute() -> None:
+    desired = _desired(default_tablespace="acme_data")
+    observed = _observed(default_tablespace="USERS")
+    assert plan(desired, observed) == (
+        (Action(ActionKind.ATTRIBUTE, "default_tablespace", "acme_data"),),
+        (),
+    )
+
+
+def test_quota_change_is_attribute() -> None:
+    desired = _desired(quotas=(Quota("acme_data", "unlimited"),))
+    observed = _observed(quotas=(Quota("ACME_DATA", "500M"),))
+    assert plan(desired, observed) == (
+        (Action(ActionKind.ATTRIBUTE, "quota.ACME_DATA", "unlimited"),),
+        (),
+    )
+
+
+def test_matching_quota_and_profile_plan_nothing() -> None:
+    desired = _desired(profile="acme_prof", quotas=(Quota("acme_data", "unlimited"),))
+    observed = _observed(profile="ACME_PROF", quotas=(Quota("ACME_DATA", "UNLIMITED"),))
+    assert plan(desired, observed) == ((), ())
+
+
+def test_new_grant_on_existing_account_default_role_is_conditional() -> None:
+    observed = _observed(roles=())
+    assert plan(_desired(), observed) == (
+        (
+            Action(ActionKind.GRANT, "ACME_APP_ROLE", None),
+            Action(ActionKind.DEFAULT_ROLE, "roles", None, conditional=True),
+        ),
+        (),
+    )
+
+
+def test_new_grant_and_held_not_default_plans_one_valued_action() -> None:
+    desired = _desired(roles=frozenset({"ACME_APP_ROLE", "ACME_B_ROLE"}))
+    observed = _observed(roles=(RoleGrantState("ACME_APP_ROLE", False),))
+    assert plan(desired, observed) == (
+        (
+            Action(ActionKind.GRANT, "ACME_B_ROLE", None),
+            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,ACME_B_ROLE"),
+        ),
+        (),
+    )
+
+
+def test_default_roles_after_none_when_grant_made_it_default() -> None:
+    reread = _observed(roles=(RoleGrantState("ACME_APP_ROLE", True),))
+    assert default_roles_after(_desired(), reread) is None
+
+
+def test_default_roles_after_list_mode_adds_new_role() -> None:
+    desired = _desired(roles=frozenset({"ACME_APP_ROLE", "ACME_B_ROLE"}))
+    reread = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", True),
+            RoleGrantState("ACME_B_ROLE", False),
+            RoleGrantState("HAND_ROLE", True),
+        )
+    )
+    assert default_roles_after(desired, reread) == "ACME_APP_ROLE,ACME_B_ROLE,HAND_ROLE"
+
+
+def test_default_roles_after_ignores_role_not_held() -> None:
+    assert default_roles_after(_desired(), _observed(roles=())) is None
+
+
+@pytest.mark.parametrize(
+    ("wanted", "have"),
+    [
+        ("1G", "1024M"),
+        ("500M", "524288000"),
+        ("unlimited", "-1"),
+        ("unlimited", "UNLIMITED"),
+    ],
+)
+def test_equal_quotas_converge(wanted: str, have: str) -> None:
+    desired = _desired(quotas=(Quota("acme_data", wanted),))
+    observed = _observed(quotas=(Quota("ACME_DATA", have),))
+    assert plan(desired, observed) == ((), ())
+
+
+def test_different_quota_plans_attribute() -> None:
+    desired = _desired(quotas=(Quota("acme_data", "1G"),))
+    observed = _observed(quotas=(Quota("ACME_DATA", "524288000"),))
+    assert plan(desired, observed) == (
+        (Action(ActionKind.ATTRIBUTE, "quota.ACME_DATA", "1G"),),
+        (),
+    )
+
+
+def test_quota_bytes() -> None:
+    assert quota_bytes("2K") == 2048
+    assert quota_bytes("1T") == 1024**4
+    assert quota_bytes("-1") is None
+    with pytest.raises(ValueError, match="not a quota limit"):
+        quota_bytes("lots")
+
+
+@pytest.mark.parametrize("wanted", ["0", "0M"])
+def test_zero_quota_converges_with_no_row(wanted: str) -> None:
+    desired = _desired(quotas=(Quota("acme_data", wanted),))
+    assert plan(desired, _observed(quotas=())) == ((), ())
+
+
+def test_exact_keeps_common_grant_as_finding() -> None:
+    observed = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", False),
+            RoleGrantState("COMMON_ROLE", True, common=True),
+            RoleGrantState("HAND_ROLE", False),
+        )
+    )
+    assert plan(_desired(exact=True), observed) == (
+        (
+            Action(ActionKind.REVOKE, "HAND_ROLE", None),
+            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,COMMON_ROLE"),
+        ),
+        (Finding("COMMON_ROLE_KEPT", "COMMON_ROLE"),),
+    )
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_duplicate_role_rows_merge_as_default(flip: bool) -> None:
+    rows = (RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("ACME_APP_ROLE", False))
+    observed = _observed(roles=rows[::-1] if flip else rows)
+    assert plan(_desired(), observed) == ((), ())
+    assert default_roles_after(_desired(), observed) is None
+
+
+def test_observed_requires_profile() -> None:
+    names = {f.name for f in dataclasses.fields(Observed) if f.default is dataclasses.MISSING}
+    assert "profile" in names

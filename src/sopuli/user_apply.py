@@ -1,14 +1,19 @@
-"""`sopuli user apply` for application accounts: plan, check, and run (UC-4).
+"""`sopuli user apply`: plan, check, and run (UC-4).
 
-The command line, the gates, the vault read and the output live in
-`sopuli.cli` and `sopuli.output.user_apply_view`. This module holds the work
-on one target, in two halves that never mix:
+The command line, the gates, the vault read, the delivery and the output live
+in `sopuli.cli` and `sopuli.output.user_apply_view`. This module holds the
+work on one target, in two halves that never mix:
 
 * :func:`plan_target` reads each account, plans it with
   :func:`sopuli.provision.plan`, and collects what refuses the run at plan
   time (UC-4 §4). It changes nothing;
 * :func:`apply_target` runs the planned steps on one target, in the plan's
   order, and reports each step and whether a statement was issued.
+
+An application account is created with the vault's `current` (UC-4 §5.1). A
+personal account is created with a password drawn and delivered first (§5.2):
+the caller passes the step that does that, so this module never reaches a
+delivery store.
 
 The run-as session does the work (UC-4 §2). The command refuses the whole run
 when any target has a plan-time problem, so :func:`apply_target` runs only
@@ -23,12 +28,25 @@ from typing import Any
 
 from sopuli.apply import attributes_for
 from sopuli.check import ACCOUNT_MISSING, DRIFT, ERROR, IN_SYNC
-from sopuli.config.model import Binding, Config, OracleOptions, declared_roles
+from sopuli.config import ExpandedTarget
+from sopuli.config.errors import ConfigError
+from sopuli.config.model import (
+    Binding,
+    Config,
+    OracleOptions,
+    PasswordPolicy,
+    PersonalAccountRule,
+    declared_roles,
+)
+from sopuli.config.products import account_matcher
 from sopuli.config.selection import select
+from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
 from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
 from sopuli.exit_codes import ExitCode
 from sopuli.output.document import Error
+from sopuli.passwords import ByteLimit, require_feasible
+from sopuli.personal import admits, bound_by_application, policy_named, rules_admitting, rules_for
 from sopuli.provision import (
     AMBIGUOUS_PROFILE,
     AMBIGUOUS_ROLE,
@@ -76,6 +94,74 @@ class NoCurrentPasswordError(StoreError):
     """
 
 
+class DeliveredNotCreatedError(Exception):
+    """A personal account's create that failed after its password was delivered.
+
+    The store then holds a value that logs in nowhere (UC-4 §6), and the next
+    run draws and delivers a new one. ``cause`` is what the create raised, and
+    ``receipt`` the delivery's, which says what it could not delete.
+    """
+
+    def __init__(self, cause: Exception, receipt: Receipt | None) -> None:
+        super().__init__(str(cause))
+        self.cause = cause
+        self.receipt = receipt
+
+
+#: What a create that failed after its delivery leaves (UC-4 §6).
+LOGS_IN_NOWHERE = (
+    "the new password was delivered, and it logs in nowhere: the next run draws "
+    "and delivers another"
+)
+
+#: Why a missing account that only a `profile:` or `role:` entry could admit
+#: is not created (UC-4 §3).
+PREDICATE_CREATES_NOTHING = (
+    "the account does not exist; only an entry that names it in `accounts:` creates "
+    "it, and a `profile:` or `role:` entry admits existing accounts only"
+)
+
+#: Why an existing account no `user apply` entry admits is left alone.
+NOT_ADMITTED = (
+    "no `personal_accounts:` entry with `roles` or Oracle attributes admits this "
+    "account here, so `user apply` does not change it"
+)
+
+
+@dataclass(frozen=True)
+class Delivered:
+    """A personal account's first password, handed over (UC-4 §5.2).
+
+    ``secret`` is the drawn password. It is kept only so that the record's
+    write can check that the record does not hold it (invariant 2), and it
+    renders as ``***``. ``receipt`` holds the retrieval credential, a
+    :class:`~sopuli.secrets.Secret` too.
+    """
+
+    method: str
+    receipt: Receipt | None
+    secret: Secret
+
+
+#: Draws, delivers, then creates one personal account on its target's
+#: session, and says what it handed over. Raises where either fails.
+PersonalCreate = Callable[[Any, "AccountPlan"], Delivered]
+
+
+@dataclass(frozen=True)
+class PersonalCandidate:
+    """An account named by `--account`, on a target where a personal entry
+    that `user apply` acts on could declare it.
+
+    ``named`` is the entry that names the account in ``accounts:``, the only
+    kind that can create it. ``None`` where only a predicate could admit it.
+    """
+
+    account: str
+    target: str
+    named: PersonalAccountRule | None
+
+
 @dataclass(frozen=True)
 class AccountPlan:
     """One account on one target: what it is, and what the run would do."""
@@ -87,6 +173,16 @@ class AccountPlan:
     findings: tuple[Finding, ...]
     #: Why the guardrails turn the account away, or ``None``.
     refusal: str | None = None
+    #: A `personal_accounts:` account (UC-4 §5.2). Its create draws a
+    #: password and delivers it, and nothing reads the vault.
+    personal: bool = False
+    #: Why a missing personal account is not created, or ``None``.
+    missing: str | None = None
+    #: The policy a personal create draws from, and the target's byte limit.
+    policy: PasswordPolicy | None = None
+    limit: ByteLimit | None = None
+    #: The delivery method a personal create hands its password over by.
+    delivery: str | None = None
 
     @property
     def creates(self) -> bool:
@@ -132,6 +228,17 @@ class AccountResult:
     #: The run was interrupted while the create was being issued, so the
     #: account may exist: ``results[].outcome_unknown``.
     outcome_unknown: bool = False
+    #: A personal account's first password, where the create succeeded: the
+    #: caller hands it over, notifies and records it after the account's
+    #: steps, whatever happened to its grants (UC-4 §6).
+    delivered: Delivered | None = None
+    #: Why a 1Password item a delivery shared could not be deleted
+    #: (SOPULI-W061). Not in the document.
+    left_behind: str | None = None
+    #: Why the reset record or the notification failed, set by the caller
+    #: (SOPULI-W025, SOPULI-W026). Not in the document.
+    record_error: Any = None
+    notify_error: str | None = None
 
     @property
     def created(self) -> bool:
@@ -169,6 +276,157 @@ def desired_for(config: Config, binding: Binding) -> Desired:
     )
 
 
+def desired_for_rule(
+    config: Config, rule: PersonalAccountRule, account: str, target: str
+) -> Desired:
+    """What one `personal_accounts:` entry declares for an account it admits.
+
+    The roles and the Oracle attributes are the entry's. The profile is its
+    policy's ``account.profile``, the entry's ``policy:`` or
+    ``defaults.policy`` (UC-4 §3).
+    """
+    binding = Binding(account=account, target=target, policy=rule.policy)
+    return Desired(
+        roles=frozenset(role.upper() for role in rule.roles),
+        exact=rule.roles_exact,
+        profile=attributes_for(config, binding).profile,
+        default_tablespace=rule.oracle.default_tablespace,
+        temporary_tablespace=rule.oracle.temporary_tablespace,
+        quotas=rule.oracle.quota,
+    )
+
+
+def personal_candidates(
+    config: Config, account: str, targets: Sequence[ExpandedTarget]
+) -> list[PersonalCandidate]:
+    """Where ``account`` could be a personal account `user apply` acts on.
+
+    ``config`` is the whole file, so an application that binds the account on
+    a target takes it there, whatever the selection (invariant 5, #1056). On
+    the others, a target counts where an entry with ``roles`` or Oracle
+    attributes names the account, or where such an entry is a predicate,
+    which only the target can answer. Pure: nothing is read.
+    """
+    found: list[PersonalCandidate] = []
+    for expanded in targets:
+        if bound_by_application(config, account, expanded.name) is not None:
+            continue
+        rules = [rule for rule in rules_for(config, expanded.name) if rule.is_user_apply_entry]
+        same = account_matcher(expanded.target.type)
+        named = next(
+            (rule for rule in rules if not rule.is_predicate and admits(rule, account, same=same)),
+            None,
+        )
+        if named is None and not any(rule.is_predicate for rule in rules):
+            continue
+        found.append(PersonalCandidate(account, expanded.name, named))
+    return found
+
+
+def _create_policy(
+    config: Config, rule: PersonalAccountRule, account: str, target: str
+) -> PasswordPolicy:
+    """The policy a personal account's first password is drawn from: the
+    entry's ``policy:``, then ``defaults.policy``. Refused, exit 9, where
+    neither names one."""
+    name = rule.policy or config.defaults.policy
+    policy = policy_named(config, name) if name is not None else None
+    if policy is None:
+        raise ConfigError(
+            f"no password policy for {account} on {target}, so its first password cannot be drawn",
+            hint=(
+                "name one on the `personal_accounts:` entry that declares it, or set "
+                "`defaults.policy:`"
+            ),
+        )
+    return policy
+
+
+def plan_personal(
+    session: Any,
+    config: Config,
+    candidate: PersonalCandidate,
+    target_type: str,
+) -> tuple[AccountPlan, list[str]]:
+    """Read and plan one personal account, and name what refuses the run.
+
+    A missing account is created only where an entry names it (UC-4 §3); the
+    policy it is drawn from must fit the target's byte limit, which is asked
+    without drawing (UC-2 §4.2). An existing one is planned with the one
+    entry with ``roles`` that admits it, and refused where two do. Nothing is
+    changed.
+    """
+    account, target = candidate.account, candidate.target
+    binding = Binding(account=account, target=target)
+    here = f"{target}: {account}"
+    nothing = Desired(frozenset(), False, None, None, None, ())
+    observed = session.observe_account(account)
+    if not observed.exists:
+        rule = candidate.named
+        if rule is None:
+            return AccountPlan(
+                binding,
+                nothing,
+                False,
+                (),
+                (),
+                personal=True,
+                missing=PREDICATE_CREATES_NOTHING,
+            ), []
+        desired = desired_for_rule(config, rule, account, target)
+        actions, findings = plan(desired, observed)
+        policy = _create_policy(config, rule, account, target)
+        limit = session.byte_limit()
+        require_feasible(policy, limit=limit, target=target)
+        problems = [
+            f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS
+        ]
+        problems += [f"{here}: {one}" for one in _lacks(session, desired, actions, exists=False)]
+        method = config.delivery.method if config.delivery is not None else None
+        return AccountPlan(
+            binding,
+            desired,
+            False,
+            actions,
+            findings,
+            personal=True,
+            policy=policy,
+            limit=limit,
+            delivery=method,
+        ), problems
+
+    state = session.describe_user(account)
+    admitting = (
+        ()
+        if state is None
+        else tuple(
+            rule
+            for rule in rules_admitting(
+                config, state.name, target, profile=state.profile, roles=state.roles
+            )
+            if rule.is_user_apply_entry
+        )
+    )
+    if not admitting:
+        return AccountPlan(binding, nothing, True, (), (), refusal=NOT_ADMITTED, personal=True), []
+    assert state is not None  # an entry admitted it, so it was read
+    desired = desired_for_rule(config, admitting[0], account, target)
+    actions, findings = plan(desired, observed)
+    refusal = _guardrails(session, account, target_type, frozenset({state.name}))
+    planned = AccountPlan(binding, desired, True, actions, findings, refusal=refusal, personal=True)
+    if refusal is not None:
+        return planned, []
+    problems = [f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS]
+    if len(admitting) > 1:
+        problems.append(
+            f"{here}: admitted by more than one entry that declares roles ("
+            + "; ".join(rule.label for rule in admitting)
+            + ")"
+        )
+    problems += [f"{here}: {one}" for one in _lacks(session, desired, actions, exists=True)]
+    return planned, problems
+
+
 def plan_target(
     session: Any,
     config: Config,
@@ -177,16 +435,20 @@ def plan_target(
     bindings: Sequence[Binding],
     *,
     declared: frozenset[str],
+    personal: Sequence[PersonalCandidate] = (),
 ) -> TargetPlan:
     """Read and plan every account on one target, and name what refuses the run.
 
     Each problem is one line, ``<target>: <account>: <what>``. Nothing is
     changed. An existing account is reviewed by the guardrails, which no flag
     waives here (UC-4 §4); one they turn away is planned with its refusal and
-    is not checked further.
+    is not checked further. ``personal`` are the personal accounts to plan
+    after the application accounts.
     """
     accounts: list[AccountPlan] = []
-    others, problems = _other_rules(session, config, target)
+    # A predicate's overlap with an application account is asked only where
+    # the target has one.
+    others, problems = _other_rules(session, config, target) if bindings else ({}, [])
     for binding in bindings:
         desired = desired_for(config, binding)
         observed = session.observe_account(binding.account)
@@ -213,6 +475,10 @@ def plan_target(
         problems += [
             f"{here}: {one}" for one in _lacks(session, desired, actions, exists=observed.exists)
         ]
+    for candidate in personal:
+        planned, found = plan_personal(session, config, candidate, target_type)
+        accounts.append(planned)
+        problems += found
     return TargetPlan(target, tuple(accounts), tuple(problems))
 
 
@@ -337,9 +603,12 @@ _VERBS = {
 }
 
 
-def _object(action: Action) -> str:
-    """What one step acts on, in words."""
+def _object(action: Action, delivery: str | None = None) -> str:
+    """What one step acts on, in words. ``delivery`` is a personal create's
+    method."""
     if action.kind is ActionKind.CREATE:
+        if delivery is not None:
+            return f"the account with a new password, delivered by `{delivery}`"
         return "the account with the vault's `current`"
     if action.kind is ActionKind.DEFAULT_ROLE:
         if action.conditional:
@@ -350,22 +619,23 @@ def _object(action: Action) -> str:
     return action.subject
 
 
-def step_detail(action: Action, *, done: bool = False) -> str:
+def step_detail(action: Action, *, done: bool = False, delivery: str | None = None) -> str:
     """One step in words: as the plan says it, or, with ``done``, as a step
-    the run issued says it. Also ``actions[].detail``."""
+    the run issued says it. ``delivery`` names a personal create's delivery
+    method. Also ``actions[].detail``."""
     plan_verb, done_verb = _VERBS[action.kind]
-    return f"{done_verb if done else plan_verb} {_object(action)}"
+    return f"{done_verb if done else plan_verb} {_object(action, delivery)}"
 
 
-def _outcome(action: Action, issued: bool) -> str:
+def _outcome(action: Action, issued: bool, delivery: str | None = None) -> str:
     """A step the run reached: what it did, or why it issued nothing."""
     if issued:
-        return step_detail(action, done=True)
+        return step_detail(action, done=True, delivery=delivery)
     if action.kind is ActionKind.DEFAULT_ROLE:
         return "the default roles already hold every declared role"
     if action.kind is ActionKind.REVOKE:
         return f"{action.subject} is no longer held"
-    return step_detail(action)
+    return step_detail(action, delivery=delivery)
 
 
 def apply_target(
@@ -376,24 +646,50 @@ def apply_target(
     preview: bool,
     finding: Finder,
     into: list[AccountResult],
+    create_personal: PersonalCreate | None = None,
 ) -> None:
     """Run each account's steps on one target, in the plan's order (UC-4 §6),
     appending each account's result to ``into``.
 
-    ``secrets`` maps an account to create, by ``upper()``, to the vault's
-    ``current``. Under ``preview`` nothing is issued, and the state says what
-    the run found: ``ACCOUNT_MISSING``, ``DRIFT`` or ``IN_SYNC``. A step that
-    fails stops that account's remaining steps; the result names each one not
-    done, and the next account goes on. An interrupt, such as Ctrl-C, appends
-    the interrupted account's result, with the steps done so far, before it
-    goes on: ``into`` is how the caller keeps what an interrupted run did.
+    ``secrets`` maps an application account to create, by ``upper()``, to
+    the vault's ``current``. ``create_personal`` creates a personal account:
+    it draws, delivers, then creates (§5.2). Under ``preview`` nothing is
+    issued, and the state says what the run found: ``ACCOUNT_MISSING``,
+    ``DRIFT`` or ``IN_SYNC``. A step that fails stops that account's
+    remaining steps; the result names each one not done, and the next account
+    goes on. An interrupt, such as Ctrl-C, appends the interrupted account's
+    result, with the steps done so far, before it goes on: ``into`` is how
+    the caller keeps what an interrupted run did.
     """
     for one in plans:
         into.append(
             _apply_account(
-                session, one, secrets=secrets, preview=preview, finding=finding, into=into
+                session,
+                one,
+                secrets=secrets,
+                preview=preview,
+                finding=finding,
+                into=into,
+                create_personal=create_personal,
             )
         )
+
+
+def _create(
+    session: Any,
+    one: AccountPlan,
+    secrets: Mapping[str, Secret],
+    create_personal: PersonalCreate | None,
+) -> Delivered | None:
+    """The create step: the vault's ``current`` for an application account,
+    and a drawn, delivered password for a personal one."""
+    if not one.personal:
+        account = one.binding.account
+        session.create_account(account, secrets[account.upper()], one.desired)
+        return None
+    if create_personal is None:
+        raise RuntimeError("a personal account's create was reached with no step to run it")
+    return create_personal(session, one)
 
 
 def _apply_account(
@@ -404,6 +700,7 @@ def _apply_account(
     preview: bool,
     finding: Finder,
     into: list[AccountResult],
+    create_personal: PersonalCreate | None = None,
 ) -> AccountResult:
     account, target = one.binding.account, one.binding.target
     if one.refusal is not None:
@@ -412,23 +709,35 @@ def _apply_account(
         return AccountResult(
             account, target, SKIPPED, False, [Step("none", one.refusal, False)], detail=one.refusal
         )
+    if one.missing is not None:
+        return AccountResult(account, target, ACCOUNT_MISSING, False, detail=one.missing)
+    how = one.delivery if one.personal else None
     if preview:
         state = ACCOUNT_MISSING if one.creates else DRIFT if one.actions else IN_SYNC
-        planned = [Step(a.kind.value, step_detail(a), False) for a in one.actions]
+        planned = [Step(a.kind.value, step_detail(a, delivery=how), False) for a in one.actions]
         return AccountResult(account, target, state, False, planned, one.findings)
 
     steps: list[Step] = []
+    delivered: Delivered | None = None
     for index, action in enumerate(one.actions):
         try:
             if action.kind is ActionKind.CREATE:
-                session.create_account(account, secrets[account.upper()], one.desired)
+                delivered = _create(session, one, secrets, create_personal)
                 issued = True
             else:
                 issued = session.apply_action(account, action, one.desired)
         except Exception as error:  # noqa: BLE001 -- the account's finding
-            reported = finding(error)
-            left = [step_detail(a) for a in one.actions[index:]]
-            steps += [Step(a.kind.value, step_detail(a), False) for a in one.actions[index:]]
+            undelivered = isinstance(error, DeliveredNotCreatedError)
+            cause = error.cause if isinstance(error, DeliveredNotCreatedError) else error
+            reported = finding(cause)
+            left = [step_detail(a, delivery=how) for a in one.actions[index:]]
+            steps += [
+                Step(a.kind.value, step_detail(a, delivery=how), False) for a in one.actions[index:]
+            ]
+            detail = f"{reported.message}; not done: {', '.join(left)}"
+            if undelivered:
+                detail = f"{detail}; {LOGS_IN_NOWHERE}"
+            receipt = error.receipt if isinstance(error, DeliveredNotCreatedError) else None
             return AccountResult(
                 account,
                 target,
@@ -436,22 +745,32 @@ def _apply_account(
                 any(step.applied for step in steps),
                 steps,
                 one.findings,
-                detail=f"{reported.message}; not done: {', '.join(left)}",
+                detail=detail,
                 error=reported,
                 # A refused create may still have carried the password over
                 # the connection (DriverError.password_sent).
                 password_sent=action.kind is ActionKind.CREATE
-                and bool(getattr(error, "password_sent", False)),
+                and bool(getattr(cause, "password_sent", False)),
+                # A grant that fails after the create leaves an account whose
+                # owner holds its password, so it is still handed over.
+                delivered=delivered,
+                left_behind=receipt.left_behind if receipt is not None else None,
             )
         except BaseException:
             # An interrupt while the create was being issued: the statement
             # may have run, so the account may exist.
             unknown = action.kind is ActionKind.CREATE
             rest = one.actions[index + 1 :] if unknown else one.actions[index:]
-            left = [step_detail(a) for a in rest]
+            left = [step_detail(a, delivery=how) for a in rest]
             if unknown:
-                steps.append(Step(action.kind.value, f"{step_detail(action)}: may have run", False))
-            steps += [Step(a.kind.value, step_detail(a), False) for a in rest]
+                steps.append(
+                    Step(
+                        action.kind.value,
+                        f"{step_detail(action, delivery=how)}: may have run",
+                        False,
+                    )
+                )
+            steps += [Step(a.kind.value, step_detail(a, delivery=how), False) for a in rest]
             said = "the run was interrupted"
             if unknown:
                 said += " while the account was being created, so it may exist"
@@ -471,13 +790,20 @@ def _apply_account(
                     ),
                     password_sent=unknown,
                     outcome_unknown=unknown,
+                    delivered=delivered,
                 )
             )
             raise
-        steps.append(Step(action.kind.value, _outcome(action, issued), issued))
+        steps.append(Step(action.kind.value, _outcome(action, issued, how), issued))
     state = CREATED if one.creates else IN_SYNC
     return AccountResult(
-        account, target, state, any(step.applied for step in steps), steps, one.findings
+        account,
+        target,
+        state,
+        any(step.applied for step in steps),
+        steps,
+        one.findings,
+        delivered=delivered,
     )
 
 

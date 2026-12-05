@@ -2303,7 +2303,8 @@ one), so neither describes the reset.
 never a value and never a destination. `manual` records the method and no
 location, because the seen path's destination is a person, by a route the tool
 did not carry. It is absent on a row that delivered nothing, which is every row
-a run refused.
+a run refused. `user apply` writes `delivered` and `handover` too, on a row
+whose personal account it created (UC-4 §5.2).
 
 **`handover`** describes a hand-over without being able to perform it: an
 object with `accessor` and `expires_at`. It is a separate object because
@@ -2659,6 +2660,13 @@ under add-only; `COMMON_ROLE_KEPT`, a common grant `roles_exact` cannot revoke
 from a PDB session; `DIRECT_PRIVILEGE`, a system privilege granted directly;
 and `TABLESPACE_NOT_MOVED`, a default tablespace left as it is because the
 account owns segments.
+
+A personal account's `create` detail names the delivery method its first
+password goes by, on a dry run too (UC-4 §5.2). A row whose personal account
+the run created has `delivered` and `handover`, as `account reset-password`'s
+row has them, whatever happened to its grants. The retrieval credential is
+printed after the table, or to stderr under a machine format, and is never in
+the document (§4).
 
 `sql_write` is the plan intent of `sql run --write` on each target (UC-3). It
 appears only in `plan.units[].intent`.

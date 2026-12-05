@@ -216,3 +216,126 @@ def test_a_run_as_account_without_alter_user_is_refused_at_plan_time_live(
     with estate.cursor() as cursor:
         cursor.execute("select count(*) from dba_role_privs where grantee = :1", [ACCOUNT])
         assert cursor.fetchone() == (0,)
+
+
+PERSONAL = "DEV_ALPHA"
+
+#: A personal account, delivered through a Vault wrapping token and recorded
+#: as UC-2 records a reset (UC-4 §5.2).
+PERSONAL_CONFIG = """version: 1
+defaults:
+  policy: standard
+  vault: vault-dev
+  run_as: {{ username: {run_as}, auth: {{ method: env, password_env: {run_as_env} }} }}
+vaults:
+  vault-dev:
+    type: hashicorp
+    addr: {addr}
+    mount: {mount}
+    kv_version: 2
+    auth: {{ method: token }}
+targets:
+  - name: free-pdb
+    type: oracle
+    environment: dev
+    dsn: "{dsn}"
+    admin: {{ username: {user}, auth: {{ method: env }} }}
+policies:
+  standard:
+    password:
+      length: 24
+      charset: alnum_safe
+      first_char: alpha
+      require: {{ upper: 1, lower: 1, digit: 1, special: 1 }}
+personal_accounts:
+  - accounts: [{account}]
+    roles: [{role}]
+delivery:
+  method: vault_wrapped
+  vault_wrapped:
+    ttl: 15m
+reset_records:
+  vault: vault-dev
+  prefix: sopuli/personal-resets
+"""
+
+
+def _token_in(text: str) -> str:
+    """The wrapping token out of what the operator was shown."""
+    found = [word for word in text.split() if word.startswith("hvs.")]
+    assert len(found) == 1, f"expected exactly one token in the output, got {found}"
+    return found[0]
+
+
+def test_user_apply_personal_vault_wrapped_live(
+    write_config: WriteConfig,
+    live_oracle: Environment,
+    vault_stack: Any,
+    private_mount: str,
+    estate: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """UC-4 §5.2 end to end: deliver, create, grant, record. The token
+    unwraps to the password, the owner logs in with it, and the declared role
+    is in effect in that session. A second run draws nothing and changes
+    nothing (invariant 9)."""
+    oracledb = pytest.importorskip("oracledb")
+    with contextlib.suppress(Exception):  # absent is the ordinary case
+        estate.cursor().execute(f"drop user {PERSONAL} cascade")
+    monkeypatch.setenv("VAULT_TOKEN", vault_stack.token)
+    path = write_config(
+        PERSONAL_CONFIG.format(
+            run_as=RUN_AS.lower(),
+            run_as_env=RUN_AS_ENV,
+            addr=vault_stack.addr,
+            mount=private_mount,
+            dsn=live_oracle.dsn,
+            user=USER,
+            account=PERSONAL.lower(),
+            role=ROLE.lower(),
+        )
+    )
+    try:
+        preview = sopuli(path, "user", "apply", "--account", PERSONAL.lower(), "--dry-run")
+        assert preview.exit_code == ExitCode.SUCCESS, preview.output
+        (planned,) = loaded(preview)["results"]
+        assert planned["state"] == "ACCOUNT_MISSING"
+        assert "vault_wrapped" in planned["actions"][0]["detail"]
+
+        first = sopuli(path, "user", "apply", "--account", PERSONAL.lower())
+        assert first.exit_code == ExitCode.SUCCESS, first.output
+        (row,) = loaded(first)["results"]
+        assert (row["state"], row["changed"], row["delivered"]) == (
+            "CREATED",
+            True,
+            "vault_wrapped",
+        )
+        assert "hvs." not in first.stdout, "the token reached the document"
+        answer = vault_stack.client.post(
+            "/v1/sys/wrapping/unwrap",
+            headers={"X-Vault-Token": _token_in(first.stderr)},
+            json={},
+        )
+        assert answer.status_code == 200, answer.text
+        password = answer.json()["data"]["password"]
+        assert password not in first.output
+
+        with (
+            oracledb.connect(user=PERSONAL, password=password, dsn=live_oracle.dsn) as owner,
+            owner.cursor() as cursor,
+        ):
+            cursor.execute("select role from session_roles")
+            assert (ROLE,) in cursor.fetchall()
+
+        with estate.cursor() as cursor:
+            cursor.execute("select account_status from dba_users where username = :1", [PERSONAL])
+            assert cursor.fetchone() == ("OPEN",), "the first password was expired"
+
+        second = sopuli(path, "user", "apply", "--account", PERSONAL.lower())
+        assert second.exit_code == ExitCode.SUCCESS, second.output
+        again = loaded(second)
+        assert [(one["state"], one["changed"]) for one in again["results"]] == [("IN_SYNC", False)]
+        assert "hvs." not in second.output
+    finally:
+        with contextlib.suppress(Exception):
+            estate.cursor().execute(f"drop user {PERSONAL} cascade")

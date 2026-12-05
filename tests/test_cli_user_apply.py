@@ -445,14 +445,15 @@ def test_refuses_an_account_two_rules_with_roles_admit(
     assert estate["sessions"]["appdb-alpha"].changes == []
 
 
-def test_refuses_a_personal_user_apply_entry_until_it_is_built(
+def test_a_personal_user_apply_entry_needs_the_account_named(
     write_config: WriteConfig, estate: dict[str, Any]
 ) -> None:
-    """Personal accounts are #1749. Refused from the config alone, exit 2."""
+    """UC-4 §4: a selection with a personal entry names its one account with
+    `--account`. Refused from the config alone, exit 2, naming the entry."""
     result = apply(write_config, config=PREDICATE)
 
     assert result.exit_code == ExitCode.USAGE, result.output
-    assert "personal" in result.output
+    assert "--account" in result.output
     assert "acme_hand_role" in result.output
     assert estate["opened"] == []
 
@@ -866,19 +867,23 @@ SPLIT = (
 )
 
 
-def test_a_predicate_refuses_account_only_where_the_account_lives(
+def test_a_named_account_is_an_application_s_where_one_binds_it(
     write_config: WriteConfig, estate: dict[str, Any]
 ) -> None:
-    """`--account` narrows the targets a predicate entry is judged on: it
-    could admit the named account only where an application binds it."""
+    """With `--account`, the application creates its account where it binds
+    it. On the predicate's own target the name is a personal account, which
+    the predicate creates nothing for (UC-4 §3)."""
     seed(estate, "appdb-alpha", current=CURRENT)
 
     everything = apply(write_config, config=SPLIT)
-    named = apply(write_config, "--account", ACCOUNT, config=SPLIT)
+    named = apply(write_config, "--account", ACCOUNT, config=SPLIT, json_out=True)
 
     assert everything.exit_code == ExitCode.USAGE, everything.output
     assert named.exit_code == ExitCode.SUCCESS, named.output
     assert estate["sessions"]["appdb-alpha"].created == [(ACCOUNT, CURRENT)]
+    states = {(row["target"], row["state"]) for row in document(named)["results"]}
+    assert states == {("appdb-alpha", "CREATED"), ("appdb-beta", "ACCOUNT_MISSING")}
+    assert estate["sessions"]["appdb-beta"].changes == []
 
 
 @pytest.mark.usefixtures("terminal")

@@ -10,10 +10,10 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle for application accounts, and not built for personal accounts or on any
-other product.** The build goes on with personal accounts on Oracle, then
-PostgreSQL. On MySQL, MariaDB and SQL Server UC-4 is specified only, and has no
-build issue. The umbrella issue is #1742. The Oracle parts are these:
+Oracle, for application and personal accounts, and not built on any other
+product.** The build goes on with PostgreSQL. On MySQL, MariaDB and SQL Server
+UC-4 is specified only, and has no build issue. The umbrella issue is #1742.
+The Oracle parts are these:
 
 | Part | Issue |
 |---|---|
@@ -23,14 +23,9 @@ build issue. The umbrella issue is #1742. The Oracle parts are these:
 | The Oracle statements and reads | built (#1746) |
 | The deliver-then-DDL step, shared with `account reset-password` | built (#1747) |
 | `user apply` for application accounts on Oracle | built, in run schema 1.114 (#1748) |
-| `user apply` for personal accounts on Oracle | not built (open: #1749) |
+| `user apply` for personal accounts on Oracle | built (#1749) |
 
-Until personal accounts are built, `user apply` refuses a selection that holds
-a `personal_accounts:` entry it would act on, a usage error, exit 2, and names
-the entries. `--application` selects application entries only. With
-`--account`, a `profile:` or `role:` entry counts only on a target where an
-application binds the named account. A target of another product refuses the
-whole run, exit 5 (§4).
+A target of another product refuses the whole run, exit 5 (§4).
 
 ---
 
@@ -208,8 +203,17 @@ target, group and account. A selection may hold application accounts and
 personal accounts. A run whose selection includes a `personal_accounts:`
 entry needs the account named with `--account`, as every `account` verb does
 (UC-2 §2), whatever the targets hold. So the rule is checked from the command
-line and the config alone, before anything connects. Without `--account` such
-a run is a usage error, exit 2.
+line and the config alone, before anything connects. Without `--account`, or
+with more than one, such a run is a usage error, exit 2. `--application`
+selects application entries only, so it needs no `--account`.
+
+The run reads the named account on each selected target where an entry with
+`roles` or an Oracle attribute could declare it. Where an application binds
+the name on a target, the application's entry decides there. Elsewhere, an
+entry that names the account in `accounts:` declares it, and creates it where
+it is missing. A `profile:` or `role:` entry declares an existing account it
+admits. An existing account that no such entry admits is `SKIPPED`, and
+nothing is changed on it.
 
 **The plan.** For each account and target, the plan lists what the run will do,
 in this order:
@@ -452,8 +456,8 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1 is built for application accounts. Everything else below is specified
-and not built. What a product's server does
+§7.1 is built, for application and personal accounts. Everything else below
+is specified and not built. What a product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.
 
@@ -784,8 +788,11 @@ DBA's run-as account.
   schema 1.114, a minor bump, and a sample is checked against the schema
   (invariant 12). `03-json-output.md` §3 has the state `CREATED`, the five
   action kinds and `results[].provision_findings`.
-- **A personal account's create** records the hand-over in
-  `results[].handover`, as an unseen reset does (UC-2 §6.3).
+- **A personal account's create** names the delivery method in
+  `results[].delivered` and records the hand-over in `results[].handover`, as
+  an unseen reset does (UC-2 §6.3). The text prints the retrieval credential
+  after the table; under `--output json` it goes to stderr, never into the
+  document. A dry run's `create` step names the method.
 
 ---
 

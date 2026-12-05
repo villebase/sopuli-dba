@@ -2839,7 +2839,11 @@ def _reset_events(one: _Reset, run: Invocation) -> None:
 
 
 def _reset_lock_manager(
-    run: Invocation, config: Config, selection: Selection
+    run: Invocation,
+    config: Config,
+    selection: Selection,
+    *,
+    command: str = "account reset-password",
 ) -> LockManager | None:
     """The manager UC-2 §3.3's lock is taken with, or ``None`` for no lock.
 
@@ -2869,7 +2873,7 @@ def _reset_lock_manager(
     return LockManager(
         stores={records.vault: _lockable(records.vault, config, {records.vault: journal})},
         correlation_id=run.document.correlation_id,
-        command="account reset-password",
+        command=command,
         selection=describe_selection(selection),
         break_expired=_break_expired(run),
         observer=_lock_events(run),
@@ -6957,17 +6961,25 @@ def user_apply_command(
     confirm: bool,
     run: Invocation,
 ) -> str:
-    """Create the declared application accounts that are missing, and grant their roles.
+    """Create the declared accounts that are missing, and grant their roles.
 
     On each selected target the command creates a declared account that does
-    not exist, with the vault's `current` password, and the default and
-    temporary tablespaces, quotas and profile the config declares. It grants
-    each declared role the account lacks and makes it a default role. With
-    `roles_exact: true` it revokes the roles the config does not list, never a
-    built-in role and never a privilege granted directly. It changes the
-    attributes of an existing account that differ, except a default
-    tablespace on an account that owns segments, which it reports. It never
-    changes a password and never writes the vault.
+    not exist, and the default and temporary tablespaces, quotas and profile
+    the config declares. An application account is created with the vault's
+    `current` password. A personal account is created only where an entry
+    names it in `accounts:`, with a new password delivered first by the
+    unseen method `delivery:` names, and not expired; the run then records it
+    as a reset is recorded. `delivery.method: manual` is refused for a
+    create, exit 9. A run that selects a personal entry names its one account
+    with `--account`.
+
+    It grants each declared role the account lacks and makes it a default
+    role. With `roles_exact: true` it revokes the roles the config does not
+    list, never a built-in role and never a privilege granted directly. It
+    changes the attributes of an existing account that differ, except a
+    default tablespace on an account that owns segments, which it reports. It
+    never changes an existing account's password and never writes the
+    vault's credentials.
 
     It connects as the account `run_as:` or `--as` names, which needs `CREATE
     USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for each role.
@@ -6979,9 +6991,10 @@ def user_apply_command(
     staged, the account is created with `current`, and `creds apply` finishes
     the rotation.
 
-    Running it twice changes nothing the second time. Exit 0 when every
-    account matches the config, 4 when some do and some do not, and 1 when
-    none does. Personal accounts are not built yet.
+    Running it twice changes nothing the second time, and draws no second
+    password. Exit 0 when every account matches the config, 4 when some do
+    and some do not, and 1 when none does. Exit 7 when another run holds the
+    lock on a personal account to create.
     """
     document = run.document
     action = "provisioning accounts"
@@ -6991,29 +7004,56 @@ def user_apply_command(
     run = _ask_once_per_login(run, as_user)
 
     selection = selected(selectors, targets, accounts, groups, applications)
-    refuse_unknown(run.config, selection)
-    _refuse_personal_user_apply(run.config, selection)
+    # UC-4 §4: a selection with a personal entry names its one account,
+    # decided from the command line and the config before anything connects.
+    named = _personal_account_named(run.config, selection)
+    selected_targets = _narrow(run.config, replace(selection, accounts=(), applications=()))
+    candidates = (
+        user_apply.personal_candidates(run.config, named, selected_targets.expanded_targets)
+        if named is not None
+        else []
+    )
+    # A name no application declares is a typo, unless a personal entry could
+    # declare it on a selected target.
+    refuse_unknown(run.config, replace(selection, accounts=()) if candidates else selection)
     config = _narrow(run.config, selection)
+    if candidates:
+        # The personal accounts' targets join the application accounts'
+        # (invariant 5: each candidate is the file's own entry's).
+        names = {one.name for one in config.expanded_targets} | {c.target for c in candidates}
+        config = replace(
+            config,
+            expanded_targets=tuple(
+                one for one in selected_targets.expanded_targets if one.name in names
+            ),
+        )
     document.selection = selection.as_json() or None
     config = binding_stores.complete(config, env=os.environ, estate=run.config)
-    run = _with_estate_safety(run, config)
+    # A personal account's target holds no binding, so every target the run
+    # reaches counts for the safety settings, as for the `account` verbs.
+    run = _with_estate_safety(run, config, every_target=bool(candidates))
     refuse_if_readonly(run.resolved, action=action, estate=config)
 
     bindings = list(config.bindings)
-    reached = _targets_of(config, bindings)
+    personal_on = {one.target for one in candidates}
+    reached = [
+        one
+        for one in config.expanded_targets
+        if one.name in personal_on or any(b.target == one.name for b in bindings)
+    ]
     _refuse_unbuilt(reached)
     refuse_run_as_unattended(
         reached, as_user, attended=run.prompt is not None, command="user apply"
     )
-    plan = plan_builder.build(config, intent=_user_apply_intent(config, bindings))
+    plan = _user_apply_plan(config, bindings, candidates)
     refuse_if_over_limit(run.resolved, plan.blast_radius, action=action)
     _record_plan(
         plan,
         run,
         noun="account",
-        confirmation_required=bool(bindings) and _asks_environments(plan, run),
+        confirmation_required=bool(plan.units) and _asks_environments(plan, run),
     )
-    if not bindings:
+    if not plan.units:
         document.finish(ExitCode.SUCCESS, Summary())
         return render_plan(plan, noun="account") + "\n\nnothing to apply"
     # The plan is complete only once every account is read, so it is shown
@@ -7039,8 +7079,16 @@ def user_apply_command(
     results: list[user_apply.AccountResult] = []
     # Each target a `CREATE USER` carried a password to, and how (SOPULI-W031).
     sent: list[tuple[str, Encryption]] = []
+    # What the run noted about a personal account's first password: SOPULI-W024
+    # at plan time, then W061, W025 and W026 after its target.
+    noted: list[Diagnostic] = []
+    # Each personal account's hand-over, rendered. **It holds the retrieval
+    # credential** (invariant 2, site 5): printed after the table, or to stderr
+    # under a machine format, and never put in the document.
+    shown: list[str] = []
+    handing: _PersonalHandover | None = None
     try:
-        plans = _plan_user_apply(connections, config, bindings, run)
+        plans = _plan_user_apply(connections, config, bindings, run, personal=candidates)
         secrets, notes = _user_apply_secrets(plans, config, run)
         planned = [one for each in plans.values() for one in each.accounts]
         # The plan again, with each unit's intent the steps planned for it, and
@@ -7051,59 +7099,106 @@ def user_apply_command(
         document.plan_text = "\n\n".join(
             [render_plan(plan, noun="account"), user_apply_view.render_steps(planned)]
         )
+        # The delivery's plan-time refusals (UC-4 §4, §5.2), before the
+        # question, for the personal accounts the plan will create.
+        handing = _personal_handover_gates(run, config, planned, reached, named)
+        if handing is not None and config.reset_records is None:
+            noted.append(no_reset_record())
+            document.diagnostics.append(noted[-1])
         # A question shows the plan with its steps, even where the plan as the
         # config gives it was shown before a password was typed. Without a
         # question, nothing prints it to stderr again.
         if demand is not None:
             document.plan_shown = False
         _ask_environments(plan, run, demand, action=action, noun="account")
+        create = None
+        if handing is not None:
+            # After the question, so an operator who answers no has not
+            # logged in to the delivery store (UC-2 §6.6, #1257).
+            handing = _open_personal_handover(run, config, handing, selection)
+            create = _personal_creator(config, handing)
+        manager = handing.manager if handing is not None else None
+        keys = handing.keys if handing is not None else []
         try:
-            for one in sorted(connections, key=lambda each: each.target.name):
-                name = one.target.name
-                if one.session is None:
-                    # Only a dry run gets here: a real run refused it above.
-                    error = one.error or Error(category="connectivity", message="not connected")
-                    on_target = [binding for binding in bindings if binding.target == name]
-                    results += [user_apply.failed_row(binding, error) for binding in on_target]
-                    continue
-                done: list[user_apply.AccountResult] = []
-                try:
-                    user_apply.apply_target(
-                        one.session,
-                        plans[name].accounts,
-                        secrets={a: value for (at, a), value in secrets.items() if at == name},
-                        preview=run.dry_run,
-                        finding=_finding,
-                        into=done,
-                    )
-                finally:
-                    # Before anything else, an interrupt included: a create
-                    # issued here sent a password over this connection.
-                    results += done
-                    if any(row.created or row.password_sent for row in done):
-                        sent.append((name, one.session.scope().encryption))
+            # UC-2 §3.3's lock on each account the plan will create, after the
+            # plan and before the first delivery (UC-4 §5.2). Exit 7 where
+            # another run holds one, and nothing has changed.
+            with manager.holding(keys) if manager is not None and keys else nullcontext():
+                for one in sorted(connections, key=lambda each: each.target.name):
+                    name = one.target.name
+                    if one.session is None:
+                        # Only a dry run gets here: a real run refused it above.
+                        error = one.error or Error(category="connectivity", message="not connected")
+                        on_target = [binding for binding in bindings if binding.target == name]
+                        on_target += [
+                            Binding(account=c.account, target=c.target)
+                            for c in candidates
+                            if c.target == name
+                        ]
+                        results += [user_apply.failed_row(binding, error) for binding in on_target]
+                        continue
+                    done: list[user_apply.AccountResult] = []
+                    try:
+                        user_apply.apply_target(
+                            one.session,
+                            plans[name].accounts,
+                            secrets={a: value for (at, a), value in secrets.items() if at == name},
+                            preview=run.dry_run,
+                            finding=_finding,
+                            into=done,
+                            create_personal=create,
+                        )
+                    finally:
+                        # Before anything else, an interrupt included: a create
+                        # issued here sent a password over this connection.
+                        results += done
+                        if any(row.created or row.password_sent for row in done):
+                            sent.append((name, one.session.scope().encryption))
+                        if handing is not None:
+                            shown += _finish_personal(done, run=run, config=config, handing=handing)
+        except LockDeniedError as denied:
+            if manager is not None:
+                _record_locks(document, manager, denied=denied)
+            raise
         except BaseException:
             # Ctrl-C part way: an account may already be created, so what was
             # done is kept on the document before the interrupt goes on, as
             # `sql run --write` keeps its outcomes.
+            if manager is not None:
+                _record_locks(document, manager)
             _note_rotations(results, notes)
             document.results = [user_apply_view.build_result(row) for row in results]
             document.summary = user_apply_view.summarise(results)
             document.diagnostics.extend(encryption_diagnostics(sent))
+            document.diagnostics.extend(_personal_notices(results))
+            if shown:
+                # The hand-overs already made: an owner's account exists, and
+                # nothing else carries its token.
+                _echo_err("\n\n".join(shown), run=run)
             raise
+        if manager is not None:
+            _record_locks(document, manager)
     finally:
         sql_run.close_all(connections)
 
     _note_rotations(results, notes)
     document.results = [user_apply_view.build_result(row) for row in results]
-    clear = encryption_diagnostics(sent)
-    document.diagnostics.extend(clear)
+    later = [*_personal_notices(results), *encryption_diagnostics(sent)]
+    document.diagnostics.extend(later)
+    noted.extend(later)
     document.finish(user_apply.exit_code(results), user_apply_view.summarise(results))
     told = render_notices(
-        [*sorted({note for row in results for note in row.notes}), *(one.message for one in clear)]
+        [*sorted({note for row in results for note in row.notes}), *(one.message for one in noted)]
     )
     body = user_apply_view.render(results, preview=run.dry_run)
-    return "\n".join([f"{document.plan_text}\n\n{body}", *told])
+    parts = [f"{document.plan_text}\n\n{body}", *told]
+    if shown and run.is_json:
+        # stdout carries the document, which has no property for a token, so
+        # the hand-over goes to stderr, as `account reset-password` sends it.
+        _echo_err("\n\n".join(shown), run=run)
+    elif shown:
+        parts += ["", "\n\n".join(shown)]
+    return "\n".join(parts)
 
 
 def _note_rotations(
@@ -7141,42 +7236,283 @@ def _with_planned_intent(
     return replace(plan, units=tuple(units))
 
 
-def _refuse_personal_user_apply(config: Config, selection: Selection) -> None:
-    """Refuse a selection that holds a `personal_accounts:` entry `user apply`
-    acts on: personal accounts are not built yet (#1749).
+def _personal_account_named(config: Config, selection: Selection) -> str | None:
+    """The one account `--account` names where the selection holds a
+    `personal_accounts:` entry `user apply` acts on, or ``None`` where it
+    holds none.
 
-    Decided from the command line and the config alone, before anything
-    connects (UC-4 §4). `--application` selects application entries only. A
-    named entry is left out where `--account` names none of its accounts. With
-    `--account`, a predicate entry counts only on a target where an application
-    binds the named account, since the predicate could admit it only there.
+    UC-4 §4: such a run names its account, one, as every `account` verb does
+    (UC-2 §2), whatever the targets hold. So it is decided from the command
+    line and the config alone, before anything connects, and a run without it
+    is a usage error, exit 2. `--application` selects application entries
+    only. An entry that names its accounts is left out where `--account`
+    names none of them; a `profile:` or `role:` entry counts on every
+    selected target it binds.
     """
     if selection.applications:
-        return
+        return None
     targets_only = replace(selection, accounts=(), applications=())
     on = {target.name for target in filter_estate(config, targets_only).expanded_targets}
-    lives = on
-    if selection.accounts:
-        narrowed = filter_estate(config, replace(selection, applications=()))
-        lives = {target.name for target in narrowed.expanded_targets}
     wanted = {account.upper() for account in selection.accounts}
     found = []
     for rule in config.personal_accounts:
         if not rule.is_user_apply_entry:
             continue
-        where = lives if rule.is_predicate else on
-        if not any(target.name in where for target in select_targets(config, rule.targets)):
+        if not any(target.name in on for target in select_targets(config, rule.targets)):
             continue
         if wanted and rule.accounts and not wanted & {name.upper() for name in rule.accounts}:
             continue
         found.append(rule.label)
-    if found:
+    if not found:
+        return None
+    if len(selection.accounts) != 1:
         raise click.UsageError(
             "the selection holds `personal_accounts:` entries that `user apply` acts on ("
             + "; ".join(found)
-            + "), and personal accounts are not built yet; select application accounts "
-            "with --application"
+            + "), so name the one account to set up with --account NAME, as every "
+            "`account` verb does; or select application accounts with --application"
         )
+    return selection.accounts[0]
+
+
+def _user_apply_plan(
+    config: Config,
+    bindings: Sequence[Binding],
+    candidates: Sequence[user_apply.PersonalCandidate],
+) -> plan_builder.Plan:
+    """The plan as the config gives it: a unit per application binding, then
+    one per personal account and target the run reads. The blast radius
+    counts both."""
+    intent = _user_apply_intent(config, bindings, candidates)
+    plan = plan_builder.build(config, intent=intent)
+    if not candidates:
+        return plan
+    pairs = [(one.account, one.target) for one in candidates]
+    personal = plan_builder.build_for_accounts(config, pairs, intent=intent)
+    every = plan_builder.build_for_accounts(
+        config, [(one.account, one.target) for one in bindings] + pairs, intent=intent
+    )
+    return replace(plan, units=(*plan.units, *personal.units), blast_radius=every.blast_radius)
+
+
+@dataclass(frozen=True)
+class _PersonalHandover:
+    """How a run hands over the first password of each personal account it
+    creates (UC-4 §5.2), proved usable before anything changed.
+
+    ``targets`` are the targets with an account to create, ``paths`` each
+    one's UC-2 §3.1 record, empty where no `reset_records:` is declared.
+    ``backends``, ``manager`` and ``keys`` are added after the question, and
+    stay empty under `--dry-run`, which delivers nothing and takes no lock.
+    """
+
+    account: str
+    delivery: Delivery
+    targets: Mapping[str, ExpandedTarget]
+    paths: Mapping[str, str]
+    channel: _NotifyChannel | None
+    onepassword_token: Secret | None
+    backends: Mapping[str, DeliveryBackend] = field(default_factory=dict)
+    manager: LockManager | None = None
+    keys: tuple[LockKey, ...] = ()
+
+
+def _personal_handover_gates(
+    run: Invocation,
+    config: Config,
+    planned: Sequence[user_apply.AccountPlan],
+    reached: Sequence[ExpandedTarget],
+    account: str | None,
+) -> _PersonalHandover | None:
+    """Refuse, before the question and before anything changes, a personal
+    create whose password could not be handed over (UC-4 §4, §5.2), and say
+    how it will be. ``None`` where the plan creates no personal account.
+
+    The refusals are `account reset-password`'s, in its order, `--dry-run`
+    included: no `delivery:`, or a method not built, exit 5; the seen path,
+    `manual`, exit 9, because a new account has no owner at the DBA's desk; a
+    method `safety.delivery.allowed_methods` does not permit, exit 8; then
+    each delivery store, the record paths, and the notify channel.
+    """
+    creating = {
+        one.binding.target
+        for one in planned
+        if one.personal and one.creates and one.refusal is None
+    }
+    if not creating or account is None:
+        return None
+    delivery = reset.deliverable(config.delivery)
+    if delivery.is_seen:
+        raise ConfigError(
+            f"`delivery.method: {delivery.method}` cannot hand over a new account's first "
+            f"password, and the run would create {account}",
+            at=ROOT.key("delivery").key("method"),
+            hint=(
+                "the seen path is for a person locked out of an existing account; a new "
+                "account's password goes by an unseen method (UC-4 §5.2). Name one under "
+                "`delivery:`, or create the account by hand"
+            ),
+        )
+    refuse_disallowed_method(run.resolved, delivery.method)
+    targets = [target for target in reached if target.name in creating]
+    _refuse_personal_delivery_store(config, delivery, targets)
+    token = _refuse_undeliverable(run, config, delivery, targets)
+    paths = _record_paths(config, account, targets)
+    channel = _notify_channel(delivery)
+    return _PersonalHandover(
+        account=account,
+        delivery=delivery,
+        targets={target.name: target for target in targets},
+        paths=paths,
+        channel=channel,
+        onepassword_token=token,
+    )
+
+
+def _open_personal_handover(
+    run: Invocation, config: Config, handing: _PersonalHandover, selection: Selection
+) -> _PersonalHandover:
+    """``handing`` with its delivery backends and its lock manager, opened
+    after the question (UC-2 §6.6, #1257). Under `--dry-run` there are no
+    backends and no manager.
+
+    A backend that takes the name the database stores is asked again on
+    that name, which on Oracle is the upper-case spelling the create gives.
+    """
+    targets = list(handing.targets.values())
+    backends = _delivery_backends(
+        run,
+        config,
+        handing.delivery,
+        targets,
+        account=handing.account,
+        onepassword_token=handing.onepassword_token,
+    )
+    stored = handing.account.upper()
+    for name, backend in backends.items():
+        if backend.stored_name and stored != handing.account:
+            backend.preflight(account=stored, target=name)
+    manager = _reset_lock_manager(run, config, selection, command="user apply")
+    keys = _reset_lock_keys(config, handing.account, targets) if manager is not None else []
+    return replace(handing, backends=backends, manager=manager, keys=tuple(keys))
+
+
+def _personal_creator(config: Config, handing: _PersonalHandover) -> user_apply.PersonalCreate:
+    """The create step of a personal account: draw, deliver, then `CREATE
+    USER` (UC-2 §6.4, UC-4 §5.2), through :func:`~sopuli.handover.deliver_then`.
+
+    The lock's fence is checked first, as a reset checks it before its
+    statements. A delivery that fails raises before the create, so nothing
+    is created. A create that fails after the delivery raises
+    :class:`~sopuli.user_apply.DeliveredNotCreatedError`: the store holds a
+    value that logs in nowhere.
+    """
+
+    def create(session: Any, one: user_apply.AccountPlan) -> user_apply.Delivered:
+        account, name = one.binding.account, one.binding.target
+        target = handing.targets[name]
+        key = _reset_lock_key(config, account, target)
+        if handing.manager is not None and key is not None:
+            handing.manager.check(key)
+        backend = handing.backends.get(name)
+        if backend is None or one.policy is None:
+            raise InternalFaultError(
+                f"the run has no delivery for {account} on {name}, so it cannot be created",
+                hint="this is a fault in sopuli: a personal create was planned without one",
+            )
+        drawn: list[Secret] = []
+        made: list[Receipt | None] = []
+
+        def ddl(secret: Secret) -> tuple[AccountChange, ...]:
+            drawn.append(secret)
+            session.create_account(account, secret, one.desired)
+            return ()
+
+        try:
+            deliver_then(
+                one.policy,
+                limit=one.limit,
+                target=target,
+                # Oracle stores the name the create gives in upper case.
+                account=account.upper() if backend.stored_name else account,
+                backend=backend,
+                ddl=ddl,
+                on_delivered=made.append,
+            )
+        except Exception as error:
+            if made:
+                raise user_apply.DeliveredNotCreatedError(error, made[0]) from error
+            raise
+        return user_apply.Delivered(
+            method=handing.delivery.method, receipt=made[0], secret=drawn[0]
+        )
+
+    return create
+
+
+def _finish_personal(
+    rows: Sequence[user_apply.AccountResult],
+    *,
+    run: Invocation,
+    config: Config,
+    handing: _PersonalHandover,
+) -> list[str]:
+    """After a target's steps: each personal account created there is
+    handed over, notified and recorded, in `account reset-password`'s order
+    (UC-2 §6.4), whatever happened to its grants. Returns the hand-overs,
+    rendered: **each holds a retrieval credential**, which only the caller
+    prints. The record says the password is not expired (UC-2 §4.1).
+
+    Never raises for the notification or the record: the account exists and
+    its owner can fetch its password, so each failure is a warning.
+    """
+    shown: list[str] = []
+    for row in rows:
+        delivered = row.delivered
+        if delivered is None:
+            continue
+        receipt = delivered.receipt
+        if receipt is not None:
+            rendered = render_handover(receipt, account=row.account, target=row.target)
+            if rendered is not None:
+                shown.append(rendered)
+            row.left_behind = receipt.left_behind
+        row.notify_error = _notify(
+            handing.channel,
+            account=row.account,
+            target=handing.targets[row.target],
+            receipt=receipt,
+        )
+        path = handing.paths.get(row.target)
+        if path is not None:
+            row.record_error = _write_reset_record(
+                run,
+                config,
+                path=path,
+                account=row.account,
+                target=row.target,
+                delivery=handing.delivery,
+                to=receipt.location if receipt is not None else None,
+                expired=False,
+                secret=delivered.secret,
+                token=receipt.token if receipt is not None else None,
+            )
+    return shown
+
+
+def _personal_notices(results: Sequence[user_apply.AccountResult]) -> list[Diagnostic]:
+    """What a personal create could not finish, as `account reset-password`
+    reports it: a 1Password item left behind (SOPULI-W061), a record not
+    written (W025), and a notification not sent (W026)."""
+    notes: list[Diagnostic] = []
+    for row in results:
+        if row.left_behind is not None:
+            notes.append(handover_left_behind(row.account, row.target, row.left_behind))
+        if row.record_error is not None:
+            notes.append(reset_record_unwritten(row.record_error.path, row.record_error.reason))
+        if row.notify_error is not None:
+            notes.append(notification_unsent(row.account, row.target, row.notify_error))
+    return notes
 
 
 def _refuse_unbuilt(reached: Sequence[ExpandedTarget]) -> None:
@@ -7192,9 +7528,17 @@ def _refuse_unbuilt(reached: Sequence[ExpandedTarget]) -> None:
             ) from error
 
 
-def _user_apply_intent(config: Config, bindings: Sequence[Binding]) -> list[str]:
+def _user_apply_intent(
+    config: Config,
+    bindings: Sequence[Binding],
+    candidates: Sequence[user_apply.PersonalCandidate] = (),
+) -> list[str]:
     """What `user apply` may do to each account; ``revoke`` only under `roles_exact`."""
     exact = any(user_apply.desired_for(config, binding).exact for binding in bindings)
+    if candidates:
+        exact = exact or any(
+            rule.roles_exact for rule in config.personal_accounts if rule.is_user_apply_entry
+        )
     return ["create", "grant", *(["revoke"] if exact else []), "default_role", "attribute"]
 
 
@@ -7203,9 +7547,12 @@ def _plan_user_apply(
     config: Config,
     bindings: Sequence[Binding],
     run: Invocation,
+    *,
+    personal: Sequence[user_apply.PersonalCandidate] = (),
 ) -> dict[str, user_apply.TargetPlan]:
     """Read and plan every account on every connected target, and refuse the
-    whole run on any plan-time problem (UC-4 §4).
+    whole run on any plan-time problem (UC-4 §4). ``personal`` are the
+    personal accounts to read, each on its own target.
 
     A run-as login a target refuses stops the run here, exit 6, before any
     change (UC-4 §6). A target that could not be reached refuses a real run,
@@ -7245,6 +7592,7 @@ def _plan_user_apply(
             one.target.target.type,
             [binding for binding in bindings if binding.target == name],
             declared=declared,
+            personal=[one for one in personal if one.target == name],
         )
     user_apply.refuse_problems(list(plans.values()))
     for one in connections:
@@ -7263,18 +7611,18 @@ def _plan_user_apply(
 def _user_apply_secrets(
     plans: Mapping[str, user_apply.TargetPlan], config: Config, run: Invocation
 ) -> tuple[dict[tuple[str, str], Secret], dict[tuple[str, str], str]]:
-    """The vault's `current` for each account to create, and a note for each
-    one whose application has a `pending` staged (UC-4 §5.1).
+    """The vault's `current` for each application account to create, and a
+    note for each one whose application has a `pending` staged (UC-4 §5.1).
 
     Keyed by target and account, ``upper()``. The vault is read, never
     written, and nothing is locked. An account with no `current` refuses the
-    whole run, exit 1.
+    whole run, exit 1. A personal account reads nothing here (§5.2).
     """
     creating = [
         one.binding
         for plan in plans.values()
         for one in plan.accounts
-        if one.creates and one.refusal is None
+        if one.creates and one.refusal is None and not one.personal
     ]
     if not creating:
         return {}, {}

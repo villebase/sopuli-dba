@@ -2,7 +2,9 @@
 
 The decisions are in :mod:`sopuli.user_apply`; this module only shows them.
 Nothing here can show a password: a result holds the steps' words, and the
-create's step says which vault stage it used, never the value.
+create's step says which vault stage or delivery method it used, never the
+value. A personal account's retrieval credential is printed by the command,
+never put in the document.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from typing import Any
 from sopuli.diagnostics import CREATED_DURING_ROTATION
 from sopuli.output.document import Diagnostic, Summary
 from sopuli.output.palette import Role, paint, state_cell
+from sopuli.output.reset_view import handover_entry
 from sopuli.output.table import Column, render_table
 from sopuli.provision import Finding
 from sopuli.user_apply import AccountPlan, AccountResult, step_detail
@@ -69,6 +72,12 @@ def build_result(one: AccountResult) -> dict[str, Any]:
             ).to_dict()
             for note in one.notes
         ]
+    if one.delivered is not None:
+        # A personal account's first password (UC-4 §5.2): the method, and
+        # what an auditor can act on about the hand-over. Never the token.
+        entry["delivered"] = one.delivered.method
+        if one.delivered.receipt is not None:
+            entry["handover"] = handover_entry(one.delivered.receipt.reported())
     if one.error is not None:
         entry["error"] = one.error.to_dict()
     if one.outcome_unknown:
@@ -103,7 +112,11 @@ def render_steps(plans: Sequence[AccountPlan]) -> str:
         if one.refusal is not None:
             rows.append([account, target, f"turned away: {one.refusal}"])
             continue
-        steps = [step_detail(action) for action in one.actions]
+        if one.missing is not None:
+            rows.append([account, target, one.missing])
+            continue
+        how = one.delivery if one.personal else None
+        steps = [step_detail(action, delivery=how) for action in one.actions]
         steps += [found(finding) for finding in one.findings]
         rows += [[account, target, step] for step in steps or ["nothing to change"]]
     columns = [Column("ACCOUNT", _ACCOUNT), Column("TARGET", _TARGET), Column("STEP")]

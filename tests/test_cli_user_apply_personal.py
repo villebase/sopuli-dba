@@ -1,0 +1,513 @@
+"""`sopuli user apply` for personal accounts on Oracle, on fake sessions (UC-4 §5.2).
+
+Tier 0. `test_cli_user_apply.py` pins the application path and the gates the
+two paths share. Here: `--account`, the predicate that creates nothing, the
+order deliver, create, grant, record, what each failure leaves, the lock, and
+what a dry run does not do. The delivery is a fake backend, the journal a
+:class:`~sopuli.store.MemoryStore`.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from click.testing import CliRunner, Result
+from jsonschema import Draft202012Validator
+
+from conftest import WriteConfig
+from sopuli.cli import cli
+from sopuli.clock import utc_now
+from sopuli.config.model import ResetRecords
+from sopuli.delivery import Receipt
+from sopuli.driver.protocol import DriverError, UserState
+from sopuli.exit_codes import ExitCode
+from sopuli.lock import Holder, LockDeniedError, LockKey, LockRecord, lock_path
+from sopuli.passwords import ByteLimit
+from sopuli.provision import Desired, RoleGrantState
+from sopuli.reset_record import record_lock_key, record_path
+from sopuli.secrets import Secret
+from sopuli.store import MemoryStore
+from sopuli.store.protocol import StoreError
+from test_cli_user_apply import (
+    RUN_AS,
+    RUN_SCHEMA,
+    ProvisionSession,
+    converged,
+)
+from test_cli_user_apply import (
+    estate as estate,  # noqa: F401 -- a fixture
+)
+
+ACCOUNT = "dev_alpha"
+TARGET = "appdb-alpha"
+TOKEN = "hvs.CAESIFAKEWRAPPINGTOKEN0001"
+PREFIX = "sopuli/personal-resets"
+
+CONFIG = """version: 1
+defaults:
+RUN_AS  vault: vault-dev
+  policy: personal-standard
+vaults:
+  vault-dev:
+    type: hashicorp
+    addr: http://127.0.0.1:8200
+    mount: kv
+    kv_version: 2
+    auth: { method: token }
+policies:
+  personal-standard:
+    password:
+      length: 20
+      charset: alnum_safe
+      first_char: alpha
+      require: { upper: 1, lower: 1, digit: 1, special: 1 }
+targets:
+  - name: appdb-alpha
+    type: oracle
+    environment: dev
+    dsn: db-alpha.example.com:1521/ALPHA
+    admin: { username: C##SOPULI_SVC, auth: { method: env } }
+personal_accounts:
+  - accounts: [dev_alpha, dev_beta]
+    roles: [acme_read_role]
+  - role: acme_hand_role
+    roles: [acme_read_role]
+delivery:
+  method: vault_wrapped
+  vault_wrapped:
+    ttl: 15m
+""".replace("RUN_AS", RUN_AS)
+
+JOURNALLED = CONFIG + f"reset_records:\n  vault: vault-dev\n  prefix: {PREFIX}\n"
+
+MANUAL = CONFIG.replace(
+    "  method: vault_wrapped\n  vault_wrapped:\n    ttl: 15m\n",
+    "  method: manual\n  manual:\n    force_expire: true\n",
+)
+
+#: Only `one_time_link` is permitted on the target, so `vault_wrapped` is
+#: refused (exit 8).
+NOT_ALLOWED = CONFIG.replace(
+    "    environment: dev\n",
+    "    environment: dev\n    safety: { delivery: { allowed_methods: [one_time_link] } }\n",
+)
+
+
+class PersonalSession(ProvisionSession):
+    """:class:`ProvisionSession`, with the byte limit a draw is checked against,
+    and every step written to a shared list so the order can be read."""
+
+    def __init__(self, target: str, events: list[str], **kwargs: Any) -> None:
+        super().__init__(target, **kwargs)
+        self.events = events
+        #: The roles `describe_user` reports, by account, which a `role:`
+        #: entry admits by.
+        self.roles_of: dict[str, tuple[str, ...]] = {}
+
+    def byte_limit(self) -> ByteLimit:
+        return ByteLimit(max_bytes=30, encoding="ascii")
+
+    def describe_user(self, account: str) -> UserState | None:  # type: ignore[override]
+        if account.upper() not in self.accounts:
+            return None
+        return UserState(
+            name=account.upper(),
+            status="OPEN",
+            password_file_member=False,
+            roles=frozenset(self.roles_of.get(account.upper(), ())),
+        )
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        self.events.append("create")
+        super().create_account(account, secret, desired)
+
+    def apply_action(self, account: str, action: Any, desired: Desired) -> bool:
+        self.events.append(action.kind.value)
+        return super().apply_action(account, action, desired)
+
+
+class FakeBackend:
+    """An unseen delivery that writes into the shared list, or fails."""
+
+    stored_name = False
+
+    def __init__(self, events: list[str], *, fail: Exception | None = None) -> None:
+        self.events = events
+        self.fail = fail
+        self.delivered: list[tuple[str, str]] = []
+
+    def preflight(self, *, account: str, target: str) -> None:
+        return None
+
+    def deliver(self, secret: Secret, *, account: str, target: str) -> Receipt:
+        if self.fail is not None:
+            raise self.fail
+        self.events.append("deliver")
+        self.delivered.append((account, secret.reveal()))
+        return Receipt(
+            method="vault_wrapped",
+            token=Secret(TOKEN),
+            accessor="accessor-0001",
+            expires_at=datetime(2026, 12, 6, 12, 15, tzinfo=UTC),
+        )
+
+
+@pytest.fixture
+def personal(estate: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`estate`, with a personal session on the target, a fake backend, and a
+    journal. ``events`` is the order the steps ran in."""
+    events: list[str] = []
+    session = PersonalSession(TARGET, events)
+    estate["sessions"][TARGET] = session
+    backend = FakeBackend(events)
+    journal = MemoryStore()
+    built: list[str] = []
+
+    def backends(run: Any, config: Any, delivery: Any, reached: Any, **_: Any) -> Any:
+        built.append(delivery.method)
+        if run.dry_run:
+            return {}
+        return {target.name: backend for target in reached}
+
+    monkeypatch.setattr("sopuli.cli._delivery_backends", backends)
+    monkeypatch.setattr("sopuli.cli._reset_journal", lambda run, config: journal)
+    return {
+        **estate,
+        "events": events,
+        "session": session,
+        "backend": backend,
+        "journal": journal,
+        "built": built,
+    }
+
+
+def apply(
+    write_config: WriteConfig, *args: str, config: str = CONFIG, json_out: bool = True
+) -> Result:
+    path = write_config(config)
+    output = ["--output", "json"] if json_out else []
+    return CliRunner().invoke(cli, ["--config", str(path), *output, "user", "apply", *args])
+
+
+def rows(result: Result) -> list[dict[str, Any]]:
+    loaded: dict[str, Any] = json.loads(result.stdout)
+    Draft202012Validator(RUN_SCHEMA).validate(loaded)
+    found: list[dict[str, Any]] = loaded["results"]
+    return found
+
+
+def record_at(account: str = ACCOUNT) -> str:
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    return record_path(records, target=TARGET, account=account, product="oracle")
+
+
+# ------------------------------------------------------------ the selection ---
+
+
+def test_personal_requires_account_named(write_config: WriteConfig, personal: Any) -> None:
+    """UC-4 §4: a selection with a personal entry names its one account,
+    checked before anything connects."""
+    result = apply(write_config, json_out=False)
+
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert "--account" in result.output
+    assert personal["opened"] == []
+
+
+def test_two_accounts_are_a_usage_error_too(write_config: WriteConfig, personal: Any) -> None:
+    result = apply(write_config, "--account", ACCOUNT, "--account", "dev_beta", json_out=False)
+
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert "--account" in result.output
+    assert personal["opened"] == []
+
+
+def test_predicate_rule_creates_nothing(write_config: WriteConfig, personal: Any) -> None:
+    """A missing account that only a `role:` entry could admit is reported
+    `ACCOUNT_MISSING` and is not created (UC-4 §3)."""
+    result = apply(write_config, "--account", "dev_gamma")
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("ACCOUNT_MISSING", False)
+    assert personal["events"] == []
+    assert personal["backend"].delivered == []
+
+
+def test_an_account_no_entry_admits_is_turned_away(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """An existing account the `role:` entry does not admit is not declared,
+    so nothing is changed on it."""
+    personal["session"].accounts["DEV_GAMMA"] = converged(roles=())
+
+    result = apply(write_config, "--account", "dev_gamma")
+
+    (row,) = rows(result)
+    assert row["state"] == "SKIPPED"
+    assert personal["events"] == []
+
+
+# ------------------------------------------------------------- the create ---
+
+
+def test_deliver_then_create_order(write_config: WriteConfig, personal: Any) -> None:
+    """UC-2 §6.4 and UC-4 §5.2: deliver, create, then grant."""
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert personal["events"] == ["deliver", "create", "grant"]
+    ((account, password),) = personal["backend"].delivered
+    assert personal["session"].created == [(ACCOUNT, password)]
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("CREATED", True)
+    assert row["delivered"] == "vault_wrapped"
+    assert row["handover"]["accessor"] == "accessor-0001"
+    assert password not in result.output
+    assert TOKEN not in result.stdout, "the token reached the document"
+    assert TOKEN in result.stderr
+
+
+def test_the_token_is_printed_after_the_table_in_text(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    result = apply(write_config, "--account", ACCOUNT, json_out=False)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert TOKEN in result.stdout
+    assert result.stdout.index("CREATED") < result.stdout.index(TOKEN)
+
+
+def test_delivery_failure_creates_nothing(write_config: WriteConfig, personal: Any) -> None:
+    personal["backend"].fail = StoreError("vault refused the wrap")
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.FAILURE, result.output
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "vault refused the wrap" in row["error"]["message"]
+    assert personal["session"].created == []
+    assert personal["events"] == []
+    assert personal["journal"].read(record_at()) is None
+
+
+def test_create_failure_after_delivery_reports_value_logs_in_nowhere(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    personal["session"].create_error = DriverError(
+        "ORA-01920: user name 'DEV_ALPHA' conflicts with another user or role name",
+        code="ORA-01920",
+    )
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED, json_out=False)
+
+    assert result.exit_code == ExitCode.FAILURE, result.output
+    said = result.output
+    assert "ORA-01920" in said
+    assert "logs in nowhere" in said
+    assert TOKEN not in result.output, "a token for a password that logs in nowhere was shown"
+    assert personal["journal"].read(record_at()) is None
+
+
+def test_a_grant_that_fails_after_the_create_still_hands_the_password_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """UC-4 §6: the account exists and its owner holds its password."""
+    personal["session"].grant_error = DriverError(
+        "ORA-01031: insufficient privileges", code="ORA-01031"
+    )
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.FAILURE, result.output
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert row["delivered"] == "vault_wrapped"
+    assert TOKEN in result.stderr
+    assert personal["journal"].read(record_at()) is not None
+
+
+def test_created_password_not_expired(write_config: WriteConfig, personal: Any) -> None:
+    """UC-2 §4.1: only the owner holds it, so the record says not expired."""
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    stored = personal["journal"].read(record_at())
+    assert stored is not None
+    assert (stored.data["expired"], stored.data["seen"]) == (False, False)
+    assert stored.data["delivery"]["method"] == "vault_wrapped"
+    assert TOKEN not in json.dumps(stored.data)
+
+
+def test_manual_delivery_refused_for_create(write_config: WriteConfig, personal: Any) -> None:
+    """UC-4 §5.2: the seen path is not offered for a create, exit 9."""
+    result = apply(write_config, "--account", ACCOUNT, config=MANUAL)
+
+    assert result.exception is not None
+    assert getattr(result.exception, "exit_code", None) == ExitCode.CONFIG_INVALID
+    assert "manual" in str(result.exception)
+    assert personal["events"] == []
+
+
+def test_manual_delivery_is_fine_for_an_existing_account(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    personal["session"].accounts["DEV_ALPHA"] = converged(roles=())
+
+    result = apply(write_config, "--account", ACCOUNT, config=MANUAL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert personal["events"] == ["grant", "default_role"]
+
+
+def test_a_method_the_safety_settings_forbid_is_refused(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    result = apply(write_config, "--account", ACCOUNT, config=NOT_ALLOWED)
+
+    assert result.exception is not None
+    assert getattr(result.exception, "exit_code", None) == ExitCode.ABORTED
+    assert "allowed_methods" in str(result.exception)
+    assert personal["events"] == []
+
+
+# ------------------------------------------------- the record and the lock ---
+
+
+def test_record_written_and_lock_taken(write_config: WriteConfig, personal: Any) -> None:
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert personal["journal"].read(record_at()) is not None
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    key = record_lock_key(records, target=TARGET, account=ACCOUNT, product="oracle")
+    held = personal["journal"].read(lock_path(key))
+    assert held is not None, "no lock was taken"
+    assert held.data["command"] == "user apply"
+
+
+def test_no_reset_records_writes_nothing_and_warns(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    result = apply(write_config, "--account", ACCOUNT)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    loaded = json.loads(result.stdout)
+    assert "SOPULI-W024" in [one.get("code") for one in loaded["diagnostics"]]
+    assert personal["journal"].read(record_at()) is None
+
+
+def test_a_held_lock_stops_the_run_before_any_delivery(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """UC-2 §3.3's lock, held by a reset of the same account: exit 7, and
+    nothing is delivered or created. The lock path is the one a first run
+    took, so the store's compare-and-set is set up as a real run sets it."""
+    first = apply(write_config, "--account", "dev_beta", config=JOURNALLED)
+    assert first.exit_code == ExitCode.SUCCESS, first.output
+    personal["events"].clear()
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    key = record_lock_key(records, target=TARGET, account="dev_beta", product="oracle")
+    held = personal["journal"].read(lock_path(key))
+    assert held is not None
+    personal["journal"].write(
+        lock_path(LockKey(store=key.store, path=key.path)),
+        LockRecord.acquired(
+            correlation_id="01JSOMEBODYELSE",
+            command="account reset-password",
+            holder=Holder(host="ci-runner-3", pid=8821, os_user="svc_sopuli"),
+            now=utc_now(),
+        ).to_dict(),
+        cas=held.version,
+    )
+    personal["session"].accounts.pop("DEV_BETA")
+
+    result = apply(write_config, "--account", "dev_beta", config=JOURNALLED)
+
+    assert isinstance(result.exception, LockDeniedError), result.output
+    assert json.loads(result.stdout)["exit_code"] == ExitCode.LOCK_HELD
+    assert personal["events"] == []
+
+
+# ---------------------------------------------------------- the dry run ---
+
+
+def test_dry_run_personal_no_delivery_no_record(write_config: WriteConfig, personal: Any) -> None:
+    """UC-4 §4: a dry run plans the create and names the method, and delivers
+    nothing, writes no record and takes no lock."""
+    result = apply(write_config, "--account", ACCOUNT, "--dry-run", config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert row["state"] == "ACCOUNT_MISSING"
+    create = row["actions"][0]
+    assert (create["kind"], create["applied"]) == ("create", False)
+    assert "vault_wrapped" in create["detail"]
+    assert personal["events"] == []
+    assert personal["backend"].delivered == []
+    assert personal["journal"].read(record_at()) is None
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    key = record_lock_key(records, target=TARGET, account=ACCOUNT, product="oracle")
+    assert personal["journal"].read(lock_path(key)) is None
+
+
+def test_a_dry_run_refuses_manual_as_the_run_would(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    result = apply(write_config, "--account", ACCOUNT, "--dry-run", config=MANUAL)
+
+    assert getattr(result.exception, "exit_code", None) == ExitCode.CONFIG_INVALID
+
+
+# ------------------------------------------------------- an existing account ---
+
+
+def test_existing_personal_account_roles_only(write_config: WriteConfig, personal: Any) -> None:
+    personal["session"].accounts["DEV_ALPHA"] = converged(roles=())
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert personal["events"] == ["grant", "default_role"]
+    assert personal["session"].created == []
+    assert personal["backend"].delivered == []
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    assert "delivered" not in row
+    assert personal["journal"].read(record_at()) is None
+
+
+def test_a_second_run_draws_nothing_and_changes_nothing(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Invariant 9: the second run sees the account and its role."""
+    first = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+    assert first.exit_code == ExitCode.SUCCESS, first.output
+    personal["events"].clear()
+
+    second = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert second.exit_code == ExitCode.SUCCESS, second.output
+    (row,) = rows(second)
+    assert (row["state"], row["changed"]) == ("IN_SYNC", False)
+    assert personal["events"] == []
+    assert len(personal["backend"].delivered) == 1
+
+
+def test_an_account_two_entries_with_roles_admit_is_refused(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """`dev_alpha` is named by one entry and holds the other's `role:`."""
+    held = (RoleGrantState("ACME_HAND_ROLE", True),)
+    personal["session"].accounts["DEV_ALPHA"] = converged(roles=held)
+    personal["session"].roles_of = {"DEV_ALPHA": ("ACME_HAND_ROLE",)}
+
+    result = apply(write_config, "--account", ACCOUNT)
+
+    assert getattr(result.exception, "exit_code", None) == ExitCode.UNSUPPORTED_CAPABILITY
+    assert "more than one" in str(result.exception)
+    assert personal["events"] == []

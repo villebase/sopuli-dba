@@ -285,6 +285,7 @@ from sopuli.driver.survey import AccountSurvey, OptionalView, StateView, Surveye
 from sopuli.exit_codes import ExitCode
 from sopuli.extras import MISSING_MODULE, missing_kind
 from sopuli.generate import Candidate, DocumentWrite
+from sopuli.handover import deliver_then
 from sopuli.install_shape import Component
 from sopuli.install_shape import survey as install_survey
 from sopuli.invocation import (
@@ -3557,6 +3558,18 @@ def _reset_actions(
     return (*done, (_RESET_STATEMENTS[after], False, failed.message))
 
 
+class _DriverPartialError(Exception):
+    """A `PartialAccountChangeError` that the driver's reset call raised.
+
+    `_reset_one` builds a partial row only for this one: the same error from
+    anywhere else is a fault, and becomes the generic ERROR row.
+    """
+
+    def __init__(self, error: PartialAccountChangeError) -> None:
+        super().__init__(str(error))
+        self.error = error
+
+
 def _partial_reset(
     error: PartialAccountChangeError,
     *,
@@ -3606,8 +3619,10 @@ def _reset_one(
     printing: a password shown to a DBA has been shown, and one printed without
     having been set tells them something false, which they will then pass on. So
     the value on the screen is the account's password by the time anybody reads
-    it. The unseen path prefers the other order, and gets it when a method that
-    delivers elsewhere lands.
+    it. The unseen path takes the other order: the hand-over first, because the
+    change ends the old password, then the change. `sopuli.handover.deliver_then`
+    runs that order, and this function calls it on both paths: with no backend it
+    only draws and runs the change.
 
     **The password is drawn after the state is read**, not before: the byte limit
     the policy is validated against is a property of the target, and a
@@ -3762,32 +3777,17 @@ def _reset_one(
         # delivery could not delete (SOPULI-W061).
         receipt: Receipt | None = None
         wrote_flags = False
-        try:
-            secret = generate(policy, limit=limit, target=target.name)
-            # **UC-2 6.4's other order, and this is the branch that makes it
-            # two orders rather than one.** The rule is that the
-            # irreversible step goes last, and what is irreversible differs by
-            # path: on the seen path it is the print, so the DDL comes first; on
-            # an unseen one it is the DDL, because it kills the old password, so
-            # the hand-over comes first.
-            #
-            # Compare the failures, which is how §6.4 argues it. Delivery fails
-            # here and the DDL never runs: the store holds a value that
-            # authenticates nothing and **the person's old password still
-            # works**, so nobody is worse off. The other order fails the other
-            # way -- an account with a password nobody holds, and the person who
-            # could not log in now cannot be helped by themselves either.
-            #
-            # The backend says which name it takes (`stored_name`).
-            receipt = (
-                None
-                if backend is None
-                else backend.deliver(
-                    secret,
-                    account=state.name if backend.stored_name else account,
-                    target=target.name,
-                )
-            )
+        partial: PartialAccountChangeError | None = None
+        drawn: Secret | None = None
+
+        def _delivered(made: Receipt | None) -> None:
+            nonlocal receipt
+            receipt = made
+
+        def _change(secret: Secret) -> tuple[AccountChange, ...]:
+            """The change itself, which `deliver_then` runs after the delivery."""
+            nonlocal sent, wrote_flags, partial, drawn
+            drawn = secret
             # Read before the call, and kept on a failure only where the driver
             # says the password's statement went out (`_carried`): a statement
             # the server refuses has still carried the password across the
@@ -3806,44 +3806,20 @@ def _reset_one(
                     token=receipt.token if receipt is not None else None,
                 )
             try:
-                changes = session.reset_password(
+                return session.reset_password(
                     account,
                     secret,
                     expire=decision.expire,
                     keep_rollover=keep_rollover,
                 )
-                partial = None
             except PartialAccountChangeError as error:
                 if not any(one.action == PASSWORD_SET for one in error.completed):
-                    # The unlock committed and the set did not. The
-                    # account's password is what it was, so on the unseen path the
-                    # token already made retrieves a value that authenticates
-                    # nothing -- 6.4's recoverable failure -- and nothing is handed
-                    # over. What the row must not do is say nothing changed.
-                    # Nothing was set, so flags written for it come out (§6.3).
-                    if kept is not None and wrote_flags:
-                        _unrecord_flags(
-                            kept, error, path=record_at, account=account, target=target.name
-                        )
-                    return replace(
-                        _partial_reset(
-                            error,
-                            account=account,
-                            target=target.name,
-                            status=status,
-                            started=started,
-                        ),
-                        overridden=overridden,
-                        caveats=caveats,
-                        encryption=sent if _carried(error) else None,
-                        audited=audited,
-                        left_behind=receipt.left_behind if receipt is not None else None,
-                    )
-                changes, partial = error.completed, error
-        except AssertionError:
-            # Invariant 2 held against a record document: a fault, never a row.
-            raise
-        except Exception as error:  # noqa: BLE001 -- a per-target finding
+                    raise _DriverPartialError(error) from error
+                partial = error
+                return error.completed
+
+        def _error_row(error: Exception) -> _Reset:
+            """The ERROR row for a failure of the change or of its handling."""
             reported = _finding(error)
             flags_note = (
                 _unrecord_flags(
@@ -3871,6 +3847,81 @@ def _reset_one(
                 audited=audited,
                 left_behind=receipt.left_behind if receipt is not None else None,
             )
+
+        try:
+            # **UC-2 6.4's other order, and this is the branch that makes it
+            # two orders rather than one.** The rule is that the
+            # irreversible step goes last, and what is irreversible differs by
+            # path: on the seen path it is the print, so the DDL comes first; on
+            # an unseen one it is the DDL, because it kills the old password, so
+            # the hand-over comes first.
+            #
+            # Compare the failures, which is how §6.4 argues it. Delivery fails
+            # here and the DDL never runs: nothing has changed and **the
+            # person's old password still works**, so nobody is worse off. A
+            # change that fails after the delivery leaves the store holding a
+            # value that authenticates nothing, and the old password works
+            # still. The other order fails the other
+            # way -- an account with a password nobody holds, and the person who
+            # could not log in now cannot be helped by themselves either.
+            #
+            # The backend says which name it takes (`stored_name`).
+            handed = deliver_then(
+                policy,
+                limit=limit,
+                target=target,
+                account=state.name if backend is not None and backend.stored_name else account,
+                backend=backend,
+                ddl=_change,
+                on_delivered=_delivered,
+            )
+            changes = handed.changes
+        except _DriverPartialError as marked:
+            # The driver's call raised this, and only that call (`_change`
+            # marks it): the unlock committed and the set did not. The
+            # account's password is what it was, so on the unseen path the
+            # token already made retrieves a value that authenticates
+            # nothing -- 6.4's recoverable failure -- and nothing is handed
+            # over. What the row must not do is say nothing changed.
+            # Nothing was set, so flags written for it come out (§6.3).
+            try:
+                original = marked.error
+                partial_note: str | None = None
+                if kept is not None and wrote_flags:
+                    partial_note = _unrecord_flags(
+                        kept, original, path=record_at, account=account, target=target.name
+                    )
+                    wrote_flags = False
+                row = _partial_reset(
+                    original,
+                    account=account,
+                    target=target.name,
+                    status=status,
+                    started=started,
+                )
+                return replace(
+                    row,
+                    detail=f"{row.detail} -- {partial_note}" if partial_note else row.detail,
+                    overridden=overridden,
+                    caveats=caveats,
+                    encryption=sent if _carried(original) else None,
+                    audited=audited,
+                    left_behind=receipt.left_behind if receipt is not None else None,
+                )
+            except AssertionError:
+                raise
+            except Exception as unexpected:  # noqa: BLE001 -- a per-target finding
+                # Building this row failed: report that as the generic row.
+                return _error_row(unexpected)
+        except AssertionError:
+            # Invariant 2 held against a record document: a fault, never a row.
+            raise
+        except Exception as error:  # noqa: BLE001 -- a per-target finding
+            return _error_row(error)
+
+        if drawn is None:
+            raise RuntimeError("the change ran without a drawn password")
+        secret = drawn
 
         # The row is built **before** the hand-over, and that is not style.
         # `_hand_over` prompts, and declining raises `click.Abort`. Raised before

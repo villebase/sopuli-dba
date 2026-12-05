@@ -452,16 +452,19 @@ The account's name is created in upper case, the spelling that an unquoted
 A role, tablespace or profile name is used in the spelling the dictionary
 gives back, as UC-1 does for a profile. A password that contains `"` is
 refused, never escaped (invariant 11), and generation never draws one. A
-common user, `C##…`, gets `CONTAINER=ALL`, as UC-1's `ALTER USER` does. What
-Oracle keeps of the `CREATE USER` text is not measured
-(unverified: uc4-oracle-create-text). Every statement is printed redacted, as
+common user, `C##…`, gets `CONTAINER=ALL`, as UC-1's `ALTER USER` does. Oracle
+keeps no cursor for the `CREATE USER`, as for `ALTER USER`, so `V$SQL`,
+`V$SQLAREA` and `V$SQLSTATS` hold no text of it
+(`../design/02-oracle-privileges.md` §4). Every statement is printed redacted, as
 `IDENTIFIED BY ***`.
 
 **The attributes.** `oracle.default_tablespace`,
 `oracle.temporary_tablespace` and `oracle.quota` (§3), and the profile from the
 policy's `account.profile`. On an existing account:
 
-- the temporary tablespace and a quota are changed with `ALTER USER`;
+- the temporary tablespace and a quota are changed with `ALTER USER`. After
+  `QUOTA 0`, `DBA_TS_QUOTAS` has no row for that tablespace, so the plan reads
+  a missing row as a quota of 0 bytes;
 - the profile is assigned with `ALTER USER … PROFILE`, as `creds apply` does;
 - the default tablespace is changed only where the account owns no segments.
   `ALTER USER … DEFAULT TABLESPACE` moves no existing segment, so on an

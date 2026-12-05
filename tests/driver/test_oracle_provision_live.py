@@ -167,8 +167,9 @@ def test_a_conditional_default_role_after_a_grant_to_default_all_issues_nothing(
 
 
 def test_quota_zero_converges(estate: Any) -> None:
-    """What DBA_TS_QUOTAS shows after ``QUOTA 0``: the planner reads a missing
-    row as 0 bytes, so after the change a second plan must be empty."""
+    """After ``QUOTA 0`` the plan converges. Measured on 23.26.3.0.0:
+    ``DBA_TS_QUOTAS`` then has no row for the tablespace, and the planner reads
+    a missing row as 0 bytes."""
     _apply(estate, _desired(estate, quota="10M"))
     zero = _desired(estate, quota="0")
 
@@ -248,12 +249,20 @@ SQL_VIEWS = (
 )
 
 
-def test_create_user_password_not_in_v_sql(estate: Any, record_property: Any) -> None:
+def _text(value: Any) -> str:
+    """A column's text. ``SQL_FULLTEXT`` is a CLOB, whose ``str`` is not its text."""
+    return str(value.read()) if hasattr(value, "read") else str(value)
+
+
+def test_create_user_password_not_in_v_sql(estate: Any) -> None:
     """After a create, search the shared pool for the password (invariant 13).
 
     The search binds the account's name, never the password (invariant 14), and
-    compares the text in Python. What each view kept that names the account is
-    recorded as a property, for `02-oracle-privileges.md` §4.
+    compares the text in Python. Measured on 23.26.3.0.0: no row in any of the
+    three views names the account, so the ``CREATE USER`` left no cursor at
+    all, as `02-oracle-privileges.md` §4 says of ``ALTER USER``. The assertion
+    is only on the password, so a release that keeps a masked text still
+    passes.
     """
     try:
         _rows(estate, "select count(*) from v$sql where rownum = 1")
@@ -264,13 +273,11 @@ def test_create_user_password_not_in_v_sql(estate: Any, record_property: Any) ->
 
     for view, column in SQL_VIEWS:
         texts = [
-            str(row[0])
+            _text(row[0])
             for row in _rows(
                 estate,
                 f"select {column} from {view} where instr(upper({column}), :name) > 0",
                 name=ACCOUNT,
             )
         ]
-        kept = [text.replace(PASSWORD, "***") for text in texts if "IDENTIFIED" in text.upper()]
-        record_property(view, [text[:120] for text in kept])
         assert not [text for text in texts if PASSWORD in text], f"{view} keeps the password"

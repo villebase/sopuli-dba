@@ -167,6 +167,8 @@ not from a script in `sql/oracle/`.
 | Wallet failures over mutual TLS | `23.26.3.3.0` | 2026-09-28 | #472 | Missing, misplaced or unreadable: `ORA-28759`. Damaged: `ORA-28768`. Each took 64 s, because the alias sets `retry_count=20`. Instant Client 23.26.3.0.0, on Windows only |
 | The tool end to end | `23.26.3.3.0` | 2026-09-28 | #479 | Install, a rotation, a rollback and a rollover window, with a vault-held password. `docs/maintainer-environments.md` §6 has the setup |
 | The tool end to end | `19.32.0.0.0` | 2026-10-01 | #581 | As the least-privilege service account, including a rollover window. `docs/maintainer-environments.md` §5 has the setup and the run |
+| `CREATE USER … IDENTIFIED BY` text | `23.26.3.0.0` | 2026-12-05 | #1746 | No row of `V$SQL`, `V$SQLAREA` or `V$SQLSTATS` names the account after a create with its attributes: no cursor, as for `ALTER USER`. Twice by hand in `FREEPDB1` as `SYSTEM`, and by `tests/driver/test_oracle_provision_live.py` |
+| `DBA_TS_QUOTAS` after `QUOTA 0` | `23.26.3.0.0` | 2026-12-05 | #1746 | The account's row for the tablespace is gone. `QUOTA 10M` shows `MAX_BYTES` 10485760, and `QUOTA UNLIMITED` shows -1 |
 
 ## PostgreSQL releases
 

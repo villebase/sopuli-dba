@@ -15950,8 +15950,6 @@ def creds_rotate(
     # A run nobody can answer is refused before the store and target logins
     # below (#1261). The plan is printed before them too: a target with
     # `auth: prompt` asks for a password at its login (invariant 8).
-    # Before the question, so a run that would be refused is not asked.
-    _require_kubectl(bindings, run)
     if not confirm and not run.dry_run:
         _refuse_unconfirmable_rotation(run)
         _show_plan(plan, run, noun="rotation")
@@ -15990,6 +15988,12 @@ def creds_rotate(
     for binding in bindings:
         if due is None or _lock_key(binding) in due:
             _require_drawable(binding, config, estate=config, name=None)
+    # Only what is due: rotate writes a key or asks ESO only after its own
+    # promotion, so a binding that is not due never needs kubectl. Before the
+    # question and before any target login.
+    _require_kubectl(
+        [binding for binding in bindings if due is None or _lock_key(binding) in due], run
+    )
     estate = _declared_estate(run.config)
     # Refused here, not warned: the stage is written before the guardrail pass
     # and the databases change before the promotion, so a promotion the store

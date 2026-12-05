@@ -645,6 +645,26 @@ def test_a_rotation_with_a_secret_write_and_no_kubectl_is_refused_before_anythin
     assert stored(harness["store"], "apps/acme/appdb-alpha") == before
 
 
+def test_a_scheduled_rotation_with_nothing_due_does_not_need_kubectl(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1711: rotate writes a key only after its own promotion, so a binding
+    that `--max-age-days` leaves out needs no kubectl, and the run exits 0."""
+    _, calls = fake_cluster(monkeypatch)
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: None)
+    estate(documents=_two_targets(days=3))
+
+    result = run(runner, write_config(WRITING_CONFIG), "--max-age-days", "90", "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert calls == []
+    codes = [one.get("code") for one in document(result).get("diagnostics", [])]
+    assert "SOPULI-W080" not in codes
+
+
 def test_a_rotation_sets_the_secret_key_to_the_promoted_password(
     runner: CliRunner,
     write_config: Callable[[str], Path],

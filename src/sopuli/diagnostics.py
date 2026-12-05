@@ -1692,7 +1692,7 @@ def kubectl_not_found(refreshes: Sequence[str], writes: Sequence[str]) -> Diagno
         parts.append(f"ESO will not be asked to refresh {', '.join(refreshes)}.")
     if writes:
         parts.append(f"These keys will not be set to `current`: {', '.join(writes)}.")
-    parts.append("Install kubectl, or put the directory that holds it on PATH")
+    parts.append("Install kubectl, or put the directory that holds it on PATH.")
     return Diagnostic(level="warning", code=KUBECTL_NOT_FOUND, message=" ".join(parts))
 
 

@@ -86,10 +86,9 @@ TABLESPACE_QUERY = "select tablespace_name from dba_tablespaces where tablespace
 #: A declared profile, as UC-1 reads one.
 PROFILE_QUERY = PROFILE_NAME_QUERY
 
-#: Whether the run-as account holds a role with ``ADMIN OPTION``. Asked only
-#: where the session lacks ``GRANT ANY ROLE``. A role can have two rows, a
-#: common grant and a local one, so every row is read.
-ADMIN_OPTION_QUERY = "select admin_option from user_role_privs where granted_role = :role"
+#: The roles the run-as account holds directly ``WITH ADMIN OPTION``. Read
+#: once, and only where the session lacks ``GRANT ANY ROLE``.
+ADMIN_OPTION_QUERY = "select granted_role from user_role_privs where admin_option = 'YES'"
 
 #: The roles granted directly, by name only, for the spelling a revoke names.
 HELD_ROLES_QUERY = "select granted_role from dba_role_privs where grantee = :name"
@@ -231,8 +230,9 @@ def missing(
     """What the target lacks for the run, one name each, in a fixed order.
 
     ``roles`` are the roles the run would grant, as the config declares them,
-    and are upper-cased. ``revokes`` are those it would revoke, as the
-    dictionary spells them, and are bound unchanged. ``role_admin`` is whether
+    and are upper-cased. ``revokes`` are those it would revoke, as the plan
+    names them, and are matched by ``upper()`` (:func:`_admin_problems`).
+    ``role_admin`` is whether
     the session holds ``GRANT ANY ROLE``; without it each of both needs
     ``ADMIN OPTION``.
 
@@ -253,11 +253,8 @@ def missing(
             found.append(problem)
             continue
         needs_admin.append(role)
-    needs_admin += sorted(set(revokes) - set(needs_admin))
     if not role_admin:
-        found += [
-            f"role {role}: no ADMIN OPTION" for role in needs_admin if not _admin(cursor, role)
-        ]
+        found += _admin_problems(cursor, grants=needs_admin, revokes=sorted(set(revokes)))
     if profile is not None and not _rows(
         cursor, PROFILE_QUERY, "DBA_PROFILES", profile=profile.upper()
     ):
@@ -319,9 +316,26 @@ def held_spelling(cursor: Cursor, account: str, role: str) -> str:
     )
 
 
-def _admin(cursor: Cursor, role: str) -> bool:
-    rows = _rows(cursor, ADMIN_OPTION_QUERY, "USER_ROLE_PRIVS", role=role)
-    return any(_yes(r[0]) for r in rows)
+def _admin_problems(cursor: Cursor, *, grants: list[str], revokes: list[str]) -> list[str]:
+    """Each role the run-as account cannot grant or revoke for want of ADMIN OPTION.
+
+    A grant names a declared role, upper-cased, so it needs that exact
+    spelling. A revoke subject comes from the plan, which compares roles by
+    ``upper()``, so it passes where exactly one admin-held role matches it that
+    way, and is refused as ambiguous where two do, as
+    :func:`held_spelling` refuses the revoke itself.
+    """
+    if not grants and not revokes:
+        return []
+    held = {str(r[0]) for r in _rows(cursor, ADMIN_OPTION_QUERY, "USER_ROLE_PRIVS")}
+    found = [f"role {role}: no ADMIN OPTION" for role in grants if role not in held]
+    for role in revokes:
+        matches = sorted(r for r in held if r.upper() == role.upper())
+        if not matches:
+            found.append(f"role {role}: no ADMIN OPTION")
+        elif len(matches) > 1:
+            found.append(f"role {role}: the name is ambiguous, it matches {' and '.join(matches)}")
+    return found
 
 
 #: The prefix of a quota attribute's subject, ``quota.<TABLESPACE>``.

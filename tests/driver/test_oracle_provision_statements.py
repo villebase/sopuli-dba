@@ -358,7 +358,7 @@ def _present(**overrides: Any) -> dict[str, Any]:
         ROLE_QUERY: [("ACME_APP_ROLE", "NONE")],
         TABLESPACE_QUERY: [("ACME_DATA",)],
         provisioning.PROFILE_QUERY: [("ACME_APP_PROFILE",)],
-        ADMIN_OPTION_QUERY: [("YES",)],
+        ADMIN_OPTION_QUERY: [("ACME_APP_ROLE",)],
     }
     answers.update(overrides)
     return answers
@@ -393,12 +393,27 @@ def test_check_names_each_missing_thing() -> None:
 
 
 def test_check_names_a_role_without_admin_option() -> None:
-    cursor = _Cursor(_present(**{ADMIN_OPTION_QUERY: [("NO",)]}))
+    cursor = _Cursor(_present(**{ADMIN_OPTION_QUERY: [("ACME_OTHER_ROLE",)]}))
 
     assert _missing(cursor) == ("role ACME_APP_ROLE: no ADMIN OPTION",)
     assert _missing(_Cursor(_present(**{ADMIN_OPTION_QUERY: []}))) == (
         "role ACME_APP_ROLE: no ADMIN OPTION",
     )
+
+
+def test_a_grant_needs_the_admin_option_on_its_exact_spelling() -> None:
+    """A declared role is upper-cased, and the plan checked that spelling exists."""
+    cursor = _Cursor(_present(**{ADMIN_OPTION_QUERY: [("acme_app_role",)]}))
+
+    assert _missing(cursor) == ("role ACME_APP_ROLE: no ADMIN OPTION",)
+
+
+def test_the_admin_option_is_read_once() -> None:
+    cursor = _Cursor(_present())
+
+    _missing(cursor, revokes=frozenset({"ACME_APP_ROLE", "ACME_HAND_ROLE"}))
+
+    assert [sql for sql, _ in cursor.asked].count(ADMIN_OPTION_QUERY) == 1
 
 
 def test_grant_any_role_stands_in_for_admin_option() -> None:
@@ -416,16 +431,30 @@ def test_check_names_a_revoke_without_admin_option() -> None:
     )
 
 
-def test_a_revoke_is_read_in_the_dictionary_spelling() -> None:
-    """A role to revoke came from the dictionary, so it is bound as given:
-    ``hand_role`` and ``HAND_ROLE`` are two roles."""
-    cursor = _Cursor(_present(**{ADMIN_OPTION_QUERY: []}))
+def test_an_upper_cased_revoke_passes_on_the_one_admin_held_role_it_names() -> None:
+    """The planner upper-cases a held role, so a revoke subject is matched by
+    ``upper()`` against the roles held WITH ADMIN OPTION."""
+    cursor = _Cursor(_present(**{ADMIN_OPTION_QUERY: [("ACME_APP_ROLE",), ("hand_role",)]}))
 
-    found = _missing(cursor, roles=frozenset({"hand_role"}), revokes=frozenset({"hand_role"}))
+    assert _missing(cursor, revokes=frozenset({"HAND_ROLE"})) == ()
 
-    assert found == ("role HAND_ROLE: no ADMIN OPTION", "role hand_role: no ADMIN OPTION")
-    admin_binds = [binds for sql, binds in cursor.asked if sql == ADMIN_OPTION_QUERY]
-    assert admin_binds == [{"role": "HAND_ROLE"}, {"role": "hand_role"}]
+
+def test_a_revoke_two_admin_held_roles_match_is_refused() -> None:
+    cursor = _Cursor(
+        _present(**{ADMIN_OPTION_QUERY: [("ACME_APP_ROLE",), ("hand_role",), ("HAND_ROLE",)]})
+    )
+
+    assert _missing(cursor, revokes=frozenset({"HAND_ROLE"})) == (
+        "role HAND_ROLE: the name is ambiguous, it matches HAND_ROLE and hand_role",
+    )
+
+
+def test_a_revoke_with_no_admin_held_role_is_refused() -> None:
+    cursor = _Cursor(_present())
+
+    assert _missing(cursor, revokes=frozenset({"HAND_ROLE"})) == (
+        "role HAND_ROLE: no ADMIN OPTION",
+    )
 
 
 def test_check_refuses_a_role_that_holds_an_administrative_role() -> None:

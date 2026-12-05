@@ -245,6 +245,15 @@ def test_roles_exact_revokes_a_lower_case_role_by_its_own_spelling(estate: Any) 
     actions, _ = plan(exact, estate.observe_account(ACCOUNT))
 
     assert actions == (Action(ActionKind.REVOKE, LOWER_ROLE.upper(), None),)
+    # The tier-1 account holds GRANT ANY ROLE, so this covers that path only;
+    # the next test covers ADMIN OPTION.
+    revokes = frozenset({actions[0].subject})
+    assert (
+        estate.check_provisionable(
+            frozenset(), profile=None, tablespaces=frozenset(), revokes=revokes
+        )
+        == ()
+    )
     assert estate.apply_action(ACCOUNT, actions[0], exact) is True
     assert plan(exact, estate.observe_account(ACCOUNT))[0] == ()
 
@@ -259,6 +268,23 @@ def test_a_role_that_holds_dba_is_refused(estate: Any) -> None:
     )
 
     assert found == (f"role {ADMIN_WRAPPER}: holds DBA, which guardrail check 4 refuses",)
+
+
+def test_an_upper_cased_revoke_passes_on_a_lower_case_admin_role(estate: Any, run_as: Any) -> None:
+    """The plan names a held role upper-cased; a run-as account that holds the
+    quoted lower-case role WITH ADMIN OPTION may revoke it."""
+    _run(
+        estate, f'create role "{LOWER_ROLE}"', f'grant "{LOWER_ROLE}" to {RUN_AS} with admin option'
+    )
+
+    found = run_as.check_provisionable(
+        frozenset(),
+        profile=None,
+        tablespaces=frozenset(),
+        revokes=frozenset({LOWER_ROLE.upper(), HAND_ROLE}),
+    )
+
+    assert found == (f"role {HAND_ROLE}: no ADMIN OPTION",)
 
 
 def test_the_tier1_account_can_provision(estate: Any) -> None:

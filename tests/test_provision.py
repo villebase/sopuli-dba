@@ -253,6 +253,37 @@ def test_quota_bytes() -> None:
         quota_bytes("lots")
 
 
+@pytest.mark.parametrize("wanted", ["0", "0M"])
+def test_zero_quota_converges_with_no_row(wanted: str) -> None:
+    desired = _desired(quotas=(Quota("acme_data", wanted),))
+    assert plan(desired, _observed(quotas=())) == ((), ())
+
+
+def test_exact_keeps_common_grant_as_finding() -> None:
+    observed = _observed(
+        roles=(
+            RoleGrantState("ACME_APP_ROLE", False),
+            RoleGrantState("COMMON_ROLE", True, common=True),
+            RoleGrantState("HAND_ROLE", False),
+        )
+    )
+    assert plan(_desired(exact=True), observed) == (
+        (
+            Action(ActionKind.REVOKE, "HAND_ROLE", None),
+            Action(ActionKind.DEFAULT_ROLE, "roles", "ACME_APP_ROLE,COMMON_ROLE"),
+        ),
+        (Finding("COMMON_ROLE_KEPT", "COMMON_ROLE"),),
+    )
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_duplicate_role_rows_merge_as_default(flip: bool) -> None:
+    rows = (RoleGrantState("ACME_APP_ROLE", True), RoleGrantState("ACME_APP_ROLE", False))
+    observed = _observed(roles=rows[::-1] if flip else rows)
+    assert plan(_desired(), observed) == ((), ())
+    assert default_roles_after(_desired(), observed) is None
+
+
 def test_observed_requires_profile() -> None:
     names = {f.name for f in dataclasses.fields(Observed) if f.default is dataclasses.MISSING}
     assert "profile" in names

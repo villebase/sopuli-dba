@@ -18,6 +18,7 @@ from enum import StrEnum
 from sopuli.config.model import Quota
 
 EXTRA_ROLE = "EXTRA_ROLE"
+COMMON_ROLE_KEPT = "COMMON_ROLE_KEPT"
 DIRECT_PRIVILEGE = "DIRECT_PRIVILEGE"
 TABLESPACE_NOT_MOVED = "TABLESPACE_NOT_MOVED"
 
@@ -28,9 +29,40 @@ class RoleGrantState:
 
     role: str
     default: bool
+    common: bool = False
+    """Granted commonly (``CONTAINER=ALL``): a PDB session cannot revoke it."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "role", self.role.upper())
+
+
+def _merge_roles(roles: tuple[RoleGrantState, ...]) -> dict[str, tuple[bool, bool]]:
+    """One ``(default, common)`` pair for each role.
+
+    A role can have two rows, a common grant and a local one. The merged role is
+    default if any row is, and common if any row is, whatever the row order.
+    """
+    merged: dict[str, tuple[bool, bool]] = {}
+    for g in roles:
+        default, common = merged.get(g.role, (False, False))
+        merged[g.role] = (default or g.default, common or g.common)
+    return merged
+
+
+def _kept_extras(desired: Desired, observed: Observed) -> tuple[set[str], set[str], set[str]]:
+    """The roles the config does not list, as ``(extras, kept, revoked)``.
+
+    Add-only keeps every extra. ``exact`` keeps an Oracle-maintained role and a
+    common grant, and revokes the rest.
+    """
+    wanted = {r.upper() for r in desired.roles}
+    held = _merge_roles(observed.roles)
+    maintained = {r.upper() for r in observed.maintained_roles}
+    extras = set(held) - wanted
+    if not desired.exact:
+        return extras, extras, set()
+    kept = {r for r in extras if r in maintained or held[r][1]}
+    return extras, kept, extras - kept
 
 
 @dataclass(frozen=True)
@@ -111,19 +143,18 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
         grants = tuple(Action(ActionKind.GRANT, r, None) for r in sorted(wanted))
         return (Action(ActionKind.CREATE, "account", None), *grants), ()
 
-    held = {g.role: g.default for g in observed.roles}
+    held = _merge_roles(observed.roles)
     maintained = {r.upper() for r in observed.maintained_roles}
-    extras = sorted(set(held) - wanted)
+    _, kept, revoked = _kept_extras(desired, observed)
     findings: list[Finding] = []
     actions: list[Action] = []
 
     new_grants = sorted(wanted - set(held))
     actions += [Action(ActionKind.GRANT, r, None) for r in new_grants]
-
-    if desired.exact:
-        actions += [Action(ActionKind.REVOKE, r, None) for r in extras if r not in maintained]
-    else:
-        findings += [Finding(EXTRA_ROLE, r) for r in extras if r not in maintained]
+    actions += [Action(ActionKind.REVOKE, r, None) for r in sorted(revoked)]
+    for r in sorted(kept - maintained):
+        code = COMMON_ROLE_KEPT if desired.exact else EXTRA_ROLE
+        findings.append(Finding(code, r))
 
     # The default-role step. A declared role already held and not default plans
     # the statement now. A role this run grants is checked after the grant: the
@@ -162,10 +193,11 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
             actions.append(
                 Action(ActionKind.ATTRIBUTE, "default_tablespace", desired.default_tablespace)
             )
+    # Oracle may drop the DBA_TS_QUOTAS row after QUOTA 0, so no row is 0 bytes.
     have = {q.tablespace.upper(): quota_bytes(q.limit) for q in observed.quotas}
     for q in sorted(desired.quotas, key=lambda q: q.tablespace.upper()):
         ts = q.tablespace.upper()
-        if ts not in have or have[ts] != quota_bytes(q.limit):
+        if have.get(ts, 0) != quota_bytes(q.limit):
             actions.append(Action(ActionKind.ATTRIBUTE, f"quota.{ts}", q.limit))
 
     return tuple(actions), tuple(findings)
@@ -204,11 +236,9 @@ def default_roles_after(desired: Desired, observed: Observed) -> str | None:
     Oracle-maintained role, as the rest are revoked.
     """
     wanted = {r.upper() for r in desired.roles}
-    held = {g.role: g.default for g in observed.roles}
+    held = _merge_roles(observed.roles)
     mine = wanted & set(held)
-    if all(held[r] for r in mine):
+    if all(held[r][0] for r in mine):
         return None
-    maintained = {r.upper() for r in observed.maintained_roles}
-    extras = set(held) - wanted
-    kept = {r for r in extras if r in maintained} if desired.exact else extras
-    return ",".join(sorted(mine | {r for r in kept if held[r]}))
+    _, kept, _ = _kept_extras(desired, observed)
+    return ",".join(sorted(mine | {r for r in kept if held[r][0]}))

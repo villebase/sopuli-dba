@@ -758,6 +758,36 @@ databases and the vault are right, and ESO catches up at its next refresh. Each
 promoted row gets an `external_secret_refresh` action. `creds rotate` does the
 same after its promotion.
 
+**After the promotion: write the Secret's key** ([C19](../decisions/log.md#c19))
+
+Where there is no ESO, an application's `kubernetes:` block may name one key
+of an existing Kubernetes Secret instead (`01-configuration.md` §3). Once every
+promotion of the run is written, the tool sets each such key to the
+document's `current`, once per key:
+
+1. `kubectl get secret <name> --output=json`;
+2. it changes `data.<key>` in memory;
+3. `kubectl replace --filename=-`, with the object on stdin. The object
+   carries its `resourceVersion`, so the write fails with `Conflict` if the
+   Secret changed in between.
+
+The write is convergent. A key that already holds `current` is not written,
+and its row reports `changed: false`. `creds apply` sets the key on every run,
+promoted or not, so a run after a failed write repairs it. `creds rotate`
+writes only after its own promotion.
+
+The tool never creates a Secret or a key, and it writes a key only where the
+key holds the password alone: the value it replaces must be empty, or the
+account's `current` or `previous`. Any other value, such as a connection
+string, is left as it was. An immutable Secret is refused too.
+
+A key that was not written is `SOPULI-W079`. The databases and the vault are
+not rolled back, but the application may still hold the old password, so the
+run exits 4 where it would have exited 0. It is also raised, without running
+`kubectl`, where the promotion write failed, and on `creds rotate` where its
+read-back disagreed. Each row whose application names a key gets a
+`kubernetes_secret_write` action.
+
 These rules decide what `apply` does with each account:
 
 - **The database is asked before it is changed.** Invariant 9 makes `apply` a

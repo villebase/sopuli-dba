@@ -137,6 +137,7 @@ from sopuli.config.expansion import declared_at
 from sopuli.config.model import (
     Delivery,
     ExternalSecretRef,
+    KubernetesSecretRef,
     Notify,
     PersonalAccountRule,
     Vault,
@@ -194,6 +195,7 @@ from sopuli.diagnostics import (
     handover_left_behind,
     identity_unchecked,
     install_diagnostics,
+    kubernetes_secret_not_written,
     lock_broken,
     lock_diagnostics,
     lockout_ended,
@@ -305,6 +307,8 @@ from sopuli.keyring_change import (
 )
 from sopuli.keyring_survey import survey as keyring_survey
 from sopuli.kubernetes_refresh import Refresh, describe, refresh_all
+from sopuli.kubernetes_secret import SecretWrite, Wanted, write_all
+from sopuli.kubernetes_secret import describe as describe_secret_key
 from sopuli.lock.errors import LockDeniedError, LockError, LockStolenError
 from sopuli.lock.inspect import declared_locks, mode_of, reset_region, resolvable_locks, survey
 from sopuli.lock.inspect import discover as discover_locks
@@ -10339,7 +10343,16 @@ def creds_apply(
 
     _record_locks(document, manager)
     refreshes = _refresh_external_secrets(applied, promotions)
-    document.results = [_applied_json(record, promotions, refreshes) for record in applied]
+    # After the lock is let go, as the refresh is. A run that promotes again
+    # in between leaves the key on a password this run does not know, and the
+    # write is refused; `resourceVersion` catches a change between the read and
+    # the write.
+    writes = (
+        {}
+        if stolen is not None
+        else _write_kubernetes_secrets(applied, promotions, documents=documents)
+    )
+    document.results = [_applied_json(record, promotions, refreshes, writes) for record in applied]
     _stream_results(run)
     unchecked = _guardrail_caveats(applied)
     document.diagnostics.extend(unchecked)
@@ -10386,11 +10399,14 @@ def creds_apply(
     document.diagnostics.extend(unconfirmed_promotions)
     unrefreshed = _unrefreshed(refreshes)
     document.diagnostics.extend(unrefreshed)
+    unwritten = _unwritten(applied, writes)
+    document.diagnostics.extend(unwritten)
     states = [record.outcome.state for record in applied]
     # `mutated`, not `changed`: an account this run unlocked and did not need to
     # re-password changed, and a summary counting only the DDL would call a run that
-    # touched the estate an unchanged one.
-    changed = sum(1 for record in applied if record.mutated)
+    # touched the estate an unchanged one. A Secret key the run wrote counts too,
+    # as its row's `changed` does (C19).
+    changed = sum(1 for record in applied if record.mutated or _secret_written(record, writes))
     if stolen is not None:
         # `sopuli.lock.errors` leaves this split to the command, because only the
         # command knows what it had applied: 7 says nothing happened, which is true
@@ -10413,11 +10429,15 @@ def creds_apply(
             promoted=all(one.version is not None for one in promotions.values() if one.promotable),
             promotable=any(one.promotable for one in promotions.values()),
         )
+        code = _exit_after_secret_writes(code, writes)
     document.finish(
         code,
         summarise_apply(states, changed=changed, unpromoted=_unpromoted(applied, promotions)),
     )
-    rows = [(record.binding, record.outcome, record.mutated) for record in applied]
+    rows = [
+        (record.binding, record.outcome, record.mutated or _secret_written(record, writes))
+        for record in applied
+    ]
     promoted = sum(1 for one in promotions.values() if one.version is not None)
     # Exit 4's whole purpose is to point at a remedy (P5, UC-1 §5), so the run that
     # earns it says what to type -- narrowed the way this run was narrowed, because
@@ -10456,6 +10476,8 @@ def creds_apply(
         + [one.message for one in skipped_promotions]
         + [one.message for one in unconfirmed_promotions]
         + [one.message for one in unrefreshed]
+        + _written_notes(writes)
+        + [one.message for one in unwritten]
         + [one.message for one in reuse_notices]
         + [one.message for one in unchecked]
         + [one.message for one in clear]
@@ -14461,6 +14483,137 @@ def _unrefreshed(refreshes: Mapping[ExternalSecretRef, Refresh]) -> list[Diagnos
     ]
 
 
+def _write_kubernetes_secrets(
+    applied: Sequence[_Applied],
+    promotions: Mapping[LockKey, _Promotion],
+    *,
+    documents: Mapping[LockKey, Any] | None = None,
+    doubted: frozenset[LockKey] = frozenset(),
+) -> dict[KubernetesSecretRef, SecretWrite]:
+    """Set each Secret key the run's documents name to its `current` (C19).
+
+    After every promotion, once per key. A key bindings share holds one
+    password (`01-configuration.md` §3), so the first row that names it
+    decides what it should hold.
+
+    What `current` is after the run: the promoted value where the document
+    was promoted, and otherwise the value the vault already held. That second
+    case is the repair: a key a failed write left on the old password is set
+    on the next `creds apply`. ``documents`` are the documents as the run read
+    them, which give `previous` there. `creds rotate` passes none, so it
+    writes only after its own promotions: repairing is `creds apply`'s job.
+
+    Held back, with ``SOPULI-W079``, without running kubectl: a document whose
+    promotion write failed, since the vault's `current` is then unknown, and
+    `creds rotate`'s documents whose read-back disagreed (``doubted``).
+    """
+    wanted: dict[KubernetesSecretRef, Wanted] = {}
+    held: dict[KubernetesSecretRef, str] = {}
+    for record in applied:
+        binding = record.binding
+        ref = binding.kubernetes_secret
+        if ref is None or binding.secret is None or binding.vault is None:
+            continue
+        if ref in wanted or ref in held:
+            continue
+        key = _lock_key(binding)
+        promotion = promotions.get(key)
+        if promotion is not None and promotion.error is not None:
+            held[ref] = "the vault's promotion failed, so `current` is not known"
+            continue
+        if key in doubted:
+            held[ref] = "the vault's read-back did not show the promoted password"
+            continue
+        want = _wanted_in_secret(record, promotion, documents)
+        if want is not None:
+            wanted[ref] = want
+    writes = {write.ref: write for write in write_all(wanted)}
+    for ref, reason in held.items():
+        writes[ref] = SecretWrite(ref, error=reason, attempted=False)
+    return writes
+
+
+def _wanted_in_secret(
+    record: _Applied, promotion: _Promotion | None, documents: Mapping[LockKey, Any] | None
+) -> Wanted | None:
+    """`current` after the run, and the other passwords the key may hold before
+    the write, or ``None`` where this row says nothing about `current`."""
+    source = record.source
+    if source is None:
+        return None
+    if promotion is not None and promotion.version is not None:
+        known = () if source.replaces is None else (source.replaces,)
+        return Wanted(source.value, known=known)
+    if documents is None or record.binding.secret is None:
+        return None
+    # Not promoted: `current` is what the vault held. A run that read `current`
+    # applied it; one that read `pending` or `previous` carries it as
+    # `replaces`.
+    current = source.value if source.stage == CURRENT else source.replaces
+    if current is None:
+        return None
+    stored = documents.get(_lock_key(record.binding))
+    previous = (
+        None if stored is None else stage_layout(record.binding.secret).read(stored.data, PREVIOUS)
+    )
+    known = (Secret(previous),) if isinstance(previous, str) else ()
+    return Wanted(current, known=known)
+
+
+def _secret_write_for(
+    record: _Applied, writes: Mapping[KubernetesSecretRef, SecretWrite]
+) -> SecretWrite | None:
+    """What happened to this row's Secret key, or ``None``."""
+    ref = record.binding.kubernetes_secret
+    return None if ref is None else writes.get(ref)
+
+
+def _secret_written(record: _Applied, writes: Mapping[KubernetesSecretRef, SecretWrite]) -> bool:
+    """Whether this run wrote this row's Secret key."""
+    write = _secret_write_for(record, writes)
+    return write is not None and write.changed
+
+
+def _written_notes(writes: Mapping[KubernetesSecretRef, SecretWrite]) -> list[str]:
+    """One line for each Secret key the run wrote, for the text view, where a
+    database row that needed no change would otherwise hide it."""
+    return [
+        f"set {describe_secret_key(write.ref)} to `current`"
+        for write in sorted(
+            writes.values(),
+            key=lambda one: (one.ref.context, one.ref.namespace, one.ref.name, one.ref.key),
+        )
+        if write.changed
+    ]
+
+
+def _unwritten(
+    applied: Sequence[_Applied], writes: Mapping[KubernetesSecretRef, SecretWrite]
+) -> list[Diagnostic]:
+    """``SOPULI-W079`` for each Secret key that was not set to `current`."""
+    accounts: dict[KubernetesSecretRef, list[str]] = {}
+    for record in applied:
+        ref = record.binding.kubernetes_secret
+        if ref is not None:
+            accounts.setdefault(ref, []).append(record.binding.account)
+    return [
+        kubernetes_secret_not_written(
+            describe_secret_key(write.ref), accounts.get(write.ref, []), write.error
+        )
+        for write in writes.values()
+        if write.error is not None
+    ]
+
+
+def _exit_after_secret_writes(code: int, writes: Mapping[KubernetesSecretRef, SecretWrite]) -> int:
+    """Exit 4 where the run would have exited 0 and a Secret key was not
+    written (C19): the databases and the vault are right, and an application
+    may still hold the old password, so the run did only part of its job."""
+    if code == int(ExitCode.SUCCESS) and any(not write.ok for write in writes.values()):
+        return int(ExitCode.PARTIAL)
+    return code
+
+
 def _skipped_pairs(records: Sequence[_Applied]) -> tuple[tuple[str, str], ...]:
     """The (account, target) pairs a guardrail skipped in one document's group.
 
@@ -15053,6 +15206,7 @@ def _applied_json(
     record: _Applied,
     promotions: Mapping[LockKey, _Promotion],
     refreshes: Mapping[ExternalSecretRef, Refresh],
+    writes: Mapping[KubernetesSecretRef, SecretWrite],
 ) -> dict[str, Any]:
     """One `results[]` entry, once the promotion for its document is known."""
     binding = record.binding
@@ -15078,6 +15232,7 @@ def _applied_json(
         error=record.error,
         redraws=record.redraws,
         refresh=_refresh_for(record, promotions, refreshes),
+        secret_write=_secret_write_for(record, writes),
     )
 
 
@@ -15887,9 +16042,17 @@ def creds_rotate(
     refreshes = _refresh_external_secrets(
         sequence.applied, sequence.promotions, doubted=sequence.doubted
     )
+    writes = (
+        {}
+        if refusal is not None or sequence.stolen is not None
+        else _write_kubernetes_secrets(
+            sequence.applied, sequence.promotions, doubted=sequence.doubted
+        )
+    )
     if refusal is None:
         document.results = sequence.staged_json + [
-            _applied_json(record, sequence.promotions, refreshes) for record in sequence.applied
+            _applied_json(record, sequence.promotions, refreshes, writes)
+            for record in sequence.applied
         ]
     # Every row, once the lock is let go -- `apply`'s arrangement and for its
     # reason: a row is final only once the promotion is decided. The staging
@@ -15924,8 +16087,12 @@ def creds_rotate(
     document.diagnostics.extend(unconfirmed_promotions)
     unrefreshed = _unrefreshed(refreshes)
     document.diagnostics.extend(unrefreshed)
+    unwritten = _unwritten(sequence.applied, writes)
+    document.diagnostics.extend(unwritten)
     states = [record.outcome.state for record in sequence.applied]
-    changed = sum(1 for record in sequence.applied if record.mutated)
+    changed = sum(
+        1 for record in sequence.applied if record.mutated or _secret_written(record, writes)
+    )
 
     if sequence.disagreed:
         # Before the takeover split: a takeover at `--finish-rollover` comes after
@@ -15953,6 +16120,7 @@ def creds_rotate(
             disagreed=len(sequence.disagreed),
             unclosed=sequence.unclosed,
         )
+        code = _exit_after_secret_writes(code, writes)
 
     document.finish(
         code,
@@ -15973,7 +16141,10 @@ def creds_rotate(
         else None
     )
     table = render_rotate(
-        [(record.binding, record.outcome, record.mutated) for record in sequence.applied],
+        [
+            (record.binding, record.outcome, record.mutated or _secret_written(record, writes))
+            for record in sequence.applied
+        ],
         staged=sequence.documents,
         promoted=sum(1 for one in sequence.promotions.values() if one.version is not None),
         disagreed=sequence.disagreed,
@@ -15990,6 +16161,8 @@ def creds_rotate(
         + [one.message for one in skipped_promotions]
         + [one.message for one in unconfirmed_promotions]
         + [one.message for one in unrefreshed]
+        + _written_notes(writes)
+        + [one.message for one in unwritten]
         + [one.message for one in unchecked]
         + [one.message for one in clear]
         + _lock_notices(manager)

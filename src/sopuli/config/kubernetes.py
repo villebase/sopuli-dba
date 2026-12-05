@@ -46,7 +46,9 @@ _SUBDOMAIN = re.compile(r"[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-
 _SUBDOMAIN_MAX = 253
 
 #: A key of a Secret's ``data``, as Kubernetes accepts it.
-_DATA_KEY = re.compile(r"[-._a-zA-Z0-9]+")
+#: Not `.` or `..`, and not a key that starts with `..`: Kubernetes refuses
+#: those too.
+_DATA_KEY = re.compile(r"(?!\.\.?$)(?!\.\.)[-._a-zA-Z0-9]+")
 _DATA_KEY_MAX = 253
 
 _TOKEN_SOURCE = "a `kubernetes:` value resolves from §7's tokens, as a secret ref does"
@@ -159,7 +161,10 @@ def resolve_kubernetes(
         pattern=_DATA_KEY,
         limit=_DATA_KEY_MAX,
         kind="a Secret key",
-        hint=f"letters, digits, `-`, `_` and `.`, at most {_DATA_KEY_MAX} characters",
+        hint=(
+            f"letters, digits, `-`, `_` and `.`, at most {_DATA_KEY_MAX} characters, "
+            "and not `.`, `..` or a key that starts with `..`"
+        ),
         at=written["key"][1],
     )
     return KubernetesSecretRef(

@@ -129,14 +129,17 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
 
 
 def check_profile_predicates(config: Config) -> None:
-    """A `profile:` entry's policy may not move its accounts off that profile.
+    """A `profile:` entry with `roles` may not have a policy on another profile.
 
-    UC-4 §3. The policy is the entry's `policy:`, else `defaults.policy`, read
-    from the file alone. A policy that sets no `account.profile`, or a name
-    `policies:` does not hold, has no conflict to find here.
+    UC-4 §3. An entry without `roles` is not one `user apply` acts on, so it is
+    not checked: a UC-2 config that loads today keeps loading. The policy is
+    the entry's `policy:`, else `defaults.policy`, read from the file alone.
+    A policy that sets no `account.profile`, or a name `policies:` does not
+    hold, has no conflict to find here.
     """
     for index, rule in enumerate(config.personal_accounts):
-        if rule.profile is None:
+        # Only an entry with `roles` is one `user apply` acts on (UC-4 §3).
+        if rule.profile is None or not rule.roles:
             continue
         name = rule.policy or config.defaults.policy
         policy = next((p for p in config.policies if p.name == name), None)

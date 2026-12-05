@@ -4163,7 +4163,7 @@ match instead:
 | an application's `oracle: container_clause` may not bind to a target of another product, and neither may `oracle.default_tablespace`, `oracle.temporary_tablespace` or `oracle.quota` of an application or a personal-accounts entry | yes |
 | `roles_exact: true` needs a non-empty `roles`, and a role is not written twice | yes |
 | a `personal_accounts:` entry with `roles_exact: true` and a `role:` predicate lists that role in `roles` (by `upper()`) | yes |
-| a `profile:` predicate entry's policy (`policy:`, else `defaults.policy`) sets no `account.profile`, or the same one (by `upper()`) | yes |
+| a `profile:` predicate entry that declares `roles` has a policy (`policy:`, else `defaults.policy`) that sets no `account.profile`, or the same one (by `upper()`) | yes |
 | a tablespace is not named twice in one `oracle.quota`, by `upper()` | yes |
 | two accounts may not resolve to one secret ref | yes |
 | `require:` may not exceed `length:`, or ask for specials a charset lacks | yes |
@@ -4472,10 +4472,11 @@ notices until a rotation.
 - a `personal_accounts:` entry with `roles_exact: true` and a `role:` predicate
   whose role is not in `roles` → error, since it would revoke the role that
   declares the entry. An empty `roles` is refused first, by the rule above
-- a `personal_accounts:` entry declared by `profile:` whose policy (its
-  `policy:`, else `defaults.policy`) has an `account.profile` other than that
-  profile → error, since `user apply` would move the accounts off the profile
-  that admits them. Names compare by `upper()`
+- a `personal_accounts:` entry declared by `profile:` that has `roles`, whose
+  policy (its `policy:`, else `defaults.policy`) has an `account.profile` other
+  than that profile → error, since `user apply` would move the accounts off the
+  profile that admits them. An entry without `roles` is not checked. Names
+  compare by `upper()`
 - a tablespace named twice in one `oracle.quota`, compared by `upper()` → error
 - `admin.auth: external` beside a `username:` → error rather than the username
   being ignored. The wallet decides who connects, and a file that appears to name

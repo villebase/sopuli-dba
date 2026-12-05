@@ -143,7 +143,7 @@ def test_roles_exact_with_empty_roles_names_the_empty_roles_rule_first() -> None
     assert "needs `roles:`" in message
 
 
-PROFILE_RULE: dict[str, Any] = {"profile": "DEV_USERS"}
+PROFILE_RULE: dict[str, Any] = {"profile": "DEV_USERS", "roles": ["acme_read_role"]}
 
 
 def policies(profile: str | None) -> dict[str, Any]:
@@ -162,6 +162,17 @@ def test_profile_predicate_policy_profile_mismatch_refused() -> None:
     assert "personal_accounts[0]" in message
     assert "DEV_USERS" in message
     assert "APP_USERS" in message
+
+
+def test_profile_predicate_policy_profile_mismatch_without_roles_loads() -> None:
+    config = build_config(
+        document(
+            policies=policies("APP_USERS"),
+            personal_accounts=[{"profile": "DEV_USERS", "policy": "personal-standard"}],
+        )
+    )
+
+    assert config.personal_accounts[0].roles == ()
 
 
 def test_profile_predicate_policy_from_defaults_mismatch_refused() -> None:

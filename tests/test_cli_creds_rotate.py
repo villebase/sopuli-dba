@@ -513,6 +513,7 @@ def test_a_rotation_asks_eso_to_refresh_after_the_promotion(
         "sopuli.cli.refresh_all",
         lambda refs, *, now: refresh_all(refs, now=now, runner=kubectl, find=lambda: "kubectl"),
     )
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: "kubectl")
     estate()
     config = CONFIG + (
         "    kubernetes:\n"
@@ -562,6 +563,7 @@ def test_a_read_back_that_disagrees_asks_nothing_of_eso(
         "sopuli.cli.refresh_all",
         lambda refs, *, now: refresh_all(refs, now=now, runner=kubectl, find=lambda: "kubectl"),
     )
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: "kubectl")
     estate(store=Lagging())
     config = CONFIG + (
         "    kubernetes:\n"
@@ -613,7 +615,34 @@ def fake_cluster(
         "sopuli.cli.write_all",
         lambda wanted: write_all(wanted, runner=kubectl, find=lambda: "kubectl"),
     )
+    # The plan's own look for kubectl (#1711).
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: "kubectl")
     return cluster, calls
+
+
+def test_a_rotation_with_a_secret_write_and_no_kubectl_is_refused_before_anything_is_staged(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    validator: Draft202012Validator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1711: exit 5 at plan time, so nothing is drawn, staged or changed."""
+    _, calls = fake_cluster(monkeypatch)
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: None)
+    harness = estate()
+    before = stored(harness["store"], "apps/acme/appdb-alpha")
+
+    result = run(
+        runner, write_config(WRITING_CONFIG), "--select", "tenant=alpha", "--output", "json"
+    )
+
+    found = document(result)
+    validator.validate(found)
+    assert found["exit_code"] == ExitCode.UNSUPPORTED_CAPABILITY
+    assert found["error"]["category"] == "capability"
+    assert calls == []
+    assert stored(harness["store"], "apps/acme/appdb-alpha") == before
 
 
 def test_a_rotation_sets_the_secret_key_to_the_promoted_password(

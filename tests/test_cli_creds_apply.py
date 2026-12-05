@@ -6126,6 +6126,8 @@ def fake_kubectl(
         return refresh_all(refs, now=now, runner=runner, find=lambda: "kubectl")
 
     monkeypatch.setattr("sopuli.cli.refresh_all", recorded)
+    # The plan's own look for kubectl (#1711).
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: "kubectl")
     return calls
 
 
@@ -6296,6 +6298,8 @@ def fake_cluster(
         return write_all(wanted, runner=kubectl, find=lambda: "kubectl")
 
     monkeypatch.setattr("sopuli.cli.write_all", recorded)
+    # The plan's own look for kubectl (#1711).
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: "kubectl")
     return cluster, calls
 
 
@@ -6512,3 +6516,101 @@ def test_a_dry_run_names_the_secret_keys_and_runs_no_kubectl(
     assert "key 'DB_PASSWORD' of Secret acme-alpha/acme-db on context prod-cluster" in (
         result.output
     )
+
+
+# ------------------------------------------- kubectl looked for at plan time ---
+
+
+def test_a_secret_write_without_kubectl_is_refused_before_anything_changes(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    validator: Draft202012Validator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1711: found only after the promotion, the write would fail and leave the
+    application on the old password. So the run is refused at plan time, exit 5,
+    with no database or vault change."""
+    _, calls = fake_cluster(monkeypatch)
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: None)
+    harness = estate()
+
+    result = run(runner, write_config(WRITING_CONFIG), "--output", "json")
+
+    found = document(result)
+    validator.validate(found)
+    assert found["exit_code"] == ExitCode.UNSUPPORTED_CAPABILITY
+    assert found["error"]["category"] == "capability"
+    assert "kubectl was not found on PATH" in found["error"]["message"]
+    assert "key 'DB_PASSWORD' of Secret acme-alpha/acme-db" in found["error"]["message"]
+    assert calls == []
+    assert all(session.changed == [] for session in harness["sessions"])
+    assert "previous" not in stored(harness["store"], "apps/acme/appdb-alpha")
+
+
+def test_a_dry_run_without_kubectl_warns_and_succeeds(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    validator: Draft202012Validator,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1711: the dry run says what the real run would refuse, as W080."""
+    fake_cluster(monkeypatch)
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: None)
+    estate()
+
+    as_json = run(runner, write_config(WRITING_CONFIG), "--dry-run", "--output", "json")
+    as_text = run(runner, write_config(WRITING_CONFIG), "--dry-run")
+
+    body = document(as_json)
+    validator.validate(body)
+    assert body["exit_code"] == ExitCode.SUCCESS
+    (warning,) = [one for one in body["diagnostics"] if one.get("code") == "SOPULI-W080"]
+    assert "key 'DB_PASSWORD' of Secret acme-alpha/acme-db" in warning["message"]
+    assert "key 'DB_PASSWORD' of Secret acme-beta/acme-db" in warning["message"]
+    assert as_text.exit_code == ExitCode.SUCCESS
+    assert "kubectl was not found on PATH" in as_text.output
+
+
+def test_a_refresh_without_kubectl_warns_at_plan_time_and_the_run_goes_on(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1711: C18's refresh never changes a run's outcome, so a missing kubectl
+    is W080 before the run and W078 for each ExternalSecret after it."""
+    monkeypatch.setattr(
+        "sopuli.cli.refresh_all",
+        lambda refs, *, now: refresh_all(refs, now=now, find=lambda: None),
+    )
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: None)
+    harness = estate()
+
+    result = run(runner, write_config(REFRESHING_CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    codes = [one.get("code") for one in document(result)["diagnostics"]]
+    assert codes.count("SOPULI-W080") == 1
+    assert codes.count("SOPULI-W078") == 2
+    assert codes.index("SOPULI-W080") < codes.index("SOPULI-W078")
+    assert stored(harness["store"], "apps/acme/appdb-alpha")["DB_CREDENTIALS"] == {
+        "acme_web_user": STAGED
+    }
+
+
+def test_no_kubernetes_block_does_not_look_for_kubectl(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    looked: list[bool] = []
+    monkeypatch.setattr("sopuli.cli.find_kubectl", lambda: looked.append(True))
+    estate()
+
+    result = run(runner, write_config(CONFIG), "--output", "json")
+
+    assert result.exit_code == ExitCode.SUCCESS
+    assert looked == []

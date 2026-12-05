@@ -700,6 +700,10 @@ password. A key that holds anything else, such as a connection string, is left
 as it was. So the first time, create the key empty, or put the current
 password in it by hand.
 
+**Without `kubectl`.** The tool looks for `kubectl` on `PATH` before it
+changes anything. If it is not there, the run is refused with exit 5 and
+nothing changes. `--dry-run` shows the plan with `SOPULI-W080` instead.
+
 **When it fails.** The database and the vault are not rolled back. The run
 prints `SOPULI-W079`, naming the key and kubectl's reason, and exits 4. Run
 `creds apply` again once the cause is fixed: it sets the key and changes

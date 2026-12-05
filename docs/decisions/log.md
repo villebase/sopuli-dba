@@ -501,7 +501,10 @@ the register.
      process to `kubectl` on stdin, as the Secret's store write.
   2. A failed write fails the account and the exit code is non-zero. Nothing
      is rolled back. Running `creds apply` again repairs the Secret, because
-     the write is convergent.
+     the write is convergent. #1711 later decided one cause differently:
+     where `kubectl` is not on `PATH`, a run with a Secret write is refused
+     at plan time with exit 5, before any database or vault change, and its
+     `--dry-run` warns with `SOPULI-W080`.
   3. A scheduled run needs a cluster credential beside the database's. The
      documentation says to scope it to `get` and `update` on the named
      Secrets. `kubectl` runs under a time limit, so a kubeconfig that waits

@@ -195,6 +195,7 @@ from sopuli.diagnostics import (
     handover_left_behind,
     identity_unchecked,
     install_diagnostics,
+    kubectl_not_found,
     kubernetes_secret_not_written,
     lock_broken,
     lock_diagnostics,
@@ -306,8 +307,8 @@ from sopuli.keyring_change import (
     set_entry,
 )
 from sopuli.keyring_survey import survey as keyring_survey
-from sopuli.kubernetes_refresh import Refresh, describe, refresh_all
-from sopuli.kubernetes_secret import SecretWrite, Wanted, write_all
+from sopuli.kubernetes_refresh import Refresh, describe, find_kubectl, refresh_all
+from sopuli.kubernetes_secret import KubectlNotFoundError, SecretWrite, Wanted, write_all
 from sopuli.kubernetes_secret import describe as describe_secret_key
 from sopuli.lock.errors import LockDeniedError, LockError, LockStolenError
 from sopuli.lock.inspect import declared_locks, mode_of, reset_region, resolvable_locks, survey
@@ -10083,6 +10084,7 @@ def creds_apply(
     # a refusal means nothing, and teaches people to answer without reading.
     # Where a question will be asked, the plan is printed now, before the logins.
     action = "applying a password"
+    _require_kubectl(bindings, run)
     demand = _refuse_unconfirmable(plan, run, action=action, confirmed=confirm, noun="apply")
     rolls_back = _asks_rollback(source_stage, confirmed=confirm, previewing=run.dry_run)
     if rolls_back:
@@ -14415,6 +14417,34 @@ def _promote_documents(
     return promotions, None
 
 
+def _require_kubectl(bindings: Sequence[Binding], run: Invocation) -> None:
+    """Look for `kubectl` while the plan is built, where a binding needs it (#1711).
+
+    Found missing, a run that would write a Secret's key (C19) is refused with
+    exit 5, before any database or vault change: the write would otherwise fail
+    after the promotion and leave the application on the old password. A dry run,
+    or a run with only ExternalSecret refreshes (C18), gets ``SOPULI-W080`` and
+    goes on, because C18 says the refresh never changes a run's outcome.
+    """
+    refreshes = sorted(
+        {describe(binding.external_secret) for binding in bindings if binding.external_secret}
+    )
+    writes = sorted(
+        {
+            describe_secret_key(binding.kubernetes_secret)
+            for binding in bindings
+            if binding.kubernetes_secret
+        }
+    )
+    if not refreshes and not writes:
+        return
+    if find_kubectl() is not None:
+        return
+    if writes and not run.dry_run:
+        raise KubectlNotFoundError(writes)
+    run.document.warn_in_text(kubectl_not_found(refreshes, writes))
+
+
 def _refresh_external_secrets(
     applied: Sequence[_Applied],
     promotions: Mapping[LockKey, _Promotion],
@@ -15920,6 +15950,8 @@ def creds_rotate(
     # A run nobody can answer is refused before the store and target logins
     # below (#1261). The plan is printed before them too: a target with
     # `auth: prompt` asks for a password at its login (invariant 8).
+    # Before the question, so a run that would be refused is not asked.
+    _require_kubectl(bindings, run)
     if not confirm and not run.dry_run:
         _refuse_unconfirmable_rotation(run)
         _show_plan(plan, run, noun="rotation")

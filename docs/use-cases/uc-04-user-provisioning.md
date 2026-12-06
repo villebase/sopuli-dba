@@ -222,7 +222,9 @@ error, exit 2. Where the config alone tells, because no application binds the
 name, no entry names it and no `profile:` or `role:` entry reaches a selected
 target, the refusal comes before anything connects. Where only a predicate
 could admit it, it comes after the plan, once every target has been read and
-none admitted it. The maintainer decided this in
+none admitted it. A dry run that could not reach a target cannot tell, so it
+does not refuse: it reports that target's account as `ERROR`. The maintainer
+decided this in
 [#1749](../decisions/log.md#1749).
 
 **The plan.** For each account and target, the plan lists what the run will do,

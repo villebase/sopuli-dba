@@ -7099,9 +7099,12 @@ def user_apply_command(
     stolen: LockStolenError | None = None
     try:
         plans = _plan_user_apply(connections, config, bindings, run, personal=candidates)
-        if named is not None and user_apply.nothing_declared(list(plans.values())):
+        read_all = all(one.session is not None for one in connections)
+        if named is not None and read_all and user_apply.nothing_declared(list(plans.values())):
             # Only a predicate could admit the name, every target was read,
             # and none admitted it: a typo, refused before anything changes.
+            # A dry run that could not reach a target cannot tell, so it
+            # reports that target as failed instead.
             refuse_undeclared_account(named)
         secrets, notes = _user_apply_secrets(plans, config, run)
         planned = [one for each in plans.values() for one in each.accounts]

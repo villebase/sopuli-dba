@@ -385,6 +385,60 @@ def test_a_create_whose_statement_went_out_may_log_in_somewhere(
     assert "may log in nowhere" in result.output
 
 
+def test_a_create_that_may_have_committed_hands_the_token_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """As after an interrupt: the account may exist with the delivered
+    password, so the row is `outcome_unknown`, the token is handed over, the
+    record is written, and the hint names `account reset-password`."""
+    lost = DriverError("DPI-1080: connection was closed by ORA-03113", code="DPI-1080")
+    lost.password_sent = True
+    personal["session"].create_error = lost
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.FAILURE, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["outcome_unknown"]) == ("ERROR", True)
+    assert row["delivered"] == "vault_wrapped"
+    assert "may have run" in row["actions"][0]["detail"]
+    assert "account reset-password" in row["error"]["hint"]
+    assert TOKEN in result.stderr
+    assert TOKEN not in result.stdout, "the token reached the document"
+    assert personal["journal"].read(record_at()) is not None
+
+
+def test_a_create_refused_before_sending_hands_nothing_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A create refused before the password crossed logs in nowhere for
+    certain, so nothing is handed over and nothing is recorded."""
+    personal["session"].create_error = DriverError("ORA-01031: insufficient privileges")
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    (row,) = rows(result)
+    assert "outcome_unknown" not in row
+    assert "delivered" not in row
+    assert TOKEN not in result.output
+    assert personal["journal"].read(record_at()) is None
+
+
+def test_a_dry_run_with_an_unreached_target_does_not_refuse_the_name(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Only a predicate could admit the name, and one target could not be
+    reached: a dry run cannot tell that no target admits it, so it reports
+    that target as failed rather than refusing the name (#1749)."""
+    personal["refuse"][BETA] = DriverError("ORA-12541: no listener", code="ORA-12541")
+
+    result = apply(write_config, "--account", "dev_gamma", "--dry-run", config=TWO)
+
+    assert json.loads(result.stdout)["exit_code"] == ExitCode.FAILURE, result.output
+    states = {(row["target"], row["state"]) for row in rows(result)}
+    assert states == {(TARGET, "ACCOUNT_MISSING"), (BETA, "ERROR")}
+
+
 def test_an_interrupt_during_the_create_still_hands_the_token_over(
     write_config: WriteConfig, personal: Any
 ) -> None:

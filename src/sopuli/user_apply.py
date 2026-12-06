@@ -23,7 +23,7 @@ after every target has been planned and checked.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from sopuli.apply import attributes_for
@@ -119,8 +119,8 @@ LOGS_IN_NOWHERE = (
 #: known: the server may have created the account with the delivered value.
 MAY_LOG_IN_NOWHERE = (
     "the new password was delivered, and it may log in nowhere: the statement "
-    "reached the server, which may have created the account with it, so check "
-    "whether the account exists before the next run"
+    "reached the server, which may have created the account with it, so its "
+    "hand-over is printed"
 )
 
 #: A personal create interrupted after its delivery: the hand-over is still
@@ -703,6 +703,17 @@ def apply_target(
         )
 
 
+def _may_exist_hint(account: str, target: str) -> str:
+    """What to do about a personal account whose create may have committed
+    with a password that was delivered and handed over."""
+    return (
+        f"check whether {account} exists on {target}: where it does, its "
+        "owner may hold the delivered password, or give it a new one with "
+        f"`sopuli account reset-password --account {account} --target {target}`; "
+        "where it does not, run `user apply` again"
+    )
+
+
 def _create(
     session: Any,
     one: AccountPlan,
@@ -776,14 +787,26 @@ def _apply_account(
             cause = error.cause if isinstance(error, DeliveredNotCreatedError) else error
             reported = finding(cause)
             sent = action.kind is ActionKind.CREATE and bool(getattr(cause, "password_sent", False))
+            # A personal create that failed after its statement reached the
+            # server may have committed: the account may exist with the
+            # delivered password, so it is handed over as after an interrupt.
+            uncertain = undelivered and sent and one.personal
             left = [step_detail(a, delivery=how) for a in one.actions[index:]]
+            if uncertain:
+                ran = f"{step_detail(action, delivery=how)}: may have run"
+                steps.append(Step(action.kind.value, ran, False))
+                left = left[1:]
             steps += [
-                Step(a.kind.value, step_detail(a, delivery=how), False) for a in one.actions[index:]
+                Step(a.kind.value, step_detail(a, delivery=how), False)
+                for a in one.actions[index + (1 if uncertain else 0) :]
             ]
             detail = f"{reported.message}; not done: {', '.join(left)}"
             if undelivered:
                 detail = f"{detail}; {MAY_LOG_IN_NOWHERE if sent else LOGS_IN_NOWHERE}"
             receipt = error.receipt if isinstance(error, DeliveredNotCreatedError) else None
+            if uncertain:
+                delivered = delivered or (held[0] if held else None)
+                reported = replace(reported, hint=_may_exist_hint(account, target))
             return AccountResult(
                 account,
                 target,
@@ -796,8 +819,10 @@ def _apply_account(
                 # A refused create may still have carried the password over
                 # the connection (DriverError.password_sent).
                 password_sent=sent,
+                outcome_unknown=uncertain,
                 # A grant that fails after the create leaves an account whose
-                # owner holds its password, so it is still handed over.
+                # owner holds its password, so it is still handed over; so
+                # does a create that may have committed.
                 delivered=delivered,
                 left_behind=receipt.left_behind if receipt is not None else None,
             )
@@ -827,12 +852,7 @@ def _apply_account(
             if unknown and one.personal:
                 if delivered is not None:
                     message = f"{message}; {INTERRUPTED_AFTER_DELIVERY}"
-                hint = (
-                    f"check whether {account} exists on {target}: where it does, its "
-                    "owner may hold the delivered password, or give it a new one with "
-                    f"`sopuli account reset-password --account {account} --target {target}`; "
-                    "where it does not, run `user apply` again"
-                )
+                hint = _may_exist_hint(account, target)
             into.append(
                 AccountResult(
                     account,

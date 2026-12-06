@@ -152,6 +152,8 @@ class ProvisionSession(FakeSession):
         #: What `accounts_matching` raises, such as a missing capability.
         self.matching_error: Exception | None = None
         self.created: list[tuple[str, str]] = []
+        #: Roles on the target, by name, which an account to create may clash with.
+        self.role_names: frozenset[str] = frozenset()
         self.applied: list[Action] = []
         self.observed: list[str] = []
 
@@ -174,7 +176,10 @@ class ProvisionSession(FakeSession):
         profile: str | None,
         tablespaces: frozenset[str],
         revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
     ) -> tuple[str, ...]:
+        if create is not None and create.upper() in self.role_names:
+            return (*self.lacks, f"account {create.upper()}: a role of that name exists")
         return self.lacks
 
     def describe_user(self, account: str) -> UserState:
@@ -980,3 +985,35 @@ def test_an_interrupt_during_the_create_says_it_may_have_run(
     assert (grant["kind"], grant["applied"]) == ("grant", False)
     assert [one["code"] for one in row["warnings"]] == ["SOPULI-W081"]
     assert "SOPULI-W031" in [one.get("code") for one in loaded["diagnostics"]]
+
+
+def test_a_role_named_like_the_account_refuses_at_plan_time(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Oracle keeps users and roles in one namespace: an account to create
+    whose name a role holds would fail with ORA-01920, so the run is refused
+    at plan time, exit 5, naming the role, and nothing changes."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    session = ProvisionSession("appdb-alpha")
+    session.role_names = frozenset({ACCOUNT.upper()})
+    estate["sessions"]["appdb-alpha"] = session
+
+    result = apply(write_config, "--target", "appdb-alpha")
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    assert "a role of that name exists" in message(result)
+    assert session.changes == []
+
+
+def test_a_dry_run_does_not_count_a_turned_away_account_as_a_change(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A row the guardrails turn away carries a `none` step, which changes
+    nothing, so the preview's closing line does not count it."""
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha", accounts={ACCOUNT: converged(roles=())}, vendor_maintained=True
+    )
+
+    result = apply(write_config, "--target", "appdb-alpha", "--dry-run")
+
+    assert "would change 0 of 1 accounts" in click.unstyle(result.output), result.output

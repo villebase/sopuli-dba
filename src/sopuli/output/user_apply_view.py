@@ -18,7 +18,7 @@ from sopuli.output.palette import Role, paint, state_cell
 from sopuli.output.reset_view import handover_entry
 from sopuli.output.table import Column, render_table
 from sopuli.provision import Finding
-from sopuli.user_apply import AccountPlan, AccountResult, step_detail
+from sopuli.user_apply import NOT_ATTEMPTED, AccountPlan, AccountResult, step_detail
 
 #: Column widths, in the sibling views' units.
 _ACCOUNT = 24
@@ -56,6 +56,14 @@ def build_result(one: AccountResult) -> dict[str, Any]:
             for step in one.steps
         ],
     }
+    if (
+        not one.steps
+        and one.detail is not None
+        and (one.informational or one.state == NOT_ATTEMPTED)
+    ):
+        # The reason the run left the account alone, in `creds apply`'s shape
+        # for a row turned away: one `none` action whose detail says why.
+        entry["actions"] = [{"kind": "none", "applied": False, "detail": one.detail}]
     if one.findings:
         entry["provision_findings"] = [
             {"code": finding.code, "subject": finding.subject} for finding in one.findings
@@ -159,7 +167,8 @@ def _verdict(results: Sequence[AccountResult], *, preview: bool) -> str:
     undeclared = len(results) - len(counted)
     tail = f"; {undeclared} not declared" if undeclared else ""
     if preview:
-        would = sum(1 for one in counted if one.steps)
+        # A row turned away carries one `none` step, which changes nothing.
+        would = sum(1 for one in counted if any(step.kind != "none" for step in one.steps))
         return paint(f"would change {would} of {len(counted)} accounts{tail}", Role.HEADING)
     changed = sum(1 for one in counted if one.changed)
     failed = sum(1 for one in counted if not one.set_up)

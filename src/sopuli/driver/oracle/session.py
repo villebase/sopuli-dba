@@ -736,11 +736,13 @@ class OracleSession(ClosesConnection):
         profile: str | None,
         tablespaces: frozenset[str],
         revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
     ) -> tuple[str, ...]:
         """What this target lacks for the run
         (:func:`~sopuli.driver.oracle.provisioning.missing`). ``GRANT ANY
         ROLE``, the ``role_admin`` capability, stands in for ``ADMIN OPTION``
-        on each role."""
+        on each role. ``create`` is the account the run would create, which a
+        role of the same name refuses."""
         role_admin = self.scope().supports(ROLE_ADMIN)
         with traced_cursor(self.connection) as cursor:
             return missing_for_provisioning(
@@ -750,6 +752,7 @@ class OracleSession(ClosesConnection):
                 profile=profile,
                 tablespaces=tablespaces,
                 role_admin=role_admin,
+                create=create,
             )
 
     def create_account(self, account: str, secret: Secret, desired: Desired) -> None:

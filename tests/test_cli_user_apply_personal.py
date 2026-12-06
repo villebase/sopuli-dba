@@ -299,6 +299,11 @@ def test_an_account_no_entry_admits_is_undeclared_and_informational(
     states = {(row["target"], row["state"]) for row in rows(result)}
     assert states == {(TARGET, "CREATED"), (BETA, "UNDECLARED")}
     assert personal["sessions"][BETA].changes == []
+    # The reason is in the document, as a `none` action.
+    (beta,) = [row for row in rows(result) if row["target"] == BETA]
+    ((none,),) = [beta["actions"]]
+    assert (none["kind"], none["applied"]) == ("none", False)
+    assert "admits this account" in none["detail"]
 
 
 def test_a_name_nothing_declares_is_refused_after_the_plan(
@@ -1027,6 +1032,12 @@ def test_a_lost_lock_keeps_an_undeclared_row_informational(
     summary = loaded["summary"]
     assert (summary["total"], summary["not_declared"]) == (1, 1)
     assert loaded["exit_code"] == ExitCode.LOCK_HELD
+    # Each row says why, as a `none` action.
+    reasons = {row["target"]: row["actions"] for row in loaded["results"]}
+    assert reasons[TARGET][0]["kind"] == "none"
+    assert "not attempted" in reasons[TARGET][0]["detail"]
+    assert reasons[BETA][0]["kind"] == "none"
+    assert "admits existing accounts only" in reasons[BETA][0]["detail"]
 
 
 def test_a_skipped_re_plan_reports_its_findings(write_config: WriteConfig, personal: Any) -> None:
@@ -1047,3 +1058,44 @@ def test_a_skipped_re_plan_reports_its_findings(write_config: WriteConfig, perso
     assert row["state"] == "SKIPPED"
     assert "AMBIGUOUS_ROLE" in [one["code"] for one in row["provision_findings"]]
     assert personal["events"] == []
+
+
+# ------------------------------------------------- the final review, #1749 ---
+
+
+def test_a_role_named_like_a_personal_account_refuses_at_plan_time(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A role holds the account's name, so `CREATE USER` would fail with
+    ORA-01920 every run after a fresh delivery: refused at plan time, exit 5,
+    before anything is delivered."""
+    personal["session"].role_names = frozenset({"DEV_ALPHA"})
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert getattr(result.exception, "exit_code", None) == ExitCode.UNSUPPORTED_CAPABILITY
+    assert "a role of that name exists" in str(result.exception)
+    assert personal["events"] == []
+    assert personal["backend"].delivered == []
+
+
+def test_ora_01920_with_no_account_logs_in_nowhere(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """ORA-01920 where a read then finds no account: nobody beat the create
+    (a role holds the name), so the delivered value logs in nowhere, nothing
+    is handed over or recorded, and the row does not say another actor
+    created it."""
+    clash = DriverError(
+        "ORA-01920: user name 'DEV_ALPHA' conflicts with another user or role name",
+        code="ORA-01920",
+    )
+    clash.password_sent = True
+    personal["session"].create_error = clash
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED, json_out=False)
+
+    assert "it logs in nowhere" in result.output
+    assert "created by another actor" not in result.output
+    assert TOKEN not in result.output
+    assert personal["journal"].read(record_at()) is None

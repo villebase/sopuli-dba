@@ -442,7 +442,7 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
+| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
 | the create, after the delivery, and a read of the account finds it missing | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
 | the create, after the delivery, and a read of the account finds it | the account, with its owner holding its password: the create took effect. The token is handed over and the record written | grants the roles, and does not touch the password |
 | the create, after the delivery, and the account cannot be read: the session is gone, the read fails, or the run was interrupted once the statement was out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
@@ -500,6 +500,11 @@ CREATE USER "ACME_APP_USER" IDENTIFIED BY "<password>"
   DEFAULT TABLESPACE "ACME_DATA" TEMPORARY TABLESPACE "TEMP"
   QUOTA UNLIMITED ON "ACME_DATA" PROFILE "ACME_APP_PROF"
 ```
+
+Users and roles share one namespace, so a role with the name of an account
+to create would make the `CREATE USER` fail with ORA-01920. The plan looks the
+name up in `DBA_ROLES` and refuses such an account at plan time, exit 5,
+naming the role, for an application and a personal account alike.
 
 The account's name is created in upper case, the spelling that an unquoted
 `CREATE USER acme_app_user` gives, so every later verb finds it by `upper()`.

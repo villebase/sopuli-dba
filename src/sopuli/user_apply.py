@@ -22,6 +22,7 @@ after every target has been planned and checked.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -435,7 +436,10 @@ def plan_personal(
         problems = [
             f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS
         ]
-        problems += [f"{here}: {one}" for one in _lacks(session, desired, actions, exists=False)]
+        problems += [
+            f"{here}: {one}"
+            for one in _lacks(session, desired, actions, exists=False, account=account)
+        ]
         # A `profile:` or `role:` entry that would admit the account once it
         # holds what the create gives it: the next run would refuse it as
         # admitted by two entries, so this one refuses it now.
@@ -541,7 +545,10 @@ def plan_target(
                 f"(also `personal_accounts:` {others[binding.account.upper()]})"
             )
         problems += [
-            f"{here}: {one}" for one in _lacks(session, desired, actions, exists=observed.exists)
+            f"{here}: {one}"
+            for one in _lacks(
+                session, desired, actions, exists=observed.exists, account=binding.account
+            )
         ]
     for candidate in personal:
         planned, found = plan_personal(session, config, candidate, target_type)
@@ -599,8 +606,17 @@ def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, s
     return admitted, problems
 
 
-def _lacks(session: Any, desired: Desired, actions: Sequence[Action], *, exists: bool) -> list[str]:
-    """What the target lacks for this account's steps (UC-4 §4)."""
+def _lacks(
+    session: Any,
+    desired: Desired,
+    actions: Sequence[Action],
+    *,
+    exists: bool,
+    account: str | None = None,
+) -> list[str]:
+    """What the target lacks for this account's steps (UC-4 §4). ``account``
+    is the account's name, which a create needs free: on Oracle a role of the
+    same name refuses it."""
     grants = frozenset(a.subject for a in actions if a.kind is ActionKind.GRANT)
     revokes = frozenset(a.subject for a in actions if a.kind is ActionKind.REVOKE)
     creates = any(a.kind is ActionKind.CREATE for a in actions)
@@ -621,7 +637,11 @@ def _lacks(session: Any, desired: Desired, actions: Sequence[Action], *, exists:
     profile = desired.profile if creates or "profile" in attributes else None
     lacking = list(
         session.check_provisionable(
-            grants, profile=profile, tablespaces=frozenset(tablespaces), revokes=revokes
+            grants,
+            profile=profile,
+            tablespaces=frozenset(tablespaces),
+            revokes=revokes,
+            create=account if creates else None,
         )
     )
     scope = session.scope()
@@ -928,6 +948,12 @@ def _apply_account(
             # read under the lock and this create: it holds a password this
             # run did not set, so nothing is handed over or recorded.
             beaten = undelivered and one.personal and getattr(cause, "code", None) == NAME_CONFLICT
+            if beaten:
+                # A role of the same name raises ORA-01920 too: where no
+                # account exists, nobody beat the create, and the read below
+                # settles it as one that logs in nowhere.
+                with contextlib.suppress(Exception):
+                    beaten = bool(session.observe_account(account).exists)
             settled = (
                 _settle(session, account, cause)
                 if undelivered and sent and one.personal and not beaten

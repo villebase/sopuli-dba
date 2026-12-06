@@ -1856,6 +1856,7 @@ class Provisioner(Protocol):
         profile: str | None,
         tablespaces: frozenset[str],
         revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
     ) -> tuple[str, ...]:
         """What the target lacks for the run, one name each, such as
         ``"role ACME_APP_ROLE"``, ``"role ACME_APP_ROLE: no ADMIN OPTION"``,
@@ -1863,7 +1864,9 @@ class Provisioner(Protocol):
 
         ``roles`` are the roles the run would grant, and ``revokes`` the roles
         it would revoke under ``roles_exact``; the session needs the right to
-        grant each of both. An empty tuple means the target can be
+        grant each of both. ``create`` is the account the run would create:
+        where a role or another principal already holds that name, the create
+        cannot succeed, and it is named. An empty tuple means the target can be
         provisioned. The command turns a non-empty one into exit 5
         (invariant 4).
         """

@@ -175,6 +175,46 @@ def test_user_apply_creates_and_converges_live(
         assert cursor.fetchall() == [(ROLE, "YES")]
 
 
+CLASH = "ACME_CLASH_ROLE"
+
+
+def test_a_role_named_like_the_account_is_refused_at_plan_time_live(
+    write_config: WriteConfig,
+    live_oracle: Environment,
+    estate: Any,
+) -> None:
+    """Users and roles share one namespace: an account to create whose name a
+    role holds is refused at plan time, exit 5, naming the role, before the
+    vault is read or anything is created."""
+    with estate.cursor() as cursor:
+        cursor.execute(f"create role {CLASH}")
+    try:
+        path = write_config(
+            CONFIG.format(
+                run_as=RUN_AS.lower(),
+                run_as_env=RUN_AS_ENV,
+                addr="http://127.0.0.1:8200",
+                mount="kv",
+                dsn=live_oracle.dsn,
+                user=USER,
+                account=CLASH.lower(),
+                role=ROLE.lower(),
+            )
+        )
+
+        result = sopuli(path, "user", "apply")
+
+        assert result.exception is not None
+        assert getattr(result.exception, "exit_code", None) == ExitCode.UNSUPPORTED_CAPABILITY
+        assert "a role of that name exists" in str(result.exception)
+        with estate.cursor() as cursor:
+            cursor.execute("select count(*) from dba_users where username = :1", [CLASH])
+            assert cursor.fetchone() == (0,)
+    finally:
+        with contextlib.suppress(Exception), estate.cursor() as cursor:
+            cursor.execute(f"drop role {CLASH}")
+
+
 def test_a_run_as_account_without_alter_user_is_refused_at_plan_time_live(
     write_config: WriteConfig,
     live_oracle: Environment,

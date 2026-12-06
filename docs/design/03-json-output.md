@@ -2673,7 +2673,9 @@ can be `applied: false` on a real run. A dry run issues nothing. A result's
 under add-only; `COMMON_ROLE_KEPT`, a common grant `roles_exact` cannot revoke
 from a PDB session; `DIRECT_PRIVILEGE`, a system privilege granted directly;
 and `TABLESPACE_NOT_MOVED`, a default tablespace left as it is because the
-account owns segments.
+account owns segments. `AMBIGUOUS_ROLE` and `AMBIGUOUS_PROFILE` refuse the run
+at plan time, so they appear on a result only for a personal account another
+run created after the plan, which is then `SKIPPED` (#1749).
 
 A personal account's `create` detail names the delivery method its first
 password goes by, on a dry run too (UC-4 §5.2). A row whose personal account

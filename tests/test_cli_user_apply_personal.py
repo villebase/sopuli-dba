@@ -139,13 +139,15 @@ class PersonalSession(ProvisionSession):
     def observe_account(self, account: str) -> Any:
         self.observes += 1
         if self.appears_on == self.observes:
-            self.accounts[account.upper()] = converged(roles=())
+            self.accounts[account.upper()] = self.appears_as or converged(roles=())
         if self.observe_error_on == self.observes:
             raise DriverError("ORA-03114: not connected to ORACLE", code="ORA-03114")
         return super().observe_account(account)
 
     #: On this observe, counting from 1, the read fails.
     observe_error_on: int | None = None
+    #: What the account that appears looks like.
+    appears_as: Any = None
     #: The create takes effect, then raises `create_error` anyway.
     commits_then_raises = False
 
@@ -964,3 +966,84 @@ def test_an_account_another_run_created_is_checked_before_it_is_changed(
     assert "ALTER USER" in json.dumps(row)
     assert personal["events"] == []
     assert personal["backend"].delivered == []
+
+
+# ------------------------------------------------------- fix round 5, #1758 ---
+
+
+def test_a_create_another_actor_beat_hands_nothing_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """ORA-01920: another actor created the account between the read under
+    the lock and the create, with a password this run did not set. Nothing is
+    handed over or recorded, though a read now finds the account, and the
+    hint sends the owner to `account reset-password`."""
+    beaten = DriverError(
+        "ORA-01920: user name 'DEV_ALPHA' conflicts with another user or role name",
+        code="ORA-01920",
+    )
+    beaten.password_sent = True
+    personal["session"].create_error = beaten
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "delivered" not in row
+    assert "outcome_unknown" not in row
+    assert "ORA-01920" in row["error"]["message"]
+    assert "account reset-password" in row["error"]["hint"]
+    assert TOKEN not in result.output
+    assert personal["journal"].read(record_at()) is None
+    personal["session"].accounts.pop("DEV_ALPHA")
+    personal["session"].observes = 0
+    text = apply(write_config, "--account", ACCOUNT, config=JOURNALLED, json_out=False)
+    assert "a password this run did not set" in text.output
+
+
+def test_a_lost_lock_keeps_an_undeclared_row_informational(
+    write_config: WriteConfig, personal: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run stops on the first target's lock. The second target's account,
+    which only a predicate could admit and is missing, keeps its
+    informational row rather than `NOT_ATTEMPTED`."""
+
+    def taken(self: Any, key: Any) -> None:
+        raise LockStolenError("somebody else holds it now", key=key)
+
+    monkeypatch.setattr("sopuli.lock.manager.LockManager.check", taken)
+
+    result = apply(
+        write_config,
+        "--account",
+        ACCOUNT,
+        config=TWO + f"reset_records:\n  vault: vault-dev\n  prefix: {PREFIX}\n",
+    )
+
+    loaded = json.loads(result.stdout)
+    states = {(row["target"], row["state"]) for row in loaded["results"]}
+    assert states == {(TARGET, "NOT_ATTEMPTED"), (BETA, "ACCOUNT_MISSING")}
+    summary = loaded["summary"]
+    assert (summary["total"], summary["not_declared"]) == (1, 1)
+    assert loaded["exit_code"] == ExitCode.LOCK_HELD
+
+
+def test_a_skipped_re_plan_reports_its_findings(write_config: WriteConfig, personal: Any) -> None:
+    """The account another run created holds the declared role in two
+    spellings: `SKIPPED`, with the ambiguity in `provision_findings`."""
+    session = personal["session"]
+    session.appears_on = 2
+    session.appears_as = converged(
+        roles=(
+            RoleGrantState("ACME_READ_ROLE", True),
+            RoleGrantState("acme_read_role", True),
+        )
+    )
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    (row,) = rows(result)
+    assert row["state"] == "SKIPPED"
+    assert "AMBIGUOUS_ROLE" in [one["code"] for one in row["provision_findings"]]
+    assert personal["events"] == []

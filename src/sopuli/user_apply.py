@@ -753,6 +753,18 @@ _SESSION_LOST = frozenset(
     {"ORA-03113", "ORA-03114", "ORA-03135", "ORA-00028", "ORA-01013", "DPY-4011", "DPI-1080"}
 )
 
+#: Oracle's answer to a `CREATE USER` whose name another user or role has
+#: (`driver/oracle/errors.py`).
+NAME_CONFLICT = "ORA-01920"
+
+#: A create another actor beat to it: the account exists, and not with the
+#: password this run delivered.
+CREATED_BY_ANOTHER = (
+    "the account exists, created by another actor after the read under the lock, with "
+    "a password this run did not set; the delivered value logs in nowhere, and nothing "
+    "was handed over"
+)
+
 #: A create that raised, after which the account exists.
 CREATED_DESPITE_ERROR = (
     "the account exists, so the create took effect and its owner holds the delivered "
@@ -888,7 +900,9 @@ def _apply_account(
                         # `creds apply`'s shape for a row turned away: a
                         # `none` action whose detail is the reason.
                         steps.append(Step("none", refusal, False))
-                        return AccountResult(account, target, SKIPPED, False, steps, detail=refusal)
+                        return AccountResult(
+                            account, target, SKIPPED, False, steps, findings, detail=refusal
+                        )
                     actions[index + 1 :] = list(fresh)
                     created = False
                     index += 1
@@ -910,8 +924,14 @@ def _apply_account(
             # the account again (#1749): it exists, so the create took effect;
             # it does not, so the delivered value logs in nowhere; or the
             # session is gone or the read fails, so nobody can tell.
+            # ORA-01920 says another actor created the account between the
+            # read under the lock and this create: it holds a password this
+            # run did not set, so nothing is handed over or recorded.
+            beaten = undelivered and one.personal and getattr(cause, "code", None) == NAME_CONFLICT
             settled = (
-                _settle(session, account, cause) if undelivered and sent and one.personal else None
+                _settle(session, account, cause)
+                if undelivered and sent and one.personal and not beaten
+                else None
             )
             uncertain = settled == _UNKNOWN
             took = settled == _EXISTS
@@ -931,6 +951,16 @@ def _apply_account(
             detail = f"{reported.message}; not done: {', '.join(left)}"
             if took:
                 detail = f"{reported.message}; {CREATED_DESPITE_ERROR}; not done: {', '.join(left)}"
+            elif beaten:
+                detail = f"{reported.message}; {CREATED_BY_ANOTHER}; not done: {', '.join(left)}"
+                reported = replace(
+                    reported,
+                    hint=(
+                        f"the account's owner does not hold its password: give them one with "
+                        f"`sopuli account reset-password --account {account} --target {target}`, "
+                        "then run `user apply` again for its roles"
+                    ),
+                )
             elif undelivered:
                 detail = f"{detail}; {MAY_LOG_IN_NOWHERE if uncertain else LOGS_IN_NOWHERE}"
             receipt = error.receipt if isinstance(error, DeliveredNotCreatedError) else None
@@ -1047,20 +1077,34 @@ def not_attempted(
     plans: Sequence[TargetPlan], done: Sequence[AccountResult], reason: str
 ) -> list[AccountResult]:
     """A row for each planned account the run did not reach, because it
-    stopped on a lost lock: ``results[]`` then covers the plan's units."""
+    stopped on a lost lock: ``results[]`` then covers the plan's units. An
+    account nothing declares on its target keeps its informational row,
+    which the run would have changed nothing on anyway (#1749)."""
     reached = {(one.target, one.account.upper()) for one in done}
-    return [
-        AccountResult(
-            one.binding.account,
-            one.binding.target,
-            NOT_ATTEMPTED,
-            False,
-            detail=f"not attempted: {reason}",
-        )
-        for plan in plans
-        for one in plan.accounts
-        if (one.binding.target, one.binding.account.upper()) not in reached
-    ]
+    rows: list[AccountResult] = []
+    for each in plans:
+        for one in each.accounts:
+            account, target = one.binding.account, one.binding.target
+            if (target, account.upper()) in reached:
+                continue
+            if one.undeclared is not None:
+                rows.append(
+                    AccountResult(
+                        account,
+                        target,
+                        UNDECLARED if one.exists else ACCOUNT_MISSING,
+                        False,
+                        detail=one.undeclared,
+                        informational=True,
+                    )
+                )
+                continue
+            rows.append(
+                AccountResult(
+                    account, target, NOT_ATTEMPTED, False, detail=f"not attempted: {reason}"
+                )
+            )
+    return rows
 
 
 def failed_row(binding: Binding, error: Error) -> AccountResult:

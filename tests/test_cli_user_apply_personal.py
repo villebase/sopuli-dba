@@ -88,6 +88,23 @@ delivery:
     ttl: 15m
 """.replace("RUN_AS", RUN_AS)
 
+BETA = "appdb-beta"
+
+#: A second target, where the named entry does not reach and the `role:`
+#: entry does: `dev_alpha` is declared on `appdb-alpha` only.
+TWO = CONFIG.replace(
+    "personal_accounts:\n  - accounts: [dev_alpha, dev_beta]\n",
+    "personal_accounts:\n  - accounts: [dev_alpha, dev_beta]\n    targets: [appdb-alpha]\n",
+).replace(
+    "personal_accounts:",
+    "  - name: appdb-beta\n"
+    "    type: oracle\n"
+    "    environment: dev\n"
+    "    dsn: db-beta.example.com:1521/BETA\n"
+    "    admin: { username: C##SOPULI_SVC, auth: { method: env } }\n"
+    "personal_accounts:",
+)
+
 JOURNALLED = CONFIG + f"reset_records:\n  vault: vault-dev\n  prefix: {PREFIX}\n"
 
 MANUAL = CONFIG.replace(
@@ -234,28 +251,61 @@ def test_two_accounts_are_a_usage_error_too(write_config: WriteConfig, personal:
 
 def test_predicate_rule_creates_nothing(write_config: WriteConfig, personal: Any) -> None:
     """A missing account that only a `role:` entry could admit is reported
-    `ACCOUNT_MISSING` and is not created (UC-4 §3)."""
-    result = apply(write_config, "--account", "dev_gamma")
+    `ACCOUNT_MISSING` and is not created (UC-4 §3). The row is informational,
+    so the run exits 0 once what is declared is set up (#1749)."""
+    result = apply(write_config, "--account", ACCOUNT, config=TWO)
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
-    (row,) = rows(result)
-    assert (row["state"], row["changed"]) == ("ACCOUNT_MISSING", False)
-    assert personal["events"] == []
-    assert personal["backend"].delivered == []
+    states = {(row["target"], row["state"], row["changed"]) for row in rows(result)}
+    assert states == {(TARGET, "CREATED", True), (BETA, "ACCOUNT_MISSING", False)}
+    assert personal["session"].created != []
+    assert personal["sessions"][BETA].changes == []
 
 
-def test_an_account_no_entry_admits_is_turned_away(
+def test_an_account_no_entry_admits_is_undeclared_and_informational(
     write_config: WriteConfig, personal: Any
 ) -> None:
-    """An existing account the `role:` entry does not admit is not declared,
-    so nothing is changed on it."""
-    personal["session"].accounts["DEV_GAMMA"] = converged(roles=())
+    """An existing account the `role:` entry does not admit is not declared
+    there: `UNDECLARED`, nothing is changed on it, and the exit code does not
+    count it (#1749)."""
+    personal["sessions"][BETA] = ProvisionSession(BETA, accounts={ACCOUNT: converged()})
 
-    result = apply(write_config, "--account", "dev_gamma")
+    result = apply(write_config, "--account", ACCOUNT, config=TWO)
 
-    (row,) = rows(result)
-    assert row["state"] == "SKIPPED"
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    states = {(row["target"], row["state"]) for row in rows(result)}
+    assert states == {(TARGET, "CREATED"), (BETA, "UNDECLARED")}
+    assert personal["sessions"][BETA].changes == []
+
+
+def test_a_name_nothing_declares_is_refused_after_the_plan(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A typo where only the `role:` entry could admit the name: every target
+    is read, none admits it, and the run is refused as an unknown `--account`
+    is, exit 2, before anything changes (#1749)."""
+    personal["session"].accounts["DEV_ALPAH"] = converged(roles=())
+
+    result = apply(write_config, "--account", "dev_alpah", json_out=False)
+
+    assert getattr(result.exception, "exit_code", None) == ExitCode.USAGE, result.output
+    assert "dev_alpah" in str(result.exception)
+    assert personal["opened"] == [TARGET]
     assert personal["events"] == []
+
+
+def test_a_name_nothing_could_declare_is_refused_before_connecting(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """With no `profile:` or `role:` entry, the config alone says that no
+    selected target declares the name (#1749)."""
+    named_only = CONFIG.replace("  - role: acme_hand_role\n    roles: [acme_read_role]\n", "")
+
+    result = apply(write_config, "--account", "dev_alpah", config=named_only, json_out=False)
+
+    assert getattr(result.exception, "exit_code", None) == ExitCode.USAGE, result.output
+    assert "dev_alpah" in str(result.exception)
+    assert personal["opened"] == []
 
 
 # ------------------------------------------------------------- the create ---

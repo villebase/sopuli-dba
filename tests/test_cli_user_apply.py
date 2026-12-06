@@ -886,6 +886,25 @@ def test_a_named_account_is_an_application_s_where_one_binds_it(
     assert estate["sessions"]["appdb-beta"].changes == []
 
 
+def test_an_unrelated_predicate_target_does_not_fail_an_application_run(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """The name exists on the predicate's target and the predicate does not
+    admit it there: the row is `UNDECLARED`, informational, and the run
+    exits 0 once the application's account is set up (#1749)."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["sessions"]["appdb-beta"] = ProvisionSession(
+        "appdb-beta", accounts={ACCOUNT: converged()}
+    )
+
+    result = apply(write_config, "--account", ACCOUNT, config=SPLIT, json_out=True)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    states = {(row["target"], row["state"]) for row in document(result)["results"]}
+    assert states == {("appdb-alpha", "CREATED"), ("appdb-beta", "UNDECLARED")}
+    assert estate["sessions"]["appdb-beta"].changes == []
+
+
 @pytest.mark.usefixtures("terminal")
 def test_the_plan_is_shown_before_a_run_as_password_is_asked_for(
     write_config: WriteConfig,

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
+from typing import NoReturn
 
 from sopuli.config.errors import ROOT, ArgumentError
 from sopuli.config.model import (
@@ -506,6 +507,28 @@ def refuse_unknown(config: Config, selection: Selection) -> None:
         selection.accounts,
         {name for entry in config.applications for name in entry.accounts},
         by_upper=True,
+    )
+
+
+def refuse_undeclared_account(name: str) -> NoReturn:
+    """Refuse an `--account` that no selected target declares, as
+    :func:`refuse_unknown` refuses a name the file does not have (#1749).
+
+    `user apply` asks it twice: before anything connects, where no
+    application binds the name, no `personal_accounts:` entry names it and no
+    `profile:` or `role:` entry could admit it on a selected target; and after
+    the plan, where only such a predicate could admit it and none did on any
+    target it read. A misspelt name would otherwise read as an account
+    nothing declares, report it, and exit 0.
+    """
+    raise ArgumentError(
+        f"name not declared on any selected target: `{name}`",
+        at=ROOT.key("--account"),
+        hint=(
+            "no application binds it, no `personal_accounts:` entry names it, and no "
+            "`profile:` or `role:` entry admits it on the selected targets -- a selector "
+            "filters the declared set and cannot extend it (invariant 5)"
+        ),
     )
 
 

@@ -212,8 +212,18 @@ The run reads the named account on each selected target where an entry with
 the name on a target, the application's entry decides there. Elsewhere, an
 entry that names the account in `accounts:` declares it, and creates it where
 it is missing. A `profile:` or `role:` entry declares an existing account it
-admits. An existing account that no such entry admits is `SKIPPED`, and
-nothing is changed on it.
+admits. On a target where nothing declares the account, its row is
+informational and never changes the exit code: an existing account no entry
+admits is `UNDECLARED`, the state `report accounts` gives an account the file
+does not declare, and a missing account only a predicate could admit is
+`ACCOUNT_MISSING`. Nothing is changed on either. A name that no selected
+target declares at all is refused, as an unknown `--account` is: a usage
+error, exit 2. Where the config alone tells, because no application binds the
+name, no entry names it and no `profile:` or `role:` entry reaches a selected
+target, the refusal comes before anything connects. Where only a predicate
+could admit it, it comes after the plan, once every target has been read and
+none admitted it. The maintainer decided this in
+[#1749](../decisions/log.md#1749).
 
 **The plan.** For each account and target, the plan lists what the run will do,
 in this order:
@@ -433,6 +443,9 @@ only when the account is created, so a second run draws none.
 **Exit codes.** A run where every account matches the config at the end exits
 `0`. A run where some accounts are set up and some are not exits `4`, and the
 result names what is left. A run where no account could be set up exits `1`.
+A row for an account that nothing declares on its target, `UNDECLARED` or a
+predicate's `ACCOUNT_MISSING` (§4), is informational and is not counted. A
+name that no selected target declares is refused with exit `2` (§4).
 A plan-time refusal exits `5`, except the two that §4 gives the codes of
 `creds apply` and `account reset-password`: `1` for a missing `current`, and
 `8` or `9` for the delivery method. A run-as login that a target refuses

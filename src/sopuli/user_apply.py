@@ -142,6 +142,10 @@ NOT_ADMITTED = (
     "account here, so `user apply` does not change it"
 )
 
+#: The state of an existing account that nothing declares on its target:
+#: `report accounts`' word for an account the file does not declare.
+UNDECLARED = "UNDECLARED"
+
 
 @dataclass(frozen=True)
 class Delivered:
@@ -193,8 +197,10 @@ class AccountPlan:
     #: A `personal_accounts:` account (UC-4 §5.2). Its create draws a
     #: password and delivers it, and nothing reads the vault.
     personal: bool = False
-    #: Why a missing personal account is not created, or ``None``.
-    missing: str | None = None
+    #: Why nothing declares the named account on this target, or ``None``: a
+    #: missing account only a predicate could admit, or an existing one no
+    #: entry admits. Its row is informational (#1749).
+    undeclared: str | None = None
     #: The policy a personal create draws from, and the target's byte limit.
     policy: PasswordPolicy | None = None
     limit: ByteLimit | None = None
@@ -256,6 +262,9 @@ class AccountResult:
     #: (SOPULI-W025, SOPULI-W026). Not in the document.
     record_error: Any = None
     notify_error: str | None = None
+    #: An account nothing declares on this target, which the run read
+    #: because `--account` named it: it never changes the exit code (#1749).
+    informational: bool = False
 
     @property
     def created(self) -> bool:
@@ -388,7 +397,7 @@ def plan_personal(
                 (),
                 (),
                 personal=True,
-                missing=PREDICATE_CREATES_NOTHING,
+                undeclared=PREDICATE_CREATES_NOTHING,
             ), []
         desired = desired_for_rule(config, rule, account, target)
         actions, findings = plan(desired, observed)
@@ -425,7 +434,9 @@ def plan_personal(
         )
     )
     if not admitting:
-        return AccountPlan(binding, nothing, True, (), (), refusal=NOT_ADMITTED, personal=True), []
+        return AccountPlan(
+            binding, nothing, True, (), (), personal=True, undeclared=NOT_ADMITTED
+        ), []
     assert state is not None  # an entry admitted it, so it was read
     desired = desired_for_rule(config, admitting[0], account, target)
     actions, findings = plan(desired, observed)
@@ -728,8 +739,17 @@ def _apply_account(
         return AccountResult(
             account, target, SKIPPED, False, [Step("none", one.refusal, False)], detail=one.refusal
         )
-    if one.missing is not None:
-        return AccountResult(account, target, ACCOUNT_MISSING, False, detail=one.missing)
+    if one.undeclared is not None:
+        # Nothing declares the account here, so the row only says what the
+        # run found (#1749).
+        return AccountResult(
+            account,
+            target,
+            UNDECLARED if one.exists else ACCOUNT_MISSING,
+            False,
+            detail=one.undeclared,
+            informational=True,
+        )
     how = one.delivery if one.personal else None
     if preview:
         state = ACCOUNT_MISSING if one.creates else DRIFT if one.actions else IN_SYNC
@@ -843,11 +863,23 @@ def _apply_account(
 
 
 def exit_code(results: Sequence[AccountResult]) -> ExitCode:
-    """0 where every account is set up, 1 where none is, and 4 between (UC-4 §6)."""
-    done = sum(1 for one in results if one.set_up)
-    if done == len(results):
+    """0 where every account is set up, 1 where none is, and 4 between (UC-4 §6).
+
+    A row for an account nothing declares on its target is informational and
+    is not counted (#1749).
+    """
+    counted = [one for one in results if not one.informational]
+    done = sum(1 for one in counted if one.set_up)
+    if done == len(counted):
         return ExitCode.SUCCESS
     return ExitCode.FAILURE if done == 0 else ExitCode.PARTIAL
+
+
+def nothing_declared(plans: Sequence[TargetPlan]) -> bool:
+    """Whether the run read accounts and every one of them is undeclared on
+    its target: a name no selected target declares (#1749)."""
+    accounts = [one for plan in plans for one in plan.accounts]
+    return bool(accounts) and all(one.undeclared is not None for one in accounts)
 
 
 def failed_row(binding: Binding, error: Error) -> AccountResult:

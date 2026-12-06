@@ -2563,7 +2563,12 @@ account that already existed and matches the config at the end is `IN_SYNC`,
 and `changed` says whether the run issued a statement on it. A dry run reports
 a missing account as `ACCOUNT_MISSING` and one it would change as `DRIFT`. An
 account the guardrails turn away is `SKIPPED`, and one whose step failed is
-`ERROR`, with the steps not done named in its `actions[]`.
+`ERROR`, with the steps not done named in its `actions[]`. A personal account
+named with `--account`, on a target where nothing declares it, is
+`UNDECLARED` where it exists and no `profile:` or `role:` entry admits it, and
+`ACCOUNT_MISSING` where it is missing and only such an entry could admit it,
+on a real run too. Both rows are informational: they never change the exit
+code (#1749).
 
 **`sql run` has five states of its own** (UC-3), from run schema 1.109: a read
 answered (`READ`); a write was committed (`COMMITTED`); a write was rolled

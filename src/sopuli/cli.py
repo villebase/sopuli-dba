@@ -128,6 +128,7 @@ from sopuli.config import (
     dangling,
     filter_estate,
     parse_selector,
+    refuse_undeclared_account,
     refuse_unknown,
     refuse_unknown_vaults,
 )
@@ -7013,9 +7014,16 @@ def user_apply_command(
         if named is not None
         else []
     )
-    # A name no application declares is a typo, unless a personal entry could
-    # declare it on a selected target.
-    refuse_unknown(run.config, replace(selection, accounts=()) if candidates else selection)
+    if named is None:
+        refuse_unknown(run.config, selection)
+    else:
+        # A name that no application binds and no personal entry could
+        # declare on a selected target is a typo, refused before anything
+        # connects (#1749).
+        refuse_unknown(run.config, replace(selection, accounts=()))
+        bound = {one.upper() for entry in run.config.applications for one in entry.accounts}
+        if not candidates and named.upper() not in bound:
+            refuse_undeclared_account(named)
     config = _narrow(run.config, selection)
     if candidates:
         # The personal accounts' targets join the application accounts'
@@ -7091,6 +7099,10 @@ def user_apply_command(
     stolen: LockStolenError | None = None
     try:
         plans = _plan_user_apply(connections, config, bindings, run, personal=candidates)
+        if named is not None and user_apply.nothing_declared(list(plans.values())):
+            # Only a predicate could admit the name, every target was read,
+            # and none admitted it: a typo, refused before anything changes.
+            refuse_undeclared_account(named)
         secrets, notes = _user_apply_secrets(plans, config, run)
         planned = [one for each in plans.values() for one in each.accounts]
         # The plan again, with each unit's intent the steps planned for it, and

@@ -112,8 +112,8 @@ def render_steps(plans: Sequence[AccountPlan]) -> str:
         if one.refusal is not None:
             rows.append([account, target, f"turned away: {one.refusal}"])
             continue
-        if one.missing is not None:
-            rows.append([account, target, one.missing])
+        if one.undeclared is not None:
+            rows.append([account, target, one.undeclared])
             continue
         how = one.delivery if one.personal else None
         steps = [step_detail(action, delivery=how) for action in one.actions]

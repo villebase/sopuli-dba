@@ -212,7 +212,11 @@ The run reads the named account on each selected target where an entry with
 the name on a target, the application's entry decides there. Elsewhere, an
 entry that names the account in `accounts:` declares it, and creates it where
 it is missing. A `profile:` or `role:` entry declares an existing account it
-admits. On a target where nothing declares the account, its row is
+admits. An account to create that such an entry would admit, once it holds the
+declared roles and the policy's profile, is refused at plan time, exit 5,
+naming both entries: the next run would find two entries with roles admitting
+it. Where an application binds the name on a selected target, the run is the
+application's: a `profile:` or `role:` entry adds no target to it. On a target where nothing declares the account, its row is
 informational and never changes the exit code: an existing account no entry
 admits is `UNDECLARED`, the state `report accounts` gives an account the file
 does not declare, and a missing account only a predicate could admit is
@@ -402,7 +406,10 @@ anything changes. A reset of the same account then cannot run at the same
 time. Once the lock is held, the run reads the account again before it
 delivers: where another run created it after the plan, nothing is delivered
 or created, and the account gets its roles and attributes as an existing
-account does. An existing personal account takes no lock: nothing is drawn for it. The
+account does, after the plan-time checks of §4 on the steps planned then; where
+they find something, it is `SKIPPED` with the reason. Where another run takes
+the lock while this one runs, the run stops: each account it did not reach is
+reported `NOT_ATTEMPTED`, and it exits 7, or 4 where something changed. An existing personal account takes no lock: nothing is drawn for it. The
 record is the one a reset
 writes, so a later reset sees the account's history. Where no `reset_records:`
 block is configured, no record is written and no lock is taken, and the run
@@ -435,8 +442,9 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery, with an answer from the server | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
-| the create, after the delivery, with no answer: a lost connection, or an interrupt once the statement is out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
+| the create, after the delivery, and a read of the account finds it missing | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
+| the create, after the delivery, and a read of the account finds it | the account, with its owner holding its password: the create took effect. The token is handed over and the record written | grants the roles, and does not touch the password |
+| the create, after the delivery, and the account cannot be read: the session is gone, the read fails, or the run was interrupted once the statement was out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
 | a database user, after the create, on SQL Server | the login, with its owner holding its password, and no user in that database | creates the missing users and grants their roles, and does not touch the password |
 | a grant, after the create | the account, with its owner holding its password, and fewer roles than declared | grants the rest, and does not touch the password |
 

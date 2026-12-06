@@ -22,7 +22,7 @@ from sopuli.cli import cli
 from sopuli.clock import utc_now
 from sopuli.config.model import ResetRecords
 from sopuli.delivery import Receipt
-from sopuli.driver.protocol import DriverError, UserState
+from sopuli.driver.protocol import ACCOUNT_ALTERATION, DriverError, UserState
 from sopuli.exit_codes import ExitCode
 from sopuli.lock import (
     Holder,
@@ -140,7 +140,14 @@ class PersonalSession(ProvisionSession):
         self.observes += 1
         if self.appears_on == self.observes:
             self.accounts[account.upper()] = converged(roles=())
+        if self.observe_error_on == self.observes:
+            raise DriverError("ORA-03114: not connected to ORACLE", code="ORA-03114")
         return super().observe_account(account)
+
+    #: On this observe, counting from 1, the read fails.
+    observe_error_on: int | None = None
+    #: The create takes effect, then raises `create_error` anyway.
+    commits_then_raises = False
 
     def byte_limit(self) -> ByteLimit:
         return ByteLimit(max_bytes=30, encoding="ascii")
@@ -157,6 +164,9 @@ class PersonalSession(ProvisionSession):
 
     def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
         self.events.append("create")
+        if self.commits_then_raises and self.create_error is not None:
+            self.accounts[account.upper()] = converged(roles=())
+            raise self.create_error
         super().create_account(account, secret, desired)
 
     def apply_action(self, account: str, action: Any, desired: Desired) -> bool:
@@ -493,6 +503,10 @@ def test_a_stolen_lock_stops_the_run_with_exit_7(
     assert "somebody else holds it now" in json.dumps(loaded["diagnostics"])
     assert personal["events"] == []
     assert personal["backend"].delivered == []
+    # The account whose lock was lost has a row, so results[] covers the plan.
+    (row,) = loaded["results"]
+    assert (row["state"], row["changed"]) == ("NOT_ATTEMPTED", False)
+    assert loaded["summary"]["total"] == len(loaded["plan"]["units"]) == 1
 
 
 def test_a_grant_that_fails_after_the_create_still_hands_the_password_over(
@@ -796,7 +810,9 @@ def test_a_lock_stolen_after_a_create_exits_4(
 
     loaded = json.loads(result.stdout)
     assert loaded["exit_code"] == ExitCode.PARTIAL, result.output
-    assert [row["target"] for row in loaded["results"]] == [TARGET]
+    states = [(row["target"], row["state"]) for row in loaded["results"]]
+    assert states == [(TARGET, "CREATED"), (BETA, "NOT_ATTEMPTED")]
+    assert loaded["summary"]["total"] == 2
     assert personal["backend"].delivered != []
 
 
@@ -844,3 +860,107 @@ def test_the_summary_counts_undeclared_rows_apart(write_config: WriteConfig, per
     assert (summary["total"], summary["ok"], summary["not_declared"]) == (1, 1, 1)
     assert summary["by_state"] == {"CREATED": 1, "UNDECLARED": 1}
     assert "1 of 1 accounts changed; 1 not declared" in text.stdout
+
+
+# ------------------------------------------------ the second review of #1758 ---
+
+
+def _server_error() -> DriverError:
+    """A server's answer to a `CREATE USER` that carried the password."""
+    refused = DriverError("ORA-00959: tablespace 'ACME_DATA' does not exist", code="ORA-00959")
+    refused.password_sent = True
+    return refused
+
+
+def test_a_failed_create_whose_account_exists_took_effect(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """The create raised, and a read finds the account: it took effect, so
+    the owner holds the delivered password, which is handed over and
+    recorded. Never "logs in nowhere"."""
+    personal["session"].create_error = _server_error()
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("ERROR", True)
+    assert "outcome_unknown" not in row
+    assert row["delivered"] == "vault_wrapped"
+    create = row["actions"][0]
+    assert (create["kind"], create["applied"]) == ("create", True)
+    assert "account reset-password" not in row["error"]["hint"]
+    assert "logs in nowhere" not in result.output
+    assert TOKEN in result.stderr
+    assert personal["journal"].read(record_at()) is not None
+
+
+def test_a_failed_create_whose_account_is_missing_logs_in_nowhere(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """The create raised, and a read finds no account: nothing took effect."""
+    personal["session"].create_error = _server_error()
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED, json_out=False)
+
+    assert "it logs in nowhere" in result.output
+    assert TOKEN not in result.output
+    assert personal["journal"].read(record_at()) is None
+
+
+def test_a_failed_create_that_cannot_be_read_again_is_unknown(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """The create raised a server error, and the read after it fails: nobody
+    can tell, so the row is `outcome_unknown` and the token is handed over."""
+    personal["session"].create_error = _server_error()
+    # The plan's read, the read under the lock, then the settling read.
+    personal["session"].observe_error_on = 3
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    (row,) = rows(result)
+    assert (row["state"], row["outcome_unknown"]) == ("ERROR", True)
+    assert row["delivered"] == "vault_wrapped"
+    assert "account reset-password" in row["error"]["hint"]
+    assert TOKEN in result.stderr
+    assert personal["journal"].read(record_at()) is not None
+
+
+#: The `role:` entry admits accounts that hold the role the named entry
+#: grants, so a created `dev_alpha` would be admitted twice.
+OVERLAP = CONFIG.replace("  - role: acme_hand_role\n", "  - role: acme_read_role\n")
+
+
+def test_a_create_a_predicate_would_also_admit_is_refused(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """UC-4 §4: the next run would refuse the account as admitted by two
+    entries, so this one refuses the create at plan time, naming both."""
+    result = apply(write_config, "--account", ACCOUNT, config=OVERLAP)
+
+    assert getattr(result.exception, "exit_code", None) == ExitCode.UNSUPPORTED_CAPABILITY
+    said = str(result.exception)
+    assert "acme_read_role" in said
+    assert "dev_alpha" in said
+    assert personal["events"] == []
+    assert personal["backend"].delivered == []
+
+
+def test_an_account_another_run_created_is_checked_before_it_is_changed(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Read again under the lock, the account exists, and the steps planned
+    then need `ALTER USER`, which the run-as account lacks: `SKIPPED` with the
+    reason, and nothing changes."""
+    session = personal["session"]
+    session.appears_on = 2
+    session.capabilities = session.capabilities - {ACCOUNT_ALTERATION}
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    (row,) = rows(result)
+    assert row["state"] == "SKIPPED"
+    assert "ALTER USER" in json.dumps(row)
+    assert personal["events"] == []
+    assert personal["backend"].delivered == []

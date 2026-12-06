@@ -147,6 +147,10 @@ NOT_ADMITTED = (
 #: `report accounts`' word for an account the file does not declare.
 UNDECLARED = "UNDECLARED"
 
+#: An account the run did not reach because it stopped first, on a lock
+#: another run took: `sql run`'s word for a target not tried.
+NOT_ATTEMPTED = "NOT_ATTEMPTED"
+
 
 @dataclass(frozen=True)
 class Delivered:
@@ -299,7 +303,7 @@ class AccountResult:
     @property
     def set_up(self) -> bool:
         """Whether the account matches the config at the end (UC-4 §6)."""
-        return self.state not in (ERROR, SKIPPED)
+        return self.state not in (ERROR, SKIPPED, NOT_ATTEMPTED)
 
 
 def desired_for(config: Config, binding: Binding) -> Desired:
@@ -432,6 +436,17 @@ def plan_personal(
             f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS
         ]
         problems += [f"{here}: {one}" for one in _lacks(session, desired, actions, exists=False)]
+        # A `profile:` or `role:` entry that would admit the account once it
+        # holds what the create gives it: the next run would refuse it as
+        # admitted by two entries, so this one refuses it now.
+        for other in rules_for(config, target):
+            if not other.is_predicate or not other.is_user_apply_entry:
+                continue
+            if admits(other, account, profile=desired.profile, roles=desired.roles):
+                problems.append(
+                    f"{here}: once created it would be admitted by more than one entry that "
+                    f"declares roles ({rule.label}; {other.label})"
+                )
         method = config.delivery.method if config.delivery is not None else None
         return AccountPlan(
             binding,
@@ -728,6 +743,44 @@ def apply_target(
         )
 
 
+#: How a failed personal create was settled (#1749): the account exists, it
+#: does not, or nobody can tell.
+_EXISTS, _ABSENT, _UNKNOWN = "exists", "absent", "unknown"
+
+#: Errors after which the session cannot answer a read: the connection or
+#: the session is gone, or the call was cancelled part way.
+_SESSION_LOST = frozenset(
+    {"ORA-03113", "ORA-03114", "ORA-03135", "ORA-00028", "ORA-01013", "DPY-4011", "DPI-1080"}
+)
+
+#: A create that raised, after which the account exists.
+CREATED_DESPITE_ERROR = (
+    "the account exists, so the create took effect and its owner holds the delivered "
+    "password, which is handed over"
+)
+
+
+def _settle(session: Any, account: str, cause: BaseException) -> str:
+    """Whether a personal create that raised after its statement went out
+    took effect: read the account again where the session can still answer.
+
+    Without an answer from a read, the outcome is not known: the session is
+    gone (a connectivity error, a lost or killed session, a cancelled call),
+    or the read itself fails.
+    """
+    if (
+        getattr(cause, "category", None) == "connectivity"
+        or getattr(cause, "code", None) in _SESSION_LOST
+        or bool(getattr(session, "connection_lost", False))
+    ):
+        return _UNKNOWN
+    try:
+        observed = session.observe_account(account)
+    except Exception:  # noqa: BLE001 -- an unanswered read settles nothing
+        return _UNKNOWN
+    return _EXISTS if observed.exists else _ABSENT
+
+
 def _may_exist_hint(account: str, target: str) -> str:
     """What to do about a personal account whose create may have committed
     with a password that was delivered and handed over."""
@@ -818,9 +871,24 @@ def _apply_account(
                         else None
                     )
                     steps.append(Step(action.kind.value, CREATED_ELSEWHERE, False))
-                    if refusal is not None:
-                        return AccountResult(account, target, SKIPPED, False, steps, detail=refusal)
                     fresh, findings = plan(one.desired, made.observed)
+                    if refusal is None:
+                        # The plan-time checks, asked of the steps planned now
+                        # (UC-4 §4): nothing changes on an account they find
+                        # something on.
+                        found = [
+                            f"{each.code} {each.subject}"
+                            for each in findings
+                            if each.code in _AMBIGUOUS
+                        ]
+                        found += _lacks(session, one.desired, fresh, exists=True)
+                        if found:
+                            refusal = "; ".join(found)
+                    if refusal is not None:
+                        # `creds apply`'s shape for a row turned away: a
+                        # `none` action whose detail is the reason.
+                        steps.append(Step("none", refusal, False))
+                        return AccountResult(account, target, SKIPPED, False, steps, detail=refusal)
                     actions[index + 1 :] = list(fresh)
                     created = False
                     index += 1
@@ -838,31 +906,45 @@ def _apply_account(
             cause = error.cause if isinstance(error, DeliveredNotCreatedError) else error
             reported = finding(cause)
             sent = action.kind is ActionKind.CREATE and bool(getattr(cause, "password_sent", False))
-            # A personal create may have committed only where no answer came
-            # back from the server: a lost connection or session. A server
-            # error means the statement did not commit (#1749).
-            uncertain = (
-                undelivered
-                and sent
-                and one.personal
-                and getattr(cause, "category", None) == "connectivity"
+            # A personal create whose statement went out is settled by reading
+            # the account again (#1749): it exists, so the create took effect;
+            # it does not, so the delivered value logs in nowhere; or the
+            # session is gone or the read fails, so nobody can tell.
+            settled = (
+                _settle(session, account, cause) if undelivered and sent and one.personal else None
             )
+            uncertain = settled == _UNKNOWN
+            took = settled == _EXISTS
             left = [step_detail(a, delivery=how) for a in actions[index:]]
             if uncertain:
                 ran = f"{step_detail(action, delivery=how)}: may have run"
                 steps.append(Step(action.kind.value, ran, False))
                 left = left[1:]
+            elif took:
+                done = f"{step_detail(action, done=True, delivery=how)}, though the server "
+                steps.append(Step(action.kind.value, f"{done}reported an error", True))
+                left = left[1:]
             steps += [
                 Step(a.kind.value, step_detail(a, delivery=how), False)
-                for a in actions[index + (1 if uncertain else 0) :]
+                for a in actions[index + (1 if uncertain or took else 0) :]
             ]
             detail = f"{reported.message}; not done: {', '.join(left)}"
-            if undelivered:
+            if took:
+                detail = f"{reported.message}; {CREATED_DESPITE_ERROR}; not done: {', '.join(left)}"
+            elif undelivered:
                 detail = f"{detail}; {MAY_LOG_IN_NOWHERE if uncertain else LOGS_IN_NOWHERE}"
             receipt = error.receipt if isinstance(error, DeliveredNotCreatedError) else None
-            if uncertain:
+            if uncertain or took:
+                # The account exists, or may: its owner needs the token.
                 delivered = delivered or (held[0] if held else None)
+            if uncertain:
                 reported = replace(reported, hint=_may_exist_hint(account, target))
+            elif took:
+                reported = replace(
+                    reported,
+                    hint="run `user apply` again: it grants the rest and does not touch the "
+                    "password",
+                )
             return AccountResult(
                 account,
                 target,
@@ -959,6 +1041,26 @@ def nothing_declared(plans: Sequence[TargetPlan]) -> bool:
     its target: a name no selected target declares (#1749)."""
     accounts = [one for plan in plans for one in plan.accounts]
     return bool(accounts) and all(one.undeclared is not None for one in accounts)
+
+
+def not_attempted(
+    plans: Sequence[TargetPlan], done: Sequence[AccountResult], reason: str
+) -> list[AccountResult]:
+    """A row for each planned account the run did not reach, because it
+    stopped on a lost lock: ``results[]`` then covers the plan's units."""
+    reached = {(one.target, one.account.upper()) for one in done}
+    return [
+        AccountResult(
+            one.binding.account,
+            one.binding.target,
+            NOT_ATTEMPTED,
+            False,
+            detail=f"not attempted: {reason}",
+        )
+        for plan in plans
+        for one in plan.accounts
+        if (one.binding.target, one.binding.account.upper()) not in reached
+    ]
 
 
 def failed_row(binding: Binding, error: Error) -> AccountResult:

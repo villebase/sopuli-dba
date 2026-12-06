@@ -7014,6 +7014,13 @@ def user_apply_command(
         if named is not None
         else []
     )
+    if named is not None and any(
+        one.account.upper() == named.upper() for one in selected_targets.bindings
+    ):
+        # An application binds the name on a selected target, so the run is
+        # the application's: a `profile:` or `role:` entry adds no target,
+        # and the run reaches, refuses and counts what it did before #1749.
+        candidates = [one for one in candidates if one.named is not None]
     if named is None:
         refuse_unknown(run.config, selection)
     else:
@@ -7207,6 +7214,14 @@ def user_apply_command(
     finally:
         sql_run.close_all(connections)
 
+    if stolen is not None:
+        # The run stopped on a lock another run took: the account whose lock
+        # was lost, and every account after it, are reported as not tried.
+        results += user_apply.not_attempted(
+            [plans[name] for name in sorted(plans)],
+            results,
+            f"the run stopped because another run took a lock it held: {stolen.message}",
+        )
     _note_rotations(results, notes)
     document.results = [user_apply_view.build_result(row) for row in results]
     later = [*_personal_notices(results), *encryption_diagnostics(sent)]

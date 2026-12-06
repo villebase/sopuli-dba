@@ -871,8 +871,8 @@ def test_a_named_account_is_an_application_s_where_one_binds_it(
     write_config: WriteConfig, estate: dict[str, Any]
 ) -> None:
     """With `--account`, the application creates its account where it binds
-    it. On the predicate's own target the name is a personal account, which
-    the predicate creates nothing for (UC-4 §3)."""
+    it, and the run is the application's: the predicate's own target is not
+    reached (#1749, second review)."""
     seed(estate, "appdb-alpha", current=CURRENT)
 
     everything = apply(write_config, config=SPLIT)
@@ -882,27 +882,29 @@ def test_a_named_account_is_an_application_s_where_one_binds_it(
     assert named.exit_code == ExitCode.SUCCESS, named.output
     assert estate["sessions"]["appdb-alpha"].created == [(ACCOUNT, CURRENT)]
     states = {(row["target"], row["state"]) for row in document(named)["results"]}
-    assert states == {("appdb-alpha", "CREATED"), ("appdb-beta", "ACCOUNT_MISSING")}
-    assert estate["sessions"]["appdb-beta"].changes == []
+    assert states == {("appdb-alpha", "CREATED")}
+    assert "appdb-beta" not in estate["opened"]
 
 
-def test_an_unrelated_predicate_target_does_not_fail_an_application_run(
+def test_an_application_run_reaches_only_the_application_s_targets(
     write_config: WriteConfig, estate: dict[str, Any]
 ) -> None:
-    """The name exists on the predicate's target and the predicate does not
-    admit it there: the row is `UNDECLARED`, informational, and the run
-    exits 0 once the application's account is set up (#1749)."""
+    """A predicate entry on another selected target adds no target to an
+    application run that selects by `--account`: that target's `readonly`
+    refuses nothing, and it is not opened. (A predicate with `roles` binds
+    Oracle targets only, so the other target is Oracle here.)"""
     seed(estate, "appdb-alpha", current=CURRENT)
-    estate["sessions"]["appdb-beta"] = ProvisionSession(
-        "appdb-beta", accounts={ACCOUNT: converged()}
+    guarded = SPLIT.replace(
+        "    labels: { tier: hr }\n", "    labels: { tier: hr }\n    safety: { readonly: true }\n"
     )
 
-    result = apply(write_config, "--account", ACCOUNT, config=SPLIT, json_out=True)
+    result = apply(write_config, "--account", ACCOUNT, config=guarded, json_out=True)
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
-    states = {(row["target"], row["state"]) for row in document(result)["results"]}
-    assert states == {("appdb-alpha", "CREATED"), ("appdb-beta", "UNDECLARED")}
-    assert estate["sessions"]["appdb-beta"].changes == []
+    loaded = document(result)
+    assert [row["target"] for row in loaded["results"]] == ["appdb-alpha"]
+    assert [unit["target"] for unit in loaded["plan"]["units"]] == ["appdb-alpha"]
+    assert estate["opened"] == ["appdb-alpha"]
 
 
 @pytest.mark.usefixtures("terminal")

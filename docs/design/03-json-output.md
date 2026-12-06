@@ -494,7 +494,7 @@ This sketch shows the run document's shape:
                 targets[], accounts[] },
   statement  { text, kind, fingerprint },
   summary    { total, ok, changed, unchanged, drift, unverifiable, skipped,
-               failed, by_state },
+               not_declared, failed, by_state },
   diagnostics[],
   error      { category, message, hint },
   exit_code
@@ -2486,8 +2486,9 @@ parse the message.
 From run schema 1.114 `user apply` (UC-4) sets `outcome_unknown: true` on an
 account whose `CREATE USER` was being issued when the run was interrupted: the
 statement may have run, so the account may exist. It sets it too on a personal
-account whose `CREATE USER` failed after the password crossed the connection,
-which may have committed (#1749). The `create` action has
+account whose `CREATE USER` went out and got no answer, such as on a lost
+connection, so it may have committed (#1749). A create the server refused did
+not commit, and is not `outcome_unknown`. The `create` action has
 `applied: false` and a detail that says it may have run, `changed` stays
 `false`, and the state is `ERROR`. The run raises `SOPULI-W081` for it where a
 `pending` is staged, and `SOPULI-W031` or `SOPULI-W032` for its connection, as
@@ -2570,7 +2571,9 @@ named with `--account`, on a target where nothing declares it, is
 `UNDECLARED` where it exists and no `profile:` or `role:` entry admits it, and
 `ACCOUNT_MISSING` where it is missing and only such an entry could admit it,
 on a real run too. Both rows are informational: they never change the exit
-code (#1749).
+code (#1749). `summary.not_declared` counts them, and `total`, `ok`,
+`changed` and `failed` leave them out; `by_state` counts every row. The
+closing line of the text says "N not declared".
 
 **`sql run` has five states of its own** (UC-3), from run schema 1.109: a read
 answered (`READ`); a write was committed (`COMMITTED`); a write was rolled
@@ -2672,8 +2675,8 @@ A personal account's `create` detail names the delivery method its first
 password goes by, on a dry run too (UC-4 §5.2). A row whose personal account
 the run created has `delivered` and `handover`, as `account reset-password`'s
 row has them, whatever happened to its grants. So has a row whose create was
-interrupted after the delivery, or failed after its statement reached the
-server (`outcome_unknown`): the account may exist with that password, so the
+interrupted once its statement was out, or lost its connection with no answer
+from the server (`outcome_unknown`): the account may exist with that password, so the
 token is handed over, and the error's hint names `account reset-password`. The retrieval credential is
 printed after the table, or to stderr under a machine format, and is never in
 the document (§4).

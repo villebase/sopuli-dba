@@ -399,7 +399,10 @@ The run takes UC-2 §3.3's lock for each account the plan will create, and only
 for those. Only the plan knows which accounts are missing, so the run takes
 the locks after the plan and before the first delivery, all of them before
 anything changes. A reset of the same account then cannot run at the same
-time. An existing personal account takes no lock: nothing is drawn for it. The
+time. Once the lock is held, the run reads the account again before it
+delivers: where another run created it after the plan, nothing is delivered
+or created, and the account gets its roles and attributes as an existing
+account does. An existing personal account takes no lock: nothing is drawn for it. The
 record is the one a reset
 writes, so a later reset sees the account's history. Where no `reset_records:`
 block is configured, no record is written and no lock is taken, and the run
@@ -432,7 +435,8 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
+| the create, after the delivery, with an answer from the server | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
+| the create, after the delivery, with no answer: a lost connection, or an interrupt once the statement is out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
 | a database user, after the create, on SQL Server | the login, with its owner holding its password, and no user in that database | creates the missing users and grants their roles, and does not touch the password |
 | a grant, after the create | the account, with its owner holding its password, and fewer roles than declared | grants the rest, and does not touch the password |
 
@@ -446,7 +450,8 @@ only when the account is created, so a second run draws none.
 `0`. A run where some accounts are set up and some are not exits `4`, and the
 result names what is left. A run where no account could be set up exits `1`.
 A row for an account that nothing declares on its target, `UNDECLARED` or a
-predicate's `ACCOUNT_MISSING` (§4), is informational and is not counted. A
+predicate's `ACCOUNT_MISSING` (§4), is informational and is not counted: the
+summary counts it in `not_declared`, apart from `total` and `ok`. A
 name that no selected target declares is refused with exit `2` (§4).
 A plan-time refusal exits `5`, except the two that §4 gives the codes of
 `creds apply` and `account reset-password`: `1` for a missing `current`, and

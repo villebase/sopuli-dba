@@ -86,16 +86,21 @@ def build_result(one: AccountResult) -> dict[str, Any]:
 
 
 def summarise(results: Sequence[AccountResult]) -> Summary:
-    """``summary``: an account turned away or failed is not set up."""
-    failed = sum(1 for one in results if not one.set_up)
+    """``summary``: an account turned away or failed is not set up. A row for
+    an account nothing declares on its target is counted apart, in
+    ``not_declared``, and left out of the other counters but ``by_state``
+    (#1749)."""
+    counted = [one for one in results if not one.informational]
+    failed = sum(1 for one in counted if not one.set_up)
     by_state: dict[str, int] = {}
     for one in results:
         by_state[one.state] = by_state.get(one.state, 0) + 1
     return Summary(
-        total=len(results),
-        ok=len(results) - failed,
-        changed=sum(1 for one in results if one.changed),
+        total=len(counted),
+        ok=len(counted) - failed,
+        changed=sum(1 for one in counted if one.changed),
         failed=failed,
+        not_declared=len(results) - len(counted),
         by_state=by_state,
     )
 
@@ -148,12 +153,17 @@ def _detail(one: AccountResult) -> str:
 def _verdict(results: Sequence[AccountResult], *, preview: bool) -> str:
     if not results:
         return "nothing to apply"
+    counted = [one for one in results if not one.informational]
+    # Rows for an account nothing declares on its target say what the run
+    # found, and are counted apart (#1749).
+    undeclared = len(results) - len(counted)
+    tail = f"; {undeclared} not declared" if undeclared else ""
     if preview:
-        would = sum(1 for one in results if one.steps)
-        return paint(f"would change {would} of {len(results)} accounts", Role.HEADING)
-    changed = sum(1 for one in results if one.changed)
-    failed = sum(1 for one in results if not one.set_up)
-    line = f"{changed} of {len(results)} accounts changed" if changed else "nothing changed"
+        would = sum(1 for one in counted if one.steps)
+        return paint(f"would change {would} of {len(counted)} accounts{tail}", Role.HEADING)
+    changed = sum(1 for one in counted if one.changed)
+    failed = sum(1 for one in counted if not one.set_up)
+    line = f"{changed} of {len(counted)} accounts changed" if changed else "nothing changed"
     if failed:
         line = f"{line}; {failed} not set up"
-    return paint(line, Role.HEADING)
+    return paint(f"{line}{tail}", Role.HEADING)

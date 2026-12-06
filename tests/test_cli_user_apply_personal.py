@@ -131,6 +131,17 @@ class PersonalSession(ProvisionSession):
         #: entry admits by.
         self.roles_of: dict[str, tuple[str, ...]] = {}
 
+        #: On this observe, counting from 1, the account appears, as if
+        #: another run created it after the plan.
+        self.appears_on: int | None = None
+        self.observes = 0
+
+    def observe_account(self, account: str) -> Any:
+        self.observes += 1
+        if self.appears_on == self.observes:
+            self.accounts[account.upper()] = converged(roles=())
+        return super().observe_account(account)
+
     def byte_limit(self) -> ByteLimit:
         return ByteLimit(max_bytes=30, encoding="ascii")
 
@@ -377,6 +388,7 @@ def test_a_create_whose_statement_went_out_may_log_in_somewhere(
     have committed, so the value may be the account's."""
     lost = DriverError("DPI-1080: connection was closed by ORA-03113", code="DPI-1080")
     lost.password_sent = True
+    lost.category = "connectivity"
     personal["session"].create_error = lost
 
     result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED, json_out=False)
@@ -393,6 +405,7 @@ def test_a_create_that_may_have_committed_hands_the_token_over(
     record is written, and the hint names `account reset-password`."""
     lost = DriverError("DPI-1080: connection was closed by ORA-03113", code="DPI-1080")
     lost.password_sent = True
+    lost.category = "connectivity"
     personal["session"].create_error = lost
 
     result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
@@ -680,3 +693,154 @@ def test_an_account_two_entries_with_roles_admit_is_refused(
     assert getattr(result.exception, "exit_code", None) == ExitCode.UNSUPPORTED_CAPABILITY
     assert "more than one" in str(result.exception)
     assert personal["events"] == []
+
+
+# ------------------------------------------------------- the review of #1758 ---
+
+
+def test_a_create_the_server_refused_logs_in_nowhere(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A server error after the password crossed: the statement did not
+    commit, so nothing is handed over or recorded, and SOPULI-W031 still
+    names the unencrypted connection the password crossed."""
+    refused = DriverError(
+        "ORA-28003: password verification for the specified password failed", code="ORA-28003"
+    )
+    refused.password_sent = True
+    personal["session"].create_error = refused
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    loaded = json.loads(result.stdout)
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "outcome_unknown" not in row
+    assert "delivered" not in row
+    assert TOKEN not in result.output
+    assert personal["journal"].read(record_at()) is None
+    assert "SOPULI-W031" in [one.get("code") for one in loaded["diagnostics"]]
+    text = apply(write_config, "--account", ACCOUNT, config=JOURNALLED, json_out=False)
+    assert "it logs in nowhere" in text.output
+    assert "may log in nowhere" not in text.output
+
+
+def test_an_account_another_run_created_gets_its_roles_and_no_password(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Missing at plan time, present when read again under the lock: nothing
+    is delivered or created, and the roles converge as for an existing
+    account."""
+    personal["session"].appears_on = 2
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert personal["events"] == ["grant", "default_role"]
+    assert personal["backend"].delivered == []
+    assert personal["session"].created == []
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    create = row["actions"][0]
+    assert (create["kind"], create["applied"]) == ("create", False)
+    assert "not created" in create["detail"]
+    assert "delivered" not in row
+    assert personal["journal"].read(record_at()) is None
+
+
+def test_an_interrupt_before_the_create_is_issued_is_not_unknown(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Ctrl-C during the delivery: no `CREATE USER` went out, so the outcome
+    is known, nothing crossed, and nothing is handed over."""
+    personal["backend"].fail = KeyboardInterrupt()
+
+    result = apply(write_config, "--account", ACCOUNT, config=JOURNALLED)
+
+    assert result.exit_code == ExitCode.ABORTED, result.output
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "outcome_unknown" not in row
+    assert "may have run" not in json.dumps(row["actions"])
+    assert "delivered" not in row
+    assert personal["session"].created == []
+    loaded = json.loads(result.stdout)
+    assert "SOPULI-W031" not in [one.get("code") for one in loaded["diagnostics"]]
+
+
+#: `dev_alpha` named on both targets, so one run creates it twice.
+BOTH = TWO.replace("    targets: [appdb-alpha]\n", "")
+
+
+def test_a_lock_stolen_after_a_create_exits_4(
+    write_config: WriteConfig, personal: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first target's account was created and handed over before the
+    second target's lock was found taken: exit 4, not 7."""
+    personal["sessions"][BETA] = PersonalSession(BETA, personal["events"])
+    calls = {"n": 0}
+
+    def check(self: Any, key: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise LockStolenError("somebody else holds it now", key=key)
+
+    monkeypatch.setattr("sopuli.lock.manager.LockManager.check", check)
+
+    result = apply(
+        write_config,
+        "--account",
+        ACCOUNT,
+        config=BOTH + f"reset_records:\n  vault: vault-dev\n  prefix: {PREFIX}\n",
+    )
+
+    loaded = json.loads(result.stdout)
+    assert loaded["exit_code"] == ExitCode.PARTIAL, result.output
+    assert [row["target"] for row in loaded["results"]] == [TARGET]
+    assert personal["backend"].delivered != []
+
+
+#: A `roles_exact` predicate that reaches only `appdb-beta`.
+EXACT_ELSEWHERE = TWO.replace(
+    "delivery:\n",
+    "  - role: acme_other_role\n"
+    "    roles: [acme_other_role]\n"
+    "    roles_exact: true\n"
+    "    targets: [appdb-beta]\n"
+    "delivery:\n",
+)
+
+
+def test_the_intent_names_revoke_only_for_an_entry_this_run_reaches(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """The plan as the config gives it, kept for a target a dry run could
+    not reach: `revoke` only where an entry with `roles_exact` could declare
+    the account on a target this run reaches."""
+    personal["refuse"][TARGET] = DriverError("ORA-12541: no listener", code="ORA-12541")
+    personal["refuse"][BETA] = DriverError("ORA-12541: no listener", code="ORA-12541")
+
+    here = apply(
+        write_config, "--account", ACCOUNT, "--target", TARGET, "--dry-run", config=EXACT_ELSEWHERE
+    )
+    there = apply(
+        write_config, "--account", ACCOUNT, "--target", BETA, "--dry-run", config=EXACT_ELSEWHERE
+    )
+
+    (unit,) = json.loads(here.stdout)["plan"]["units"]
+    assert "revoke" not in unit["intent"]
+    assert "revoke" in json.loads(there.stdout)["plan"]["units"][0]["intent"]
+
+
+def test_the_summary_counts_undeclared_rows_apart(write_config: WriteConfig, personal: Any) -> None:
+    """`summary.not_declared` counts the informational rows, which `total`
+    and `ok` leave out, and the closing line says so."""
+    personal["sessions"][BETA] = ProvisionSession(BETA, accounts={ACCOUNT: converged()})
+
+    result = apply(write_config, "--account", ACCOUNT, config=TWO)
+    text = apply(write_config, "--account", "dev_beta", config=TWO, json_out=False)
+
+    summary = json.loads(result.stdout)["summary"]
+    assert (summary["total"], summary["ok"], summary["not_declared"]) == (1, 1, 1)
+    assert summary["by_state"] == {"CREATED": 1, "UNDECLARED": 1}
+    assert "1 of 1 accounts changed; 1 not declared" in text.stdout

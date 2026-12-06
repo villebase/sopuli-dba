@@ -7218,7 +7218,10 @@ def user_apply_command(
     if stolen is not None:
         # `account reset-password`'s split: exit 7 says nothing happened, so
         # it holds only while nothing has.
-        code = ExitCode.PARTIAL if any(row.changed for row in results) else ExitCode.LOCK_HELD
+        touched = any(
+            row.changed or row.outcome_unknown or row.delivered is not None for row in results
+        )
+        code = ExitCode.PARTIAL if touched else ExitCode.LOCK_HELD
     document.finish(code, user_apply_view.summarise(results))
     told = render_notices(
         [*sorted({note for row in results for note in row.notes}), *(one.message for one in noted)]
@@ -7447,7 +7450,7 @@ def _personal_creator(config: Config, handing: _PersonalHandover) -> user_apply.
 
     def create(
         session: Any, one: user_apply.AccountPlan, held: list[user_apply.Delivered]
-    ) -> user_apply.Delivered:
+    ) -> user_apply.Delivered | user_apply.CreatedElsewhere:
         account, name = one.binding.account, one.binding.target
         target = handing.targets[name]
         key = _reset_lock_key(config, account, target)
@@ -7455,6 +7458,12 @@ def _personal_creator(config: Config, handing: _PersonalHandover) -> user_apply.
             # A lock another run took raises `LockStolenError`, which stops
             # the run before anything is delivered (UC-2 §3.3).
             handing.manager.check(key)
+        # The plan read the account before the lock was taken. Read it again
+        # under the lock: a run that created it in between leaves nothing to
+        # deliver or create.
+        observed = session.observe_account(account)
+        if observed.exists:
+            return user_apply.CreatedElsewhere(observed, frozenset({account.upper()}))
         backend = handing.backends.get(name)
         if backend is None or one.policy is None:
             raise InternalFaultError(
@@ -7576,10 +7585,14 @@ def _user_apply_intent(
 ) -> list[str]:
     """What `user apply` may do to each account; ``revoke`` only under `roles_exact`."""
     exact = any(user_apply.desired_for(config, binding).exact for binding in bindings)
-    if candidates:
-        exact = exact or any(
-            rule.roles_exact for rule in config.personal_accounts if rule.is_user_apply_entry
-        )
+    # Only the entries that could declare a candidate on its own target: the
+    # one that names it, and the predicates there.
+    exact = exact or any(
+        rule.roles_exact
+        for one in candidates
+        for rule in rules_for(config, one.target)
+        if rule.is_user_apply_entry and (rule == one.named or rule.is_predicate)
+    )
     return ["create", "grant", *(["revoke"] if exact else []), "default_role", "attribute"]
 
 

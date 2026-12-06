@@ -2268,7 +2268,7 @@
         },
         "outcome_unknown": {
           "type": "boolean",
-          "description": "`sql run --write` (added in 1.109): `true` where the commit was sent and then failed, or the run was interrupted while the statement ran on a real write, so the change may have taken effect. From 1.111 also on MySQL and MariaDB where a rollback could not undo a change to a table without transactions (warning 1196), or a write lost its connection before any commit, so that warning could not be read, a dry run's result included: rows may have changed although nothing was committed. `changed` stays `false` there. The state is then `ERROR`. `false` on every other write result. Absent on a read. From 1.114 also `user apply`'s (UC-4): `true` where the run was interrupted while an account's `CREATE USER` was being issued, so the account may exist; and on a personal account, where the create failed after its statement reached the server (#1749). The `create` action then has `applied: false` and a detail that says it may have run, `changed` stays `false`, and the state is `ERROR`. A personal account's row then has `delivered` and `handover`: the token is handed over, because the account may hold that password. Absent on every other `user apply` result."
+          "description": "`sql run --write` (added in 1.109): `true` where the commit was sent and then failed, or the run was interrupted while the statement ran on a real write, so the change may have taken effect. From 1.111 also on MySQL and MariaDB where a rollback could not undo a change to a table without transactions (warning 1196), or a write lost its connection before any commit, so that warning could not be read, a dry run's result included: rows may have changed although nothing was committed. `changed` stays `false` there. The state is then `ERROR`. `false` on every other write result. Absent on a read. From 1.114 also `user apply`'s (UC-4): `true` where the run was interrupted while an account's `CREATE USER` was being issued, so the account may exist; and on a personal account, where the create's statement went out and no answer came back, such as a lost connection (#1749). A create the server refused did not commit, and is not `outcome_unknown`. The `create` action then has `applied: false` and a detail that says it may have run, `changed` stays `false`, and the state is `ERROR`. A personal account's row then has `delivered` and `handover`: the token is handed over, because the account may hold that password. Absent on every other `user apply` result."
         },
         "provision_findings": {
           "type": "array",
@@ -2433,6 +2433,11 @@
         "skipped": {
           "type": "integer",
           "minimum": 0
+        },
+        "not_declared": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "`user apply` (added in 1.114, UC-4 §4): the results for an account that nothing declares on its target, `UNDECLARED` or a predicate's `ACCOUNT_MISSING`. They are informational: `total`, `ok`, `changed` and `failed` leave them out, `by_state` counts them, and they never change the exit code (#1749). Present on every `user apply` document that reports results, 0 included; absent from every other command's."
         },
         "failed": {
           "type": "integer",

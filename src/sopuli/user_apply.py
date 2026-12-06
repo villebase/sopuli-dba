@@ -55,6 +55,7 @@ from sopuli.provision import (
     ActionKind,
     Desired,
     Finding,
+    Observed,
     plan,
 )
 from sopuli.secrets import Secret
@@ -119,8 +120,8 @@ LOGS_IN_NOWHERE = (
 #: known: the server may have created the account with the delivered value.
 MAY_LOG_IN_NOWHERE = (
     "the new password was delivered, and it may log in nowhere: the statement "
-    "reached the server, which may have created the account with it, so its "
-    "hand-over is printed"
+    "went out and no answer came back, so the server may have created the "
+    "account with it, and its hand-over is printed"
 )
 
 #: A personal create interrupted after its delivery: the hand-over is still
@@ -162,11 +163,31 @@ class Delivered:
     secret: Secret
 
 
-#: Draws, delivers, then creates one personal account on its target's
-#: session, and says what it handed over. Raises where either fails. Before
+@dataclass(frozen=True)
+class CreatedElsewhere:
+    """A personal account the plan found missing, and that exists when it is
+    read again under UC-2's lock: another run created it in between.
+
+    ``observed`` is the fresh read, which the account's remaining steps are
+    planned from. ``declared`` is its name as the guardrails' check 1 takes it.
+    """
+
+    observed: Observed
+    declared: frozenset[str]
+
+
+#: The create step's detail where another run created the account first.
+CREATED_ELSEWHERE = (
+    "not created: the account exists now, created after the plan, so nothing was "
+    "delivered and its roles and attributes are set as for an existing account"
+)
+
+#: Reads the account again under the lock, then draws, delivers and creates
+#: one personal account on its target's session, and says what it handed
+#: over, or that the account now exists. Raises where either fails. Before
 #: the create it appends what it delivered to the list it is given, so an
 #: interrupt during the create still leaves the hand-over with the caller.
-PersonalCreate = Callable[[Any, "AccountPlan", list[Delivered]], Delivered]
+PersonalCreate = Callable[[Any, "AccountPlan", list[Delivered]], "Delivered | CreatedElsewhere"]
 
 
 @dataclass(frozen=True)
@@ -206,6 +227,9 @@ class AccountPlan:
     limit: ByteLimit | None = None
     #: The delivery method a personal create hands its password over by.
     delivery: str | None = None
+    #: The target's product, for the guardrails of a personal account that
+    #: another run created after the plan.
+    target_type: str | None = None
 
     @property
     def creates(self) -> bool:
@@ -419,6 +443,7 @@ def plan_personal(
             policy=policy,
             limit=limit,
             delivery=method,
+            target_type=target_type,
         ), problems
 
     state = session.describe_user(account)
@@ -720,7 +745,7 @@ def _create(
     secrets: Mapping[str, Secret],
     create_personal: PersonalCreate | None,
     held: list[Delivered],
-) -> Delivered | None:
+) -> Delivered | CreatedElsewhere | None:
     """The create step: the vault's ``current`` for an application account,
     and a drawn, delivered password for a personal one. ``held`` receives a
     personal account's hand-over before its create is issued."""
@@ -771,10 +796,36 @@ def _apply_account(
     delivered: Delivered | None = None
     # A personal create's hand-over, kept from before its statement is issued.
     held: list[Delivered] = []
-    for index, action in enumerate(one.actions):
+    # The steps still to run, which a personal account that another run
+    # created after the plan replaces (UC-4 §5.2).
+    actions = list(one.actions)
+    findings = one.findings
+    created = one.creates
+    index = 0
+    while index < len(actions):
+        action = actions[index]
         try:
             if action.kind is ActionKind.CREATE:
-                delivered = _create(session, one, secrets, create_personal, held)
+                made = _create(session, one, secrets, create_personal, held)
+                if isinstance(made, CreatedElsewhere):
+                    # Read again under the lock: another run created it after
+                    # the plan. Nothing is delivered or created, and the
+                    # account gets its roles and attributes, as an existing
+                    # one does.
+                    refusal = (
+                        _guardrails(session, account, one.target_type, made.declared)
+                        if one.target_type is not None
+                        else None
+                    )
+                    steps.append(Step(action.kind.value, CREATED_ELSEWHERE, False))
+                    if refusal is not None:
+                        return AccountResult(account, target, SKIPPED, False, steps, detail=refusal)
+                    fresh, findings = plan(one.desired, made.observed)
+                    actions[index + 1 :] = list(fresh)
+                    created = False
+                    index += 1
+                    continue
+                delivered = made
                 issued = True
             else:
                 issued = session.apply_action(account, action, one.desired)
@@ -787,22 +838,27 @@ def _apply_account(
             cause = error.cause if isinstance(error, DeliveredNotCreatedError) else error
             reported = finding(cause)
             sent = action.kind is ActionKind.CREATE and bool(getattr(cause, "password_sent", False))
-            # A personal create that failed after its statement reached the
-            # server may have committed: the account may exist with the
-            # delivered password, so it is handed over as after an interrupt.
-            uncertain = undelivered and sent and one.personal
-            left = [step_detail(a, delivery=how) for a in one.actions[index:]]
+            # A personal create may have committed only where no answer came
+            # back from the server: a lost connection or session. A server
+            # error means the statement did not commit (#1749).
+            uncertain = (
+                undelivered
+                and sent
+                and one.personal
+                and getattr(cause, "category", None) == "connectivity"
+            )
+            left = [step_detail(a, delivery=how) for a in actions[index:]]
             if uncertain:
                 ran = f"{step_detail(action, delivery=how)}: may have run"
                 steps.append(Step(action.kind.value, ran, False))
                 left = left[1:]
             steps += [
                 Step(a.kind.value, step_detail(a, delivery=how), False)
-                for a in one.actions[index + (1 if uncertain else 0) :]
+                for a in actions[index + (1 if uncertain else 0) :]
             ]
             detail = f"{reported.message}; not done: {', '.join(left)}"
             if undelivered:
-                detail = f"{detail}; {MAY_LOG_IN_NOWHERE if sent else LOGS_IN_NOWHERE}"
+                detail = f"{detail}; {MAY_LOG_IN_NOWHERE if uncertain else LOGS_IN_NOWHERE}"
             receipt = error.receipt if isinstance(error, DeliveredNotCreatedError) else None
             if uncertain:
                 delivered = delivered or (held[0] if held else None)
@@ -813,7 +869,7 @@ def _apply_account(
                 ERROR,
                 any(step.applied for step in steps),
                 steps,
-                one.findings,
+                findings,
                 detail=detail,
                 error=reported,
                 # A refused create may still have carried the password over
@@ -828,9 +884,11 @@ def _apply_account(
             )
         except BaseException:
             # An interrupt while the create was being issued: the statement
-            # may have run, so the account may exist.
-            unknown = action.kind is ActionKind.CREATE
-            rest = one.actions[index + 1 :] if unknown else one.actions[index:]
+            # may have run, so the account may exist. A personal create's
+            # statement is issued only once its hand-over is held; before
+            # that, during the fence or the delivery, nothing was created.
+            unknown = action.kind is ActionKind.CREATE and (not one.personal or bool(held))
+            rest = actions[index + 1 :] if unknown else actions[index:]
             left = [step_detail(a, delivery=how) for a in rest]
             if unknown:
                 steps.append(
@@ -860,7 +918,7 @@ def _apply_account(
                     ERROR,
                     any(step.applied for step in steps),
                     steps,
-                    one.findings,
+                    findings,
                     detail=message,
                     error=Error(category="internal", message=message, hint=hint),
                     password_sent=unknown,
@@ -870,14 +928,15 @@ def _apply_account(
             )
             raise
         steps.append(Step(action.kind.value, _outcome(action, issued, how), issued))
-    state = CREATED if one.creates else IN_SYNC
+        index += 1
+    state = CREATED if created else IN_SYNC
     return AccountResult(
         account,
         target,
         state,
         any(step.applied for step in steps),
         steps,
-        one.findings,
+        findings,
         delivered=delivered,
     )
 

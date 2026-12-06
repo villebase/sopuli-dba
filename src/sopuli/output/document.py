@@ -241,6 +241,9 @@ class Summary:
     drift: int | None = None
     unverifiable: int | None = None
     skipped: int | None = None
+    #: ``summary.not_declared``: `user apply`'s rows for an account nothing
+    #: declares on its target, left out of ``total`` and ``ok`` (#1749).
+    not_declared: int | None = None
     #: ``summary.by_state``: how many results carried each state, omitting the
     #: states with none. An open object in the schema, so a verb with no state
     #: vocabulary simply has nothing to put here.
@@ -253,7 +256,7 @@ class Summary:
             "changed": self.changed,
             "failed": self.failed,
         }
-        for name in ("unchanged", "drift", "unverifiable", "skipped"):
+        for name in ("unchanged", "drift", "unverifiable", "skipped", "not_declared"):
             value = getattr(self, name)
             if value is not None:
                 summary[name] = value

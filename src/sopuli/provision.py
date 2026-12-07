@@ -366,14 +366,14 @@ def default_roles_after(desired: Desired, observed: Observed) -> tuple[str, ...]
     default role, or that the product has no default roles
     (:attr:`Observed.default_role_step` false), where :func:`plan` reports a
     declared role that is not in effect instead. A declared role the account
-    does not hold is ignored: it is not granted yet. Otherwise the value is the full set, one name each, because
-    ``ALTER USER ... DEFAULT ROLE`` replaces the whole set: the declared roles
-    held, plus the kept roles that are already default. Under add-only a
-    kept role is every other role held. Under ``exact`` it is only an
-    Oracle-maintained role, as the rest are revoked. A declared role is named
-    upper-cased and a kept role in its held spelling, sorted by key. Where the
-    account holds an ambiguous role (``AMBIGUOUS_ROLE``) it is ``None``: no list
-    can name the set.
+    does not hold is ignored: it is not granted yet. Otherwise the value is the
+    full set, one name each, because ``ALTER USER ... DEFAULT ROLE`` replaces
+    the whole set: the declared roles held, plus the kept roles that are
+    already default. Under add-only a kept role is every other role held.
+    Under ``exact`` it is only an Oracle-maintained role, as the rest are
+    revoked. A declared role is named upper-cased and a kept role in its held
+    spelling, sorted by key. Where the account holds an ambiguous role
+    (``AMBIGUOUS_ROLE``) it is ``None``: no list can name the set.
     """
     if not observed.default_role_step:
         return None

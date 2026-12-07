@@ -269,7 +269,8 @@ def test_a_command_the_driver_is_not_written_for_is_refused() -> None:
         "can run only `doctor`, `account expire-password`, `account list`, "
         "`account reset-password`, `account suspend`, `creds apply`, `creds check`, "
         "`creds finish-rollover`, `creds generate`, `creds rotate`, `creds status`, "
-        "`report accounts`, `report history`, `report privileges`, `sql run` there yet"
+        "`report accounts`, `report history`, `report privileges`, `sql run`, "
+        "`user apply` there yet"
     ) in refused.value.message
     assert "`account unlock` is not written for it" in str(refused.value.hint)
 
@@ -395,11 +396,19 @@ def test_the_finished_drivers_share_the_connecting_commands(kind: str) -> None:
     (#1636). A copy per driver once left out `creds status` on SQL Server
     (#1631). A new product's driver, built one command at a time, lists a set
     of its own until it is finished. Beyond the shared set a finished driver
-    lists only `sql run`, which is written one product at a time (UC-3)."""
+    lists only `sql run` and `user apply`, which are written one product at a
+    time (UC-3, UC-4)."""
     commands = DRIVERS[kind].commands
     assert commands is not None
     assert commands >= CONNECTING_COMMANDS
-    assert commands - CONNECTING_COMMANDS <= {"sql.run"}
+    assert commands - CONNECTING_COMMANDS <= {"sql.run", "user.apply"}
+
+
+def test_user_apply_is_let_through_on_postgresql_only_beside_oracle() -> None:
+    """UC-4 is built on Oracle and PostgreSQL (#1763); MySQL is still refused."""
+    require_command(target("pg-dev", "postgresql"), "user.apply")
+    with pytest.raises(DriverNotImplementedError):
+        require_command(target("my-dev", "mysql"), "user.apply")
 
 
 def test_every_creds_account_and_report_verb_is_a_connecting_command() -> None:

@@ -2,7 +2,7 @@
 
 # sopuli user
 
-Create the declared accounts and keep their roles (UC-4). Oracle.
+Create the declared accounts and keep their roles (UC-4). Oracle and PostgreSQL.
 
 The work runs as the account `run_as:` or `--as` names, never as the
 account the tool uses for its own work.
@@ -33,15 +33,20 @@ default tablespace on an account that owns segments, which it reports. It
 never changes an existing account's password and never writes the
 vault's credentials.
 
-It connects as the account `run_as:` or `--as` names, which needs `CREATE
-USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for each role.
-Before anything changes, the command reads every account on every target
-and refuses the whole run, exit 5, where a target lacks a declared role,
-profile or tablespace, the run-as account lacks a right, or a target is not
-Oracle. An account to create with no `current` in the vault is refused,
-exit 1: seed it with `creds generate --promote`. While a `pending` is
-staged, the account is created with `current`, and `creds apply` finishes
-the rotation.
+On PostgreSQL it creates an application account as a `LOGIN` role, with
+no tablespace or profile, and grants each declared role inherited, as it
+has no default roles. A personal account there is not built yet.
+
+It connects as the account `run_as:` or `--as` names. On Oracle that needs
+`CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
+each role; on PostgreSQL, `CREATEROLE` without superuser, and `ADMIN
+OPTION` on each role. Before anything changes, the command reads every
+account on every target and refuses the whole run, exit 5, where a target
+lacks a declared role, profile or tablespace, the run-as account lacks a
+right, or a target is of another product. An account to create with no
+`current` in the vault is refused, exit 1: seed it with `creds generate
+--promote`. While a `pending` is staged, the account is created with
+`current`, and `creds apply` finishes the rotation.
 
 Running it twice changes nothing the second time, and draws no second
 password. Exit 0 when every account matches the config, 4 when some do

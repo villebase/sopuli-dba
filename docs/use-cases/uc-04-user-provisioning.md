@@ -24,6 +24,10 @@ The Oracle parts are these:
 | The deliver-then-DDL step, shared with `account reset-password` | built (#1747) |
 | `user apply` for application accounts on Oracle | built, in run schema 1.114 (#1748) |
 | `user apply` for personal accounts on Oracle | built (#1749) |
+| The planner for a product without default roles | built, in run schema 1.115 (#1761) |
+| The PostgreSQL statements and reads | built (#1762) |
+| `user apply` for application accounts on PostgreSQL | built (#1763) |
+| `user apply` for personal accounts on PostgreSQL | not built (#1764) |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -116,9 +120,11 @@ The existing entries gain keys. There is no third kind of account.
 
 The example below declares one application account and two personal accounts.
 The Oracle keys are built (#1744); the other products' keys are not. `roles`
-and `roles_exact` load on entries that bind Oracle targets only, until each
-product's build lifts that: an entry that binds another product's target is
-refused when the file loads, exit 9. An override may not empty `roles`.
+and `roles_exact` load on an application entry that binds Oracle or
+PostgreSQL targets (#1763), and on a `personal_accounts:` entry that binds
+Oracle targets, until each product's build lifts that: an entry that binds
+another product's target is refused when the file loads, exit 9. An override
+may not empty `roles`.
 
 ```yaml
 applications:

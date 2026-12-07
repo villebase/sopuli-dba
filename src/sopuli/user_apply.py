@@ -43,7 +43,12 @@ from sopuli.config.products import account_matcher
 from sopuli.config.selection import select
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
-from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
+from sopuli.driver.protocol import (
+    ACCOUNT_ALTERATION,
+    ACCOUNT_CREATION,
+    PROFILE_MANAGEMENT,
+    DriverError,
+)
 from sopuli.exit_codes import ExitCode
 from sopuli.lock.errors import LockError
 from sopuli.output.document import Error
@@ -438,7 +443,14 @@ def plan_personal(
         problems = [f"{here}: {one.code} {one.subject}" for one in findings if one.code in _REFUSED]
         problems += [
             f"{here}: {one}"
-            for one in _lacks(session, desired, actions, exists=False, account=account)
+            for one in _lacks(
+                session,
+                desired,
+                actions,
+                exists=False,
+                account=account,
+                target_type=target_type,
+            )
         ]
         # A `profile:` or `role:` entry that would admit the account once it
         # holds what the create gives it: the next run would refuse it as
@@ -495,7 +507,12 @@ def plan_personal(
             + "; ".join(rule.label for rule in admitting)
             + ")"
         )
-    problems += [f"{here}: {one}" for one in _lacks(session, desired, actions, exists=True)]
+    problems += [
+        f"{here}: {one}"
+        for one in _lacks(
+            session, desired, actions, exists=True, account=account, target_type=target_type
+        )
+    ]
     return planned, problems
 
 
@@ -547,7 +564,12 @@ def plan_target(
         problems += [
             f"{here}: {one}"
             for one in _lacks(
-                session, desired, actions, exists=observed.exists, account=binding.account
+                session,
+                desired,
+                actions,
+                exists=observed.exists,
+                account=binding.account,
+                target_type=target_type,
             )
         ]
     for candidate in personal:
@@ -606,6 +628,10 @@ def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, s
     return admitted, problems
 
 
+#: The right a create needs, where it is not Oracle's `CREATE USER` (UC-4 §7.2).
+_CREATE_RIGHT = {"postgresql": "attribute CREATEROLE"}
+
+
 def _lacks(
     session: Any,
     desired: Desired,
@@ -613,10 +639,13 @@ def _lacks(
     *,
     exists: bool,
     account: str | None = None,
+    target_type: str | None = None,
 ) -> list[str]:
     """What the target lacks for this account's steps (UC-4 §4). ``account``
-    is the account's name, which a create needs free: on Oracle a role of the
-    same name refuses it."""
+    is the account's name. A create needs it free: on Oracle a role of the
+    same name refuses it. An existing account is checked by it too: on
+    PostgreSQL a role of that name with members is a group role (§7.2).
+    ``target_type`` names the right a create needs in the product's words."""
     grants = frozenset(a.subject for a in actions if a.kind is ActionKind.GRANT)
     revokes = frozenset(a.subject for a in actions if a.kind is ActionKind.REVOKE)
     creates = any(a.kind is ActionKind.CREATE for a in actions)
@@ -642,11 +671,17 @@ def _lacks(
             tablespaces=frozenset(tablespaces),
             revokes=revokes,
             create=account if creates else None,
+            account=account if exists else None,
         )
     )
     scope = session.scope()
+    if desired.profile is not None and not scope.supports(PROFILE_MANAGEMENT):
+        # Asked of every account, not only of one to create: where the target
+        # has no profiles, as on PostgreSQL, the plan has no profile step to
+        # check, and the declared profile would be ignored (UC-4 §7.2).
+        lacking.append(f"capability profile_management, which profile {desired.profile} needs")
     if creates and not scope.supports(ACCOUNT_CREATION):
-        lacking.append("privilege CREATE USER")
+        lacking.append(_CREATE_RIGHT.get(target_type or "", "privilege CREATE USER"))
     alters = any(a.kind in (ActionKind.DEFAULT_ROLE, ActionKind.ATTRIBUTE) for a in actions)
     if exists and alters and not scope.supports(ACCOUNT_ALTERATION):
         lacking.append("privilege ALTER USER")
@@ -913,7 +948,14 @@ def _apply_account(
                             for each in findings
                             if each.code in _REFUSED
                         ]
-                        found += _lacks(session, one.desired, fresh, exists=True)
+                        found += _lacks(
+                            session,
+                            one.desired,
+                            fresh,
+                            exists=True,
+                            account=account,
+                            target_type=one.target_type,
+                        )
                         if found:
                             refusal = "; ".join(found)
                     if refusal is not None:

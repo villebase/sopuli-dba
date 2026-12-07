@@ -556,23 +556,41 @@ def refuse_oracle_attributes(
     )
 
 
-def refuse_roles(expanded: ExpandedTarget, *, key: str | None, who: str, at: KeyPath) -> None:
-    """`roles` and `roles_exact` (UC-4 §3) load on Oracle targets only.
+#: Where an application entry's `roles` load: `user apply` is built for
+#: application accounts there (UC-4 §1, #1748, #1763).
+APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL})
+
+#: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749).
+PERSONAL_ROLES = frozenset({ORACLE})
+
+
+def refuse_roles(
+    expanded: ExpandedTarget,
+    *,
+    key: str | None,
+    who: str,
+    at: KeyPath,
+    built: frozenset[str],
+) -> None:
+    """`roles` and `roles_exact` (UC-4 §3) load only on a product where `user
+    apply` is built for that kind of entry, one of ``built``.
 
     ``key`` is the key the entry writes (``None`` where it writes none) and
     ``at`` is the path of that key. Role names are compared by ``upper()``, and
-    PostgreSQL, MySQL and MariaDB role names are case-sensitive, so the keys
-    stay refused on those products until each one's `user apply` is built.
+    MySQL, MariaDB and SQL Server have no rule yet for a name that differs only
+    in case, so the keys stay refused on those products until each one's `user
+    apply` is built.
     """
-    product = _PRODUCTS[expanded.target.type]
-    if product.owner is None or key is None:
+    if key is None or expanded.target.type in built:
         return
+    product = _PRODUCTS[expanded.target.type]
+    names = " and ".join(_PRODUCTS[one].name for one in sorted(built))
     raise ConfigError(
         f"{who} sets `{key}`, and binds to {product.name} target {expanded.name!r}",
         at=at,
         hint=(
-            "`user apply` is built on Oracle only. Move the Oracle targets to an entry of "
-            "their own, or narrow this one's `targets:`"
+            f"`user apply` is built for this entry on {names} only. Move those targets to "
+            "an entry of their own, or narrow this one's `targets:`"
         ),
     )
 
@@ -596,6 +614,7 @@ def check_personal_oracle_attributes(config: Config) -> None:
                     key=roles_key,
                     who="a personal account rule",
                     at=where.key(roles_key),
+                    built=PERSONAL_ROLES,
                 )
             refuse_oracle_attributes(
                 expanded,

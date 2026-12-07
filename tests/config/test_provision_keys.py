@@ -354,14 +354,26 @@ def test_oracle_attributes_on_oracle_beside_a_cluster_are_fine() -> None:
     assert config.applications[0].oracle.default_tablespace == "acme_data"
 
 
-def test_roles_are_refused_on_a_postgresql_binding() -> None:
-    message = refused(
+def test_roles_load_on_a_postgresql_binding() -> None:
+    config = build_config(
         document(targets=[CLUSTER], applications=[{**APPLICATION, "roles": ["acme_app_role"]}])
     )
 
+    assert config.applications[0].roles == ("acme_app_role",)
+
+
+def test_roles_are_refused_on_a_mysql_binding() -> None:
+    server = {"name": "my-dev", "type": "mysql", "dsn": "my-dev.example.com:3306"}
+    message = refused(
+        document(
+            targets=[{**server, "vault": "vault-dev"}],
+            applications=[{**APPLICATION, "accounts": ["acme_app_user@%"], "roles": ["r"]}],
+        )
+    )
+
     assert "applications[0].roles" in message
-    assert "'pg-dev'" in message
-    assert "Oracle" in message
+    assert "'my-dev'" in message
+    assert "Oracle and PostgreSQL only" in message
 
 
 def test_a_personal_rules_roles_are_refused_on_a_postgresql_target() -> None:
@@ -374,18 +386,19 @@ def test_a_personal_rules_roles_are_refused_on_a_postgresql_target() -> None:
 
     assert "personal_accounts[0].roles" in message
     assert "'pg-dev'" in message
+    assert "Oracle only" in message
 
 
-def test_an_override_roles_are_refused_on_a_postgresql_target() -> None:
+def test_an_override_roles_load_on_a_postgresql_target() -> None:
     override = {"where": {"tier": "db"}, "roles": ["acme_app_role"]}
-    message = refused(
+    config = build_config(
         document(
             targets=[{**CLUSTER, "labels": {"tier": "db"}}],
             applications=[{**APPLICATION, "overrides": [override]}],
         )
     )
 
-    assert "overrides[0].roles" in message
+    assert config.applications[0].overrides[0].roles == ("acme_app_role",)
 
 
 def test_roles_on_oracle_beside_a_cluster_are_fine() -> None:

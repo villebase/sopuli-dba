@@ -6930,7 +6930,7 @@ def _open_sql_session(
 
 @cli.group("user")
 def user_group() -> None:
-    """Create the declared accounts and keep their roles (UC-4). Oracle.
+    """Create the declared accounts and keep their roles (UC-4). Oracle and PostgreSQL.
 
     The work runs as the account `run_as:` or `--as` names, never as the
     account the tool uses for its own work.
@@ -6982,15 +6982,20 @@ def user_apply_command(
     never changes an existing account's password and never writes the
     vault's credentials.
 
-    It connects as the account `run_as:` or `--as` names, which needs `CREATE
-    USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for each role.
-    Before anything changes, the command reads every account on every target
-    and refuses the whole run, exit 5, where a target lacks a declared role,
-    profile or tablespace, the run-as account lacks a right, or a target is not
-    Oracle. An account to create with no `current` in the vault is refused,
-    exit 1: seed it with `creds generate --promote`. While a `pending` is
-    staged, the account is created with `current`, and `creds apply` finishes
-    the rotation.
+    On PostgreSQL it creates an application account as a `LOGIN` role, with
+    no tablespace or profile, and grants each declared role inherited, as it
+    has no default roles. A personal account there is not built yet.
+
+    It connects as the account `run_as:` or `--as` names. On Oracle that needs
+    `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
+    each role; on PostgreSQL, `CREATEROLE` without superuser, and `ADMIN
+    OPTION` on each role. Before anything changes, the command reads every
+    account on every target and refuses the whole run, exit 5, where a target
+    lacks a declared role, profile or tablespace, the run-as account lacks a
+    right, or a target is of another product. An account to create with no
+    `current` in the vault is refused, exit 1: seed it with `creds generate
+    --promote`. While a `pending` is staged, the account is created with
+    `current`, and `creds apply` finishes the rotation.
 
     Running it twice changes nothing the second time, and draws no second
     password. Exit 0 when every account matches the config, 4 when some do
@@ -7648,6 +7653,12 @@ def _plan_user_apply(
             hint="nothing was changed on any target; fix the connection, or leave the target "
             "out with a selector, and run it again",
         )
+    # Each session's scope, then its cluster, before any account is read: a
+    # PostgreSQL superuser is refused (SOPULI-20007), and so is a second target
+    # on a cluster another reached (SOPULI-20008), as in the other commands.
+    for one in connections:
+        if one.session is not None:
+            _claim(one.session, one.target.name, run, in_text=True)
     declared = _declared_accounts(run)
     plans: dict[str, user_apply.TargetPlan] = {}
     for one in connections:

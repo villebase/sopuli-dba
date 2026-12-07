@@ -72,6 +72,7 @@ class Cluster:
     guarded_role: str
     options: bool
     stack: Any
+    password: str
 
     def run(self, statement: str, *names: str) -> None:
         from psycopg import sql
@@ -152,7 +153,15 @@ def cluster(live_postgres: Any) -> Iterator[Cluster]:
                 )
             )
         session = _connect(live_postgres, runas, password)
-        yield Cluster(admin, session, runas, options=bool(options), stack=live_postgres, **names)
+        yield Cluster(
+            admin,
+            session,
+            runas,
+            options=bool(options),
+            stack=live_postgres,
+            password=password,
+            **names,
+        )
     finally:
         if session is not None:
             session.close()
@@ -320,6 +329,36 @@ def test_a_group_role_is_named_with_its_members(cluster: Cluster) -> None:
         f'account "{cluster.account}": a group role, with members "{cluster.hand_role}"; '
         "user apply provisions login accounts, not group roles",
     )
+
+
+def test_a_run_as_role_that_is_a_full_member_of_its_account_is_not_a_member(
+    cluster: Cluster,
+) -> None:
+    """From 16, ``createrole_self_grant = 'set, inherit'`` makes the run-as
+    role an ``INHERIT`` and ``SET`` member of each role it creates. The account
+    is still not a group role."""
+    if not cluster.options:
+        pytest.skip("createrole_self_grant exists from 16")
+    cluster.run("alter role {} set createrole_self_grant = 'set, inherit'", cluster.runas)
+    session = _connect(cluster.stack, cluster.runas, cluster.password)
+    try:
+        session.create_account(cluster.account, Secret(f"Uc4-{uuid.uuid4().hex}"), DESIRED)
+        (member,) = cluster.admin.execute(
+            "select bool_or(m.inherit_option and m.set_option) from pg_auth_members m "
+            "join pg_roles g on g.oid = m.roleid join pg_roles a on a.oid = m.member "
+            "where g.rolname = %s and a.rolname = %s",
+            (cluster.account, cluster.runas),
+        ).fetchone()
+        assert member is True, "the setting made the run-as role a full member"
+
+        assert (
+            session.check_provisionable(
+                frozenset(), profile=None, tablespaces=frozenset(), account=cluster.account
+            )
+            == ()
+        )
+    finally:
+        session.close()
 
 
 def test_a_create_whose_name_is_taken_fails_with_42710(cluster: Cluster) -> None:

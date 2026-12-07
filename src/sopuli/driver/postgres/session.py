@@ -566,11 +566,11 @@ class PostgresSession(ClosesConnection):
         """What this cluster lacks for the run
         (:func:`~sopuli.driver.postgres.provisioning.missing`).
 
-        ``create`` names nothing: :meth:`observe_account` finds a role of that
-        name by ``upper()``, whether it can log in or not, and a role it finds
+        ``create`` is named only for a name the server would cut short: a role
+        of that name is not a conflict, because :meth:`observe_account` finds
+        it by ``upper()``, whether it can log in or not, and a role it finds
         is the account. ``account`` is the existing account, which a group
         role's members refuse."""
-        del create
         createrole = self.scope().supports(ACCOUNT_CREATION)
         with self._cursor() as cursor:
             return provisioning.missing(
@@ -581,6 +581,7 @@ class PostgresSession(ClosesConnection):
                 tablespaces=tablespaces,
                 createrole=createrole,
                 account=account,
+                create=create,
             )
 
     def create_account(self, account: str, secret: Secret, desired: Desired) -> None:

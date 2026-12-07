@@ -57,8 +57,13 @@ class RoleGrantState:
 
     role: str
     default: bool
+    """In effect at logon: a default role on Oracle, an inherited membership on
+    PostgreSQL."""
     common: bool = False
     """Granted commonly (``CONTAINER=ALL``): a PDB session cannot revoke it."""
+    others: bool = False
+    """Granted by another role, on PostgreSQL 16 and later: the session cannot
+    revoke it, so ``exact`` keeps it (UC-4 §7.2, #1759)."""
 
     @property
     def key(self) -> str:
@@ -132,6 +137,14 @@ class Observed:
     owns_segments: bool
     maintained_roles: frozenset[str]
     profile: str | None
+    default_role_step: bool = True
+    """``False`` on a product with no default roles, PostgreSQL: a declared
+    role is in effect when its membership is inherited, the plan has no
+    ``default_role`` step, and a declared role held but not inherited is
+    ``NOT_INHERITED``."""
+    noinherit: bool = False
+    """The account has ``NOINHERIT``, on PostgreSQL 13 to 15, where that
+    attribute decides whether every membership is inherited."""
 
 
 @dataclass(frozen=True)

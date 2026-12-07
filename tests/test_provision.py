@@ -423,6 +423,17 @@ def test_noinherit_with_a_declared_role_is_a_finding() -> None:
     assert plan(_desired(), _pg(noinherit=True)) == ((), (Finding("NOINHERIT", "account"),))
 
 
+def test_noinherit_is_one_finding_not_one_per_held_role() -> None:
+    observed = _pg(roles=(RoleGrantState("acme_app_role", False),), noinherit=True)
+    assert plan(_desired(), observed) == ((), (Finding("NOINHERIT", "account"),))
+
+
+def test_noinherit_with_a_role_still_to_grant_is_a_finding() -> None:
+    desired = _desired(roles=frozenset({"ACME_APP_ROLE", "ACME_READ_ROLE"}))
+    actions, findings = plan(desired, _pg(noinherit=True))
+    assert findings == (Finding("NOINHERIT", "account"),)
+
+
 def test_noinherit_on_a_missing_account_is_no_finding() -> None:
     observed = _pg(exists=False, roles=(), noinherit=True)
     assert plan(_desired(), observed) == (

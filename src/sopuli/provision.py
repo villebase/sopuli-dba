@@ -5,8 +5,11 @@ the target holds, and returns the actions that close the gap, plus findings the
 run reports and never acts on. It does no I/O and imports nothing from
 ``sopuli.driver``: a driver reads :class:`Observed` and runs the actions.
 
-Names are matched by ``upper()`` (invariant 5). A declared role is upper-cased,
-the spelling Oracle stores for an unquoted name. A held role keeps the spelling
+Names are matched by ``upper()`` (invariant 5). A declared role is upper-cased:
+on Oracle that is the spelling an unquoted name has, and with
+:attr:`Observed.spelling_exact` false, on PostgreSQL, it is only a key, which
+the driver resolves to the role's own spelling in ``pg_roles`` before it sends
+a grant. A held role keeps the spelling
 the target gave, and is compared through :attr:`RoleGrantState.key`, so a revoke
 and a default-role list name it as the target spells it. No action touches a
 password: the password is set at create only, and the create carries the
@@ -163,7 +166,10 @@ class Observed:
     ``NOT_INHERITED``."""
     noinherit: bool = False
     """The account has ``NOINHERIT``, on PostgreSQL 13 to 15, where that
-    attribute decides whether every membership is inherited."""
+    attribute decides whether every membership is inherited. From 16 each
+    membership has its own ``inherit_option``, read into
+    :attr:`RoleGrantState.default`, and the driver grants ``WITH INHERIT
+    TRUE``, so the attribute does not decide and this stays false."""
     spelling_exact: bool = True
     """A declared role means its upper-cased spelling only, as an unquoted
     name does on Oracle, so a held role with the same key in another spelling
@@ -254,13 +260,16 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
     if not observed.default_role_step:
         # PostgreSQL: a declared role is in effect when its membership is
         # inherited, and nothing the run may do changes that (UC-4 §7.2).
+        # NOINHERIT is the one cause where it applies, so each held declared
+        # role is not named again as NOT_INHERITED.
         if observed.noinherit and wanted:
             findings.append(Finding(NOINHERIT, "account"))
-        findings += [
-            Finding(NOT_INHERITED, held[k].spelling)
-            for k in sorted(wanted & set(held))
-            if not held[k].default
-        ]
+        else:
+            findings += [
+                Finding(NOT_INHERITED, held[k].spelling)
+                for k in sorted(wanted & set(held))
+                if not held[k].default
+            ]
         findings += [Finding(DIRECT_PRIVILEGE, p) for p in sorted(observed.direct_privileges)]
         return tuple(actions), tuple(findings)
 
@@ -354,8 +363,10 @@ def default_roles_after(desired: Desired, observed: Observed) -> tuple[str, ...]
 
     ``observed`` is the account as it stands, so a driver calls this again after
     the grants. ``None`` means every declared role the account holds is already a
-    default role. A declared role the account does not hold is ignored: it is not
-    granted yet. Otherwise the value is the full set, one name each, because
+    default role, or that the product has no default roles
+    (:attr:`Observed.default_role_step` false), where :func:`plan` reports a
+    declared role that is not in effect instead. A declared role the account
+    does not hold is ignored: it is not granted yet. Otherwise the value is the full set, one name each, because
     ``ALTER USER ... DEFAULT ROLE`` replaces the whole set: the declared roles
     held, plus the kept roles that are already default. Under add-only a
     kept role is every other role held. Under ``exact`` it is only an

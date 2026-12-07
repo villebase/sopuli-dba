@@ -148,9 +148,7 @@ class ProvisionSession(FakeSession):
         #: What `create_account` raises, before it records anything.
         self.create_error: BaseException | None = None
         self.vendor_maintained = vendor_maintained
-        self.capabilities = frozenset(
-            {ACCOUNT_CREATION, ROLE_ADMIN, ACCOUNT_ALTERATION, PROFILE_MANAGEMENT}
-        )
+        self.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN, ACCOUNT_ALTERATION})
         #: What `accounts_matching` raises, such as a missing capability.
         self.matching_error: Exception | None = None
         self.created: list[tuple[str, str]] = []
@@ -569,18 +567,22 @@ def test_a_postgresql_create_names_createrole(
     write_config: WriteConfig, estate: dict[str, Any]
 ) -> None:
     """UC-4 §7.2: `user apply` runs on PostgreSQL, and a run-as role that
-    cannot create an account is refused at plan time naming `CREATEROLE`,
-    not Oracle's `CREATE USER`."""
+    cannot create an account is refused at plan time naming `CREATEROLE`
+    once, as the driver's check words it, and not Oracle's `CREATE USER`."""
     for target in ("appdb-alpha", "appdb-beta", "pg-gamma"):
         seed(estate, target, current=CURRENT)
-    estate["sessions"]["pg-gamma"] = ProvisionSession("pg-gamma")
-    estate["sessions"]["pg-gamma"].capabilities = frozenset({ROLE_ADMIN})
+    # What the PostgreSQL driver's check gives for a create and a grant
+    # without CREATEROLE (`driver/postgres/provisioning.py`).
+    session = ProvisionSession("pg-gamma", lacks=("the run-as role: no CREATEROLE (UC-4 §7.2)",))
+    session.capabilities = frozenset({ROLE_ADMIN})
+    estate["sessions"]["pg-gamma"] = session
 
     result = apply(write_config, "--target", "pg-gamma", config=POSTGRES_ROLES)
 
     assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
     said = message(result)
-    assert "pg-gamma: acme_report_user: attribute CREATEROLE" in said
+    assert said.count("CREATEROLE") == 1
+    assert "pg-gamma: acme_report_user: the run-as role: no CREATEROLE" in said
     assert "CREATE USER" not in said
 
 
@@ -603,7 +605,9 @@ def test_a_profile_on_postgresql_is_refused_for_an_existing_account(
     result = apply(write_config, "--target", "pg-gamma", config=config)
 
     assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
-    assert "capability profile_management, which profile acme_app_prof needs" in message(result)
+    said = message(result)
+    assert "pg-gamma: acme_report_user: profile acme_app_prof: the product has no profiles" in said
+    assert said.count("acme_app_prof") == 1
     assert session.applied == []
 
 
@@ -938,7 +942,7 @@ def test_an_existing_account_change_needs_alter_user(
     seed(estate, "appdb-alpha", current=CURRENT)
     for target, accounts in (("appdb-alpha", {}), ("appdb-beta", {ACCOUNT: converged(roles=())})):
         session = ProvisionSession(target, accounts=accounts)
-        session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN, PROFILE_MANAGEMENT})
+        session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
         estate["sessions"][target] = session
 
     result = apply(write_config)

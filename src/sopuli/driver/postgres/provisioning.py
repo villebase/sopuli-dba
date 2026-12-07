@@ -257,8 +257,9 @@ def missing(
     its name short (:func:`new_role_name`), so the run refuses it before any
     target changes.
 
-    The run-as role needs ``CREATEROLE`` to grant or revoke, and ``ADMIN
-    OPTION`` on each role it grants or revokes. From 16 the server asks for
+    The run-as role needs ``CREATEROLE`` to create, grant or revoke, and ``ADMIN
+    OPTION`` on each role it grants or revokes. The verb leaves the create's
+    right to this check, so ``CREATEROLE`` is named once. From 16 the server asks for
     both; on 13 to 15 it asks only for ``CREATEROLE``, and the tool asks for
     ``ADMIN OPTION`` too (UC-4 §7.2).
 
@@ -269,8 +270,9 @@ def missing(
     grants (``02-postgres-privileges.md`` §5). UC-4 never hands one out.
 
     An account with members is a group role, not an account, and is named
-    with its members (UC-4 §7.2). A profile or a tablespace is named too: a
-    cluster has no profiles, and `user apply` sets no tablespace on one.
+    with its members (UC-4 §7.2). A tablespace is named too: `user apply`
+    sets no tablespace on a cluster. A profile is not: the verb names it for
+    every account, since a cluster has none, and ``profile`` is ignored here.
     """
     found: list[str] = []
     if create is not None:
@@ -282,7 +284,7 @@ def missing(
         found += _group_problems(cursor, account)
     grants = sorted({r.upper() for r in roles})
     revoked = sorted(set(revokes))
-    if (grants or revoked) and not createrole:
+    if (create is not None or grants or revoked) and not createrole:
         found.append("the run-as role: no CREATEROLE (UC-4 §7.2)")
     for role in grants:
         problem = _declared_problem(cursor, role)
@@ -295,8 +297,6 @@ def missing(
             found.append(f'role "{role}"')
         elif not row[0]:
             found.append(f'role "{role}": no ADMIN OPTION')
-    if profile is not None:
-        found.append(f"profile {profile}: a PostgreSQL cluster has no profiles")
     for tablespace in sorted(set(tablespaces)):
         found.append(f"tablespace {tablespace}: user apply sets none on PostgreSQL")
     return tuple(found)

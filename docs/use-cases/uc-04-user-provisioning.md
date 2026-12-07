@@ -10,10 +10,11 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle, for application and personal accounts, and not built on any other
-product.** The build goes on with PostgreSQL. On MySQL, MariaDB and SQL Server
+Oracle, for application and personal accounts, and on PostgreSQL, for
+application accounts, and not built on any other product.** The build goes on
+with PostgreSQL's personal accounts (#1764). On MySQL, MariaDB and SQL Server
 UC-4 is specified only, and has no build issue. The umbrella issue is #1742.
-The Oracle parts are these:
+The parts are these:
 
 | Part | Issue |
 |---|---|
@@ -119,7 +120,8 @@ account made each change.
 The existing entries gain keys. There is no third kind of account.
 
 The example below declares one application account and two personal accounts.
-The Oracle keys are built (#1744); the other products' keys are not. `roles`
+The Oracle keys are built (#1744). PostgreSQL has no keys of its own in this
+version (§7.2), and the other products' keys are not built. `roles`
 and `roles_exact` load on an application entry that binds Oracle or
 PostgreSQL targets (#1763), and on a `personal_accounts:` entry that binds
 Oracle targets, until each product's build lifts that: an entry that binds
@@ -491,8 +493,10 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1 is built, for application and personal accounts. Everything else below
-is specified and not built. What a product's server does
+§7.1 is built, for application and personal accounts. §7.2 is built for
+application accounts (#1763), and for personal accounts it is specified and
+not built (#1764). Everything else below is specified and not built. What a
+product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.
 

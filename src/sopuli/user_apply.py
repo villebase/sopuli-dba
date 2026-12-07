@@ -43,12 +43,8 @@ from sopuli.config.products import account_matcher
 from sopuli.config.selection import select
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
-from sopuli.driver.protocol import (
-    ACCOUNT_ALTERATION,
-    ACCOUNT_CREATION,
-    PROFILE_MANAGEMENT,
-    DriverError,
-)
+from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
+from sopuli.driver.registry import DRIVERS
 from sopuli.exit_codes import ExitCode
 from sopuli.lock.errors import LockError
 from sopuli.output.document import Error
@@ -628,8 +624,11 @@ def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, s
     return admitted, problems
 
 
-#: The right a create needs, where it is not Oracle's `CREATE USER` (UC-4 §7.2).
-_CREATE_RIGHT = {"postgresql": "attribute CREATEROLE"}
+#: Products whose driver names the right a create needs in its own
+#: ``check_provisionable``: on PostgreSQL `CREATEROLE`, which a grant and a
+#: revoke need too (UC-4 §7.2). Elsewhere it is Oracle's `CREATE USER`, named
+#: here from the scope.
+_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql"})
 
 
 def _lacks(
@@ -675,13 +674,22 @@ def _lacks(
         )
     )
     scope = session.scope()
-    if desired.profile is not None and not scope.supports(PROFILE_MANAGEMENT):
-        # Asked of every account, not only of one to create: where the target
-        # has no profiles, as on PostgreSQL, the plan has no profile step to
-        # check, and the declared profile would be ignored (UC-4 §7.2).
-        lacking.append(f"capability profile_management, which profile {desired.profile} needs")
-    if creates and not scope.supports(ACCOUNT_CREATION):
-        lacking.append(_CREATE_RIGHT.get(target_type or "", "privilege CREATE USER"))
+    driver = DRIVERS.get(target_type or "")
+    if desired.profile is not None and driver is not None and driver.no_profiles is not None:
+        # Asked of every account, not only of one to create: a product with
+        # no profiles, as PostgreSQL, has no profile step to check, and the
+        # declared profile would be ignored (UC-4 §7.2). Where the product has
+        # profiles, the driver's own check reads the one a step sets.
+        lacking.append(
+            f"profile {desired.profile}: the product has no profiles, so the policy's "
+            "`account.profile` cannot be set"
+        )
+    if (
+        creates
+        and target_type not in _DRIVER_NAMES_CREATE_RIGHT
+        and not scope.supports(ACCOUNT_CREATION)
+    ):
+        lacking.append("privilege CREATE USER")
     alters = any(a.kind in (ActionKind.DEFAULT_ROLE, ActionKind.ATTRIBUTE) for a in actions)
     if exists and alters and not scope.supports(ACCOUNT_ALTERATION):
         lacking.append("privilege ALTER USER")

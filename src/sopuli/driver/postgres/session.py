@@ -16,9 +16,11 @@ password with a verifier computed on the client
 (:meth:`PostgresSession.set_password`, invariant 15), and suspends a role with
 ``ALTER ROLE … NOLOGIN`` (:meth:`PostgresSession.suspend_account`). A reset
 (:meth:`PostgresSession.reset_password`) sends the same password statement,
-with a passed ``VALID UNTIL`` cleared to ``infinity`` in it. Those two
-``ALTER ROLE`` statements are the only ones the driver sends that change
-anything, and each checks
+with a passed ``VALID UNTIL`` cleared to ``infinity`` in it. For UC-4's
+`user apply` it creates a login role, grants it roles and revokes them
+(:meth:`PostgresSession.create_account`, :meth:`PostgresSession.apply_action`,
+:mod:`sopuli.driver.postgres.provisioning`). Those are the only statements the
+driver sends that change anything, and each checks
 :func:`~sopuli.driver.postgres.scope.require_read_write` first. It also resolves
 a `role:` predicate for `account list` (:meth:`PostgresSession.accounts_matching`).
 It runs one operator's statement for `sql run` in a guarded transaction
@@ -52,12 +54,13 @@ from psycopg.types.string import TextLoader
 
 from sopuli.config.model import ExpandedTarget, Runtime
 from sopuli.driver.grants import GrantSurvey
-from sopuli.driver.postgres import roles
+from sopuli.driver.postgres import provisioning, roles
 from sopuli.driver.postgres.client import REQUIRE_AUTH_FROM, client_lines, libpq_release
 from sopuli.driver.postgres.connection import connect_arguments
 from sopuli.driver.postgres.errors import (
     CONNECTION_FAILURE,
     INSUFFICIENT_PRIVILEGE,
+    UNDEFINED_OBJECT,
     for_statement,
     from_error,
 )
@@ -76,6 +79,7 @@ from sopuli.driver.postgres.scope import SYSTEM_IDENTIFIER, observe, require_rea
 from sopuli.driver.postgres.survey import survey
 from sopuli.driver.postgres.verification import REQUIRED_METHOD, login_outcome
 from sopuli.driver.protocol import (
+    ACCOUNT_CREATION,
     ACCOUNT_LOCK,
     ACCOUNT_UNLOCK,
     EXPIRE_ON_RESET,
@@ -117,6 +121,7 @@ from sopuli.driver.registry import no_profiles_hint
 from sopuli.driver.survey import SurveyedAccount
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
+from sopuli.provision import Action, ActionKind, Desired, Observed
 from sopuli.secrets import Secret
 from sopuli.sql.guard import RowGuard
 from sopuli.sql.statement import Statement as RunStatement
@@ -327,6 +332,21 @@ class PostgresSession(ClosesConnection):
         """The role whose password is about to be set, after the refusals that
         come before anything is sent: a read-only target, a server that cannot
         store a SCRAM verifier, and a role that does not exist."""
+        self._require_scram()
+        state = self.describe_user(account)
+        if state is None:
+            raise DriverError(
+                f'role "{account}" does not exist on target "{self.target.name}"',
+                hint=(
+                    "the tool does not create roles (Q8); `creds check` reports this as "
+                    "ACCOUNT_MISSING rather than failing"
+                ),
+            )
+        return state
+
+    def _require_scram(self) -> None:
+        """Refuse a read-only target, and a server that cannot store a SCRAM
+        verifier, before a password statement is built."""
         scope = self.scope()
         require_read_write(scope, target=self.target.name)
         major = _major(scope.db_version)
@@ -340,16 +360,6 @@ class PostgresSession(ClosesConnection):
                     f"PostgreSQL {SCRAM_FROM} or later, and the driver is tested on 13 to 18"
                 ),
             )
-        state = self.describe_user(account)
-        if state is None:
-            raise DriverError(
-                f'role "{account}" does not exist on target "{self.target.name}"',
-                hint=(
-                    "the tool does not create roles (Q8); `creds check` reports this as "
-                    "ACCOUNT_MISSING rather than failing"
-                ),
-            )
-        return state
 
     def _send_password(self, role: str, secret: Secret, *, clear_valid_until: bool = False) -> None:
         """Compute the verifier and send the one ``ALTER ROLE``. A failure once
@@ -534,6 +544,155 @@ class PostgresSession(ClosesConnection):
             return ()
         with self._cursor() as cursor:
             return members_of(cursor, spelled)
+
+    # ------------------------------------------------ UC-4's Provisioner ---
+
+    def observe_account(self, account: str) -> Observed:
+        """``account`` as `user apply` plans from it
+        (:func:`~sopuli.driver.postgres.provisioning.observe`)."""
+        with self._cursor() as cursor:
+            return provisioning.observe(cursor, account, target=self.target.name)
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
+        account: str | None = None,
+    ) -> tuple[str, ...]:
+        """What this cluster lacks for the run
+        (:func:`~sopuli.driver.postgres.provisioning.missing`).
+
+        ``create`` names nothing: :meth:`observe_account` finds a role of that
+        name by ``upper()``, whether it can log in or not, and a role it finds
+        is the account. ``account`` is the existing account, which a group
+        role's members refuse."""
+        del create
+        createrole = self.scope().supports(ACCOUNT_CREATION)
+        with self._cursor() as cursor:
+            return provisioning.missing(
+                cursor,
+                roles=roles,
+                revokes=revokes,
+                profile=profile,
+                tablespaces=tablespaces,
+                createrole=createrole,
+                account=account,
+            )
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        """``CREATE ROLE "<name>" LOGIN PASSWORD 'SCRAM-SHA-256$…'``, the name
+        in lower case (#1759) and the verifier computed here (invariant 15).
+
+        ``desired`` adds nothing: a role is created with ``LOGIN`` and no other
+        attribute, and its roles are granted afterwards (UC-4 §7.2). Refused
+        before anything is sent, with ``password_sent`` left ``False``: a
+        read-only target, a server that cannot store a SCRAM verifier, a
+        session without ``CREATEROLE``, a password
+        :func:`~sopuli.driver.postgres.password.admit` refuses, and a name the
+        server would cut short. Once the statement is handed over, a failure
+        has ``password_sent`` set, as :meth:`set_password`'s has.
+        """
+        del desired
+        admit(secret)
+        self._require_scram()
+        require_capability(
+            self.scope(),
+            ACCOUNT_CREATION,
+            target=self.target.name,
+            hint="the run-as role needs CREATEROLE (UC-4 §7.2)",
+        )
+        name = provisioning.new_role_name(account)
+        computed = verifier(self.connection.pgconn, name, secret)
+        try:
+            with self._cursor() as cursor:
+                cursor.execute(provisioning.create_role(name, computed))
+        except DriverError as error:
+            error.password_sent = True
+            raise
+        LOG.debug(
+            "CREATE ROLE %s LOGIN PASSWORD <SCRAM-SHA-256 verifier> on %s", name, self.target.name
+        )
+
+    def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
+        """Run one planned grant or revoke on an existing account; ``True`` if
+        a statement went.
+
+        A grant names the declared role in its ``pg_roles`` spelling, ``WITH
+        INHERIT TRUE`` where the server records the option. A revoke names the
+        role in the spelling the plan carries from the read. Where the account
+        no longer holds it, the target state is reached already, and the step
+        reports ``False`` with no statement. After a revoke the membership is
+        read again: from 16 the server accepts a ``REVOKE`` of a membership
+        another role granted, warns, and removes nothing (#1760), so a
+        membership still there raises, with the server's warning. A cluster
+        has no default roles and the plan sets no attribute, so any other step
+        is a fault.
+        """
+        del desired
+        if action.kind not in (ActionKind.GRANT, ActionKind.REVOKE):
+            raise ValueError(f"no PostgreSQL statement for the action {action}")
+        require_read_write(self.scope(), target=self.target.name)
+        with self._cursor() as cursor:
+            spelling, ambiguous = provisioning.account_spelling(cursor, account)
+        if ambiguous is not None or spelling is None:
+            what = f"matches more than one role: {ambiguous}" if ambiguous else "does not exist"
+            raise DriverError(
+                f'account "{account}" {what} on target "{self.target.name}"',
+                hint="the cluster changed after the plan read it; run `user apply` again",
+            )
+        if action.kind is ActionKind.GRANT:
+            with self._cursor() as cursor:
+                role = roles.resolve_role(cursor, action.subject, target=self.target.name)
+                inherit_option = provisioning.has_inherit_option(cursor)
+            if role is None:
+                raise DriverError(
+                    f'role "{action.subject}" does not exist on target "{self.target.name}"',
+                    code=UNDEFINED_OBJECT,
+                    hint="it was dropped after the plan read it; run `user apply` again",
+                )
+            with self._cursor() as cursor:
+                cursor.execute(
+                    provisioning.grant_role(role, spelling, inherit_option=inherit_option)
+                )
+            return True
+        return self._revoke(spelling, action.subject)
+
+    def _revoke(self, account: str, role: str) -> bool:
+        """``REVOKE``, then the membership read again (:meth:`apply_action`)."""
+        with self._cursor() as cursor:
+            if not provisioning.holds(cursor, account, role):
+                return False
+        # The server's notices, as (sqlstate, message). psycopg's diagnostic
+        # is readable only inside the handler, so its fields are copied there.
+        warnings: list[tuple[str, str]] = []
+
+        def keep(notice: Any) -> None:
+            warnings.append((str(notice.sqlstate or ""), str(notice.message_primary or "")))
+
+        self.connection.add_notice_handler(keep)
+        try:
+            with self._cursor() as cursor:
+                cursor.execute(provisioning.revoke_role(role, account))
+        finally:
+            self.connection.remove_notice_handler(keep)
+        with self._cursor() as cursor:
+            if not provisioning.holds(cursor, account, role):
+                return True
+        server = "; ".join(message for _, message in warnings if message)
+        raise DriverError(
+            f'REVOKE "{role}" FROM "{account}" was accepted and the membership is still '
+            f"there{f': {server}' if server else ''}",
+            code=next((code for code, _ in warnings if code), None),
+            hint=(
+                "from PostgreSQL 16 only the role that granted a membership can revoke it. "
+                "The plan keeps one another role granted, so it was granted again after "
+                "the plan read it; run `user apply` again"
+            ),
+        )
 
     def verify_password(
         self,

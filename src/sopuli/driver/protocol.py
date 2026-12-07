@@ -222,12 +222,14 @@ ROLE_LOOKUP = "role_lookup"
 
 #: The session may create an account, which UC-4's `user apply` needs for an
 #: account the target does not have. Oracle: ``CREATE USER`` in
-#: ``SESSION_PRIVS``, held directly or through a role.
+#: ``SESSION_PRIVS``, held directly or through a role. PostgreSQL:
+#: ``CREATEROLE`` on ``current_user``.
 ACCOUNT_CREATION = "account_creation"
 
 #: The session may grant and revoke any role. Oracle: ``GRANT ANY ROLE`` in
 #: ``SESSION_PRIVS``. Without it, `user apply` needs ``ADMIN OPTION`` on each
 #: role it grants or revokes, which is read per role at plan time (UC-4 §7.1).
+#: PostgreSQL never reports it, so ``ADMIN OPTION`` is always read (UC-4 §7.2).
 ROLE_ADMIN = "role_admin"
 
 #: The session may change another account, which UC-4's `user apply` needs for
@@ -1836,7 +1838,7 @@ class StatementRunner(Protocol):
 class Provisioner(Protocol):
     """A session that reads, checks and provisions one account (UC-4).
 
-    Built by the Oracle session. :mod:`sopuli.provision` plans from what
+    Built by the Oracle and PostgreSQL sessions. :mod:`sopuli.provision` plans from what
     :meth:`observe_account` reads, and the steps run through
     :meth:`create_account` and :meth:`apply_action`.
     """
@@ -1857,6 +1859,7 @@ class Provisioner(Protocol):
         tablespaces: frozenset[str],
         revokes: frozenset[str] = frozenset(),
         create: str | None = None,
+        account: str | None = None,
     ) -> tuple[str, ...]:
         """What the target lacks for the run, one name each, such as
         ``"role ACME_APP_ROLE"``, ``"role ACME_APP_ROLE: no ADMIN OPTION"``,
@@ -1866,7 +1869,10 @@ class Provisioner(Protocol):
         it would revoke under ``roles_exact``; the session needs the right to
         grant each of both. ``create`` is the account the run would create:
         where a role or another principal already holds that name, the create
-        cannot succeed, and it is named. An empty tuple means the target can be
+        cannot succeed, and it is named. ``account`` is the existing account
+        the run would change, for a product that refuses some existing ones:
+        on PostgreSQL a role with members is a group role, not an account
+        (UC-4 §7.2). Oracle ignores it. An empty tuple means the target can be
         provisioned. The command turns a non-empty one into exit 5
         (invariant 4).
         """

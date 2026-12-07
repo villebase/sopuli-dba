@@ -17,7 +17,7 @@ from sopuli.driver.postgres.scope import (
     observe,
     require_read_write,
 )
-from sopuli.driver.protocol import ADMIN_REFUSED, CLUSTER, ROLE_LOOKUP, Scope
+from sopuli.driver.protocol import ACCOUNT_CREATION, ADMIN_REFUSED, CLUSTER, ROLE_LOOKUP, Scope
 from sopuli.exit_codes import ExitCode
 
 
@@ -48,13 +48,14 @@ def _observe(
     read_only: str = "off",
     ssl: tuple[Any, ...] | None = (True,),
     version: str = "16.15",
+    createrole: bool = False,
 ) -> Scope:
-    facts = (version, recovery, read_only, "sopuli_admin", False, None)
+    facts = (version, recovery, read_only, "sopuli_admin", False, None, createrole)
     return observe(_Cursor(facts, ssl), target="pg-dev")
 
 
 def test_a_member_of_a_superuser_role_is_refused_as_a_superuser_is() -> None:
-    cursor = _Cursor(("16.15", False, "off", "sopuli_admin", False, "postgres"), (True,))
+    cursor = _Cursor(("16.15", False, "off", "sopuli_admin", False, "postgres", True), (True,))
 
     with pytest.raises(SuperuserError) as refused:
         observe(cursor, target="pg-dev")
@@ -67,7 +68,7 @@ def test_a_member_of_a_superuser_role_is_refused_as_a_superuser_is() -> None:
 
 
 def test_a_superuser_is_refused_before_the_second_read() -> None:
-    cursor = _Cursor(("16.15", False, "off", "postgres", True, None), (True,))
+    cursor = _Cursor(("16.15", False, "off", "postgres", True, None, True), (True,))
 
     with pytest.raises(SuperuserError) as refused:
         observe(cursor, target="pg-dev")
@@ -98,9 +99,15 @@ def test_a_packaged_builds_suffix_is_not_the_version() -> None:
     assert _observe(version="16.4 (Debian 16.4-1.pgdg120+1)").db_version == "16.4"
 
 
-def test_role_lookup_is_the_one_capability_reported() -> None:
+def test_role_lookup_is_the_one_capability_reported_without_createrole() -> None:
     """``pg_roles`` is open to every role (#1201)."""
     assert _observe().capabilities == frozenset({ROLE_LOOKUP})
+
+
+def test_createrole_reports_account_creation_and_never_role_admin() -> None:
+    """``CREATEROLE`` creates a login role. ``ADMIN OPTION`` is read per role,
+    so ``role_admin`` is never reported (UC-4 §7.2, #1762)."""
+    assert _observe(createrole=True).capabilities == frozenset({ROLE_LOOKUP, ACCOUNT_CREATION})
 
 
 @pytest.mark.parametrize(

@@ -619,7 +619,12 @@ locked, and `user apply` gives it its roles and leaves it locked (§4). A role
 of that name that other roles are members of is a group role, not an
 account. Each member would inherit what `user apply` grants it, and the
 config declares none of them (invariant 5). So the plan refuses it at plan
-time, exit 5, and names its members.
+time, exit 5, and names its members. A member counts only through a grant that
+gives it the role's privileges, with `INHERIT` or `SET`. From 16 the role that
+creates a role holds it with `ADMIN OPTION` alone, which gives it none of the
+role's privileges, so that grant does not make the account a group role. The
+tool account's grant on a role it manages is the same
+(`../design/02-postgres-privileges.md` §2.2).
 
 **The attributes.** None in this version. A role is created with `LOGIN` and
 no other attribute: no `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or

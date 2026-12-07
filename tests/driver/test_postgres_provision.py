@@ -307,9 +307,20 @@ def test_an_account_without_members_names_nothing() -> None:
 
 def test_the_members_query_does_not_count_a_grant_that_only_manages_the_role() -> None:
     """From 16 the creator of a role holds it with ADMIN OPTION alone, and
-    the tool account holds a managed role so too. Neither is a member."""
+    the tool account holds a managed role so too. Neither is a member. Nor is
+    the run-as role, which ``createrole_self_grant`` can make a full member
+    of each role it creates."""
     assert "coalesce((to_jsonb(m) ->> 'inherit_option')::boolean" in MEMBERS_QUERY
     assert "or (to_jsonb(m) ->> 'set_option')::boolean, true)" in MEMBERS_QUERY
+    assert "a.rolname <> current_user" in MEMBERS_QUERY
+
+
+def test_a_name_the_server_would_cut_short_is_named_at_plan_time() -> None:
+    assert _missing({}, create="a" * 64) == (
+        f'account {"a" * 64}: "{"a" * 64}" is longer than 63 bytes, the longest role '
+        "name PostgreSQL keeps, so it cannot be created",
+    )
+    assert _missing({}, create="acme_app_user") == ()
 
 
 def test_a_profile_and_a_tablespace_are_named() -> None:

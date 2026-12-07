@@ -85,11 +85,7 @@ RULES: dict[str, _Rule] = {
     ),
     INSUFFICIENT_PRIVILEGE: _Rule(
         "authorization",
-        hint=(
-            "the tool's role is missing a privilege the statement needs. For `user apply`, "
-            "the run-as role needs CREATEROLE, and from 16 ADMIN OPTION on each role it "
-            "grants (02-postgres-privileges.md section 1)"
-        ),
+        hint="the tool's role is missing a privilege the statement needs",
     ),
     # Added for `user apply` (UC-4 §7.2), and worded for any command. `user
     # apply` checks the names at plan time, so these arrive only where the

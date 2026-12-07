@@ -99,10 +99,14 @@ MEMBERSHIPS_QUERY = (
 #: ``INHERIT`` or ``SET`` from 16, any grant before. From 16 the role that
 #: created a role holds it with ``ADMIN OPTION`` alone, and so does the tool
 #: account for a role it manages (``02-postgres-privileges.md`` §2.2). That
-#: manages the role and is not membership, so it is not counted.
+#: manages the role and is not membership, so it is not counted. Nor is
+#: ``current_user``: with ``createrole_self_grant`` set to ``inherit`` or
+#: ``set``, the run-as role is a full member of each role it creates, and
+#: that would make every account the run created a group role.
 MEMBERS_QUERY = (
     "select a.rolname from pg_auth_members m join pg_roles g on g.oid = m.roleid "
     "join pg_roles a on a.oid = m.member where g.rolname = %s "
+    "and a.rolname <> current_user "
     "and coalesce((to_jsonb(m) ->> 'inherit_option')::boolean "
     "or (to_jsonb(m) ->> 'set_option')::boolean, true) "
     "group by a.rolname order by a.rolname"
@@ -240,6 +244,7 @@ def missing(
     tablespaces: Iterable[str],
     createrole: bool,
     account: str | None = None,
+    create: str | None = None,
 ) -> tuple[str, ...]:
     """What the cluster lacks for the run, one name each, in a fixed order.
 
@@ -247,7 +252,10 @@ def missing(
     matched by ``upper()``. ``revokes`` are the roles it would revoke, in the
     spelling the read gave, matched exactly. ``createrole`` is whether
     ``current_user`` has ``CREATEROLE``, the ``account_creation`` capability.
-    ``account`` is the existing account the run would change.
+    ``account`` is the existing account the run would change. ``create`` is
+    the account the run would create, named here where the server would cut
+    its name short (:func:`new_role_name`), so the run refuses it before any
+    target changes.
 
     The run-as role needs ``CREATEROLE`` to grant or revoke, and ``ADMIN
     OPTION`` on each role it grants or revokes. From 16 the server asks for
@@ -265,6 +273,11 @@ def missing(
     cluster has no profiles, and `user apply` sets no tablespace on one.
     """
     found: list[str] = []
+    if create is not None:
+        try:
+            new_role_name(create)
+        except NameTooLongError as error:
+            found.append(f"account {create}: {error.message}")
     if account is not None:
         found += _group_problems(cursor, account)
     grants = sorted({r.upper() for r in roles})

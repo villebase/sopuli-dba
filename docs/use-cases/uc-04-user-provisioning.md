@@ -597,9 +597,11 @@ CREATE ROLE "acme_app_user" LOGIN PASSWORD 'SCRAM-SHA-256$…'
 ```
 
 PostgreSQL keeps a statement's text in its log, in `pg_stat_statements` and in
-`pg_stat_activity`, so the password never reaches the server. Whether the
-create statement leaves only the verifier there is not measured
-(unverified: uc4-pg-create-text).
+`pg_stat_activity`, so the password never reaches the server. The create's
+text is kept in all three, as `ALTER ROLE`'s is, and it holds the verifier
+only. The log keeps a create that fails, too, such as one whose name another
+role has, which the server refuses with `42710` (`uc4-pg-create-text` in
+`../README.md` §*Verify before implementing*).
 
 **The attributes.** None in this version. A role is created with `LOGIN` and
 no other attribute: no `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or
@@ -628,9 +630,18 @@ the releases apart by `pg_auth_members`' columns, never by a version number
 superuser, and must hold `ADMIN OPTION` on each role it grants or revokes. A
 superuser run-as session is refused at plan time, as the tool refuses a
 superuser everywhere else (`../design/02-postgres-privileges.md` §1). The
-maintainer decided this in [#1743](../decisions/log.md#1743). Whether that is
-all the role needs, on 13 to 18, and whether it can revoke a membership that
-another role granted, is not measured (unverified: uc4-pg-run-as-grants).
+maintainer decided this in [#1743](../decisions/log.md#1743). That is all it
+needs on 13 to 18. On 13 to 15 the server asks for `CREATEROLE` alone, so
+there only the tool checks `ADMIN OPTION`; from 16 the server checks it too,
+and refuses a grant without it, `42501` (`uc4-pg-run-as-grants` in
+`../README.md`).
+
+From 16 the run-as role can revoke only a membership it granted itself. A
+`REVOKE` of a membership another role granted is accepted with a warning and
+removes nothing, and `REVOKE … GRANTED BY` that role is refused. On 13 to 15 it
+revokes any membership. So a run reads a membership again after it revokes it,
+and never trusts the statement's status. What `roles_exact` does with a
+membership another role granted, on 16 and later, is open: #1759.
 
 ### 7.3 MySQL
 

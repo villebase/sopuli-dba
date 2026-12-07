@@ -61,6 +61,18 @@ a password on every release measured: `CREATEROLE` alone on 13.23, 14.24 and
 So from 16 the server enforces the config's whitelist (invariant 5) a second
 time, for the roles a DBA granted. On 13 to 15 only the tool enforces it.
 
+Role memberships follow the same split, for the run-as role of `user apply`
+(UC-4 §7.2), which has `CREATEROLE` and is not a superuser
+(`uc4-pg-run-as-grants`):
+
+- **On 13 to 15**, `CREATEROLE` alone creates a login role, and grants or
+  revokes any role that is not a superuser, whoever granted the membership.
+- **From 16**, a grant also needs `ADMIN OPTION` on the role granted, `42501`
+  otherwise. A revoke removes only a membership the run-as role granted
+  itself. A `REVOKE` of one that another role granted is accepted with
+  `WARNING 01000` and removes nothing, and `REVOKE … GRANTED BY` that role is
+  refused, `42501`.
+
 ---
 
 ## 2. The grants
@@ -423,7 +435,10 @@ kept in the same places. It still allows an offline guessing attack, which the
 password policy's minimum length protects against.
 
 So the driver computes the verifier on the client, through libpq, and sends
-`ALTER ROLE "<role>" PASSWORD 'SCRAM-SHA-256$…'` (invariant 15). libpq applies
+`ALTER ROLE "<role>" PASSWORD 'SCRAM-SHA-256$…'` (invariant 15). `user apply`
+creates a role in the same way, with `CREATE ROLE "<role>" LOGIN PASSWORD
+'SCRAM-SHA-256$…'`. The server keeps the create's text in the same three
+places, verifier included, on 13 to 18 (`uc4-pg-create-text`). libpq applies
 SASLprep as the server does at login, so the two agree on a non-ASCII password
 (`pg-saslprep` in [`../README.md`](../README.md)). The algorithm is named in
 the call, so a server whose `password_encryption` is `md5` still gets a SCRAM
@@ -452,6 +467,7 @@ longer password is refused before anything is sent.
 | `sql/postgres/10_report_read_probe.py` | what the UC-5 reports can read with the tool account's grants: roles, memberships with their path, and object privileges (§2.5) |
 | `sql/postgres/11_password_set_function_probe.py` | whether a `SECURITY DEFINER` function can tell the tool account which roles have a password, and who may own it (§2.5) |
 | `sql/postgres/12_statement_run_probe.py` | what `sql run` relies on: what a read-only transaction refuses, `dblink_exec()`, two statements in one text, the timeouts, the commit and the row counts (§8) |
+| `sql/postgres/13_user_apply_probe.sql` | what the server keeps of `CREATE ROLE … LOGIN PASSWORD` (§6), and what a `CREATEROLE` run-as role may create, grant and revoke for `user apply` (§1) |
 
 The probes are for throwaway servers only: each header says what it creates.
 

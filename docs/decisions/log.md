@@ -7187,10 +7187,13 @@ the register.
 - **Decision:** The maintainer's, each as recommended. A new account is
   created in lower case, the spelling an unquoted `CREATE ROLE` gives. The
   role attributes `CREATEDB`, `CREATEROLE`, `REPLICATION` and `BYPASSRLS` are
-  the direct privileges: each is reported and never changed, and object
-  grants are not read. Under `roles_exact`, a membership another role granted,
-  on 16 and later, is kept, reported and counted as kept, as Oracle's
-  `roles_exact` keeps a common grant it cannot revoke from a PDB.
+  the direct privileges, and none is ever changed. Guardrail check 4 already
+  turns away an account with `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, so
+  `CREATEDB` is the one reported. Object grants are not read. Under
+  `roles_exact`, a membership another role granted, on 16 and later, is kept,
+  reported and counted as kept, as Oracle's `roles_exact` keeps a common grant
+  it cannot revoke from a PDB. A role that another role granted as well as the
+  run-as role is kept whole.
 - **Why:** lower case is what every later verb and a DBA typing the name
   unquoted in `psql` reach, as Oracle creates the upper case that its unquoted
   names give. The attributes are cluster-wide, as a system privilege is
@@ -7204,7 +7207,7 @@ the register.
   role that `psql` reaches only quoted. Reading object grants in the
   connected database: UC-5's catalog read on every run, and still blind to
   the cluster's other databases. Reporting nothing: an account with
-  `CREATEROLE` would pass as set up with no word of it. Revoking with
+  `CREATEDB` would pass as set up with no word of it. Revoking with
   `GRANTED BY` where the run-as role may: it would push a DBA to make the
   run-as role a member of other roles to gain a revoke. Refusing such an
   account at plan time: an account a DBA once granted a role to by hand could

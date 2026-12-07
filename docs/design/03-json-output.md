@@ -6,7 +6,7 @@ for text output that keep it consistent with both.
 `sopuli/output/` produces them, and CI validates the output against the
 published schemas.
 
-Schemas: [`../schemas/sopuli-run-1.113.schema.json`](../schemas/sopuli-run-1.113.schema.json),
+Schemas: [`../schemas/sopuli-run-1.114.schema.json`](../schemas/sopuli-run-1.114.schema.json),
 [`../schemas/sopuli-event-1.25.schema.json`](../schemas/sopuli-event-1.25.schema.json)
 Examples, each from a real run:
 [`../schemas/example-creds-check-drift.json`](../schemas/example-creds-check-drift.json),
@@ -372,7 +372,7 @@ its `config` section emits.
 | `notable` | an overridden target, a `non_production` store, a warning | `overridden`, `non_production` |
 | `production` | the `prod` environment wherever it appears | `environment` |
 | `good` | a state a reader can stop reading at | `state` = `IN_SYNC` |
-| `attention` | something true that a person has to act on, the run being fine | `state` ∈ `DRIFT`, `PENDING_APPLY`, `ROLLOVER_ACTIVE`, `VAULT_ONLY`, `RESET`, `COMMITTED` |
+| `attention` | something true that a person has to act on, the run being fine | `state` ∈ `DRIFT`, `PENDING_APPLY`, `ROLLOVER_ACTIVE`, `VAULT_ONLY`, `RESET`, `COMMITTED`, `CREATED` |
 | `bad` | the tool could not do the job, or the estate is not in a state it can | `state` ∈ `ERROR`, `ACCOUNT_MISSING`, `LOCKED`, `EXPIRED`, `REPORT_PROBLEM`, `PROFILE_MISSING`, `GUARD_FAILED` |
 | `inconclusive` | no answer, and the absence is the finding | `state` ∈ `UNVERIFIABLE`, `SKIPPED`, `DECLARED`, `NOT_CHECKED`, `NO_RULE`, `UNDECLARED`, `REPORT_OK`, `READ`, `ROLLED_BACK`, `NOT_ATTEMPTED` |
 
@@ -478,7 +478,8 @@ This sketch shows the run document's shape:
                  overridden[], redraws, kind, findings[], failed_logins,
                  privileges, history, failed_logins_reason, missing_profile,
                  expected_by[], declared_by, reset_at, columns[], rows[],
-                 row_count, truncated, outcome_unknown } ],
+                 row_count, truncated, outcome_unknown,
+                 provision_findings[] } ],
   targets    [ { target, reachable, scope, asserted, duration_ms, privileges,
                  error, warnings[] } ],
   install    { backends[], drivers[] },
@@ -2481,6 +2482,16 @@ On every other write result `outcome_unknown` is `false`. That includes every
 other dry run, which commits nothing. A consumer reads the field and need not
 parse the message.
 
+From run schema 1.114 `user apply` (UC-4) sets `outcome_unknown: true` on an
+account whose `CREATE USER` was being issued when the run was interrupted: the
+statement may have run, so the account may exist. The `create` action has
+`applied: false` and a detail that says it may have run, `changed` stays
+`false`, and the state is `ERROR`. The run raises `SOPULI-W081` for it where a
+`pending` is staged, and `SOPULI-W031` or `SOPULI-W032` for its connection, as
+for a create that was issued. A create the server refused after the password
+crossed raises `SOPULI-W031` or `SOPULI-W032` too. Every other `user apply` result
+has no `outcome_unknown`.
+
 From a real run on two names for one PDB, where the statement changed the row
 on the first name, so the second found none:
 
@@ -2543,7 +2554,15 @@ or renaming one is major.
 `ACCOUNT_MISSING`, `LOCKED`, `EXPIRED`, `UNVERIFIABLE`, `SKIPPED`, `ERROR`,
 `VAULT_ONLY`, `DECLARED`, `RESET`, `REPORT_OK`, `REPORT_PROBLEM`, `NOT_CHECKED`,
 `NO_RULE`, `UNDECLARED`, `PROFILE_MISSING`, `READ`, `COMMITTED`, `ROLLED_BACK`,
-`GUARD_FAILED`, `NOT_ATTEMPTED`
+`GUARD_FAILED`, `NOT_ATTEMPTED`, `CREATED`
+
+**`user apply` has one state of its own** (UC-4), from run schema 1.114:
+`CREATED`, an account the run created and then granted its declared roles. An
+account that already existed and matches the config at the end is `IN_SYNC`,
+and `changed` says whether the run issued a statement on it. A dry run reports
+a missing account as `ACCOUNT_MISSING` and one it would change as `DRIFT`. An
+account the guardrails turn away is `SKIPPED`, and one whose step failed is
+`ERROR`, with the steps not done named in its `actions[]`.
 
 **`sql run` has five states of its own** (UC-3), from run schema 1.109: a read
 answered (`READ`); a write was committed (`COMMITTED`); a write was rolled
@@ -2620,7 +2639,26 @@ rotations in progress must not count these, and `check` correctly finds no
 **`action_kind`** — `none`, `generate`, `vault_write_pending`, `vault_promote`,
 `vault_rollback`, `password_set`, `rollover_start`, `rollover_finish`,
 `account_unlock`, `account_lock`, `password_expire`, `attribute_set`, `verify`,
-`sql_write`, `external_secret_refresh`, `kubernetes_secret_write`
+`sql_write`, `external_secret_refresh`, `kubernetes_secret_write`, `create`,
+`grant`, `revoke`, `default_role`, `attribute`
+
+`create`, `grant`, `revoke`, `default_role` and `attribute` (from run schema
+1.114) are `user apply`'s steps (UC-4 §4), in the order it runs them. A unit's
+`plan.units[].intent` lists the kinds of the steps planned for that account
+once every account is read, and is `none` for an account that matches the
+config or that the guardrails turn away. Each step is also in
+`results[].actions[]`, one action per step, with a
+`detail` that names the role or the attribute. There, `applied` is whether the
+run issued the statement. A `default_role` step re-reads the account after the
+grants and issues nothing where every declared role is already a default role,
+and a `revoke` of a role the account no longer holds issues nothing, so each
+can be `applied: false` on a real run. A dry run issues nothing. A result's
+`provision_findings[]` lists what the run found and did not change, each with a
+`code` and a `subject`: `EXTRA_ROLE`, a role the config does not list, kept
+under add-only; `COMMON_ROLE_KEPT`, a common grant `roles_exact` cannot revoke
+from a PDB session; `DIRECT_PRIVILEGE`, a system privilege granted directly;
+and `TABLESPACE_NOT_MOVED`, a default tablespace left as it is because the
+account owns segments.
 
 `sql_write` is the plan intent of `sql run --write` on each target (UC-3). It
 appears only in `plan.units[].intent`.
@@ -2800,6 +2838,7 @@ not contract and may improve.
 | `SOPULI-W078` | `creds apply` or `creds rotate` promoted a document, and could not ask External Secrets Operator to refresh the ExternalSecret that an application's `kubernetes:` block names for it (C18, #1706). From run schema 1.110. The message names the ExternalSecret, its namespace and context, and what failed: `kubectl` not on `PATH`, a non-zero exit with kubectl's last line of error output, or no answer in 30 seconds. After a timeout, the other ExternalSecrets on that context are not tried, and each gets the warning with `not tried`, so an unreachable cluster costs one timeout. `creds rotate` also raises it, without running `kubectl`, for an ExternalSecret that reads a document whose read-back disagreed or failed (UC-1 §8 step 8, `SOPULI-W012`): ESO would copy whatever the vault serves. Either way ESO reads the vault again at its next `refreshInterval`, as it would without the block, so it is a warning and **the exit code does not change**. kubectl gets the operator's environment without the tool's own variables: every `SOPULI_*` and `VAULT_TOKEN`. **One per ExternalSecret**, however many rows it covers. Printed in the text view |
 | `SOPULI-W079` | `creds apply` or `creds rotate` did not set the key of a Kubernetes Secret that an application's `kubernetes:` block names to the document's `current` (C19, #1704). From run schema 1.112. The message names the key, the Secret, its namespace and context, the accounts whose password it holds, and why: `kubectl` not on `PATH` when the write runs, a non-zero exit from `kubectl get` or `kubectl replace` with kubectl's last line of error output (a `Conflict` where the Secret changed between the read and the write), no answer in 30 seconds, a Secret without the key, an immutable Secret, or a key that holds a value the vault does not know for the account, such as a connection string. It is also raised without running `kubectl` where the document's promotion write failed, and on `creds rotate` where its read-back disagreed or failed. Any copy of a password the run knows for the account, as text, JSON-escaped or base64, and any of the Secret's `data` values, is replaced by `***` in kubectl's output before it is cut to length. A `replace` that does not finish in 30 seconds says the key may or may not have been written, because the server can take it before kubectl is stopped. The databases and the vault are not rolled back, and an application may still hold the old password, so **the run exits 4** where it would have exited 0. `creds apply` writes the key once the cause is fixed, while the key still holds the vault's `current` or `previous`; a key two failed writes behind holds a value the vault no longer has, and is set by hand. **One per key**, however many rows it covers. Printed in the text view |
 | `SOPULI-W080` | `creds apply` or `creds rotate` planned an ExternalSecret refresh (C18) or a Secret write (C19), and `kubectl` is not on `PATH` (#1711). From run schema 1.113. Raised while the plan is built, before any login or vault write. The message names every ExternalSecret ESO will not be asked to refresh and every key that will not be set. `creds apply` raises it for every selected ExternalSecret whatever the run then promotes, because which documents are promoted is known only under the lock; a scheduled `creds apply` that promotes nothing therefore raises it on each run until kubectl is installed. `creds rotate` counts only the accounts it will rotate, so one that `--max-age-days` leaves out is not named. A run that plans only refreshes goes on, and `SOPULI-W078` follows for each ExternalSecret after the promotion. A run that plans a Secret write is refused instead, with exit 5 and `error.category` `capability`, so this warning comes from its `--dry-run`. A warning: the exit code does not change. **One per run.** Printed in the text view |
+| `SOPULI-W081` | `user apply` created an application account, may have created it before an interrupt (`outcome_unknown`), or under `--dry-run` would create it, with the vault's `current` while the application's document has a `pending` staged (UC-4 §5.1). `creds apply` sets `pending` on the new account and confirms it, so the promotion still waits for every declared target (invariant 7). From run schema 1.114. On the account's `results[].warnings[]`, and printed in the text view. The exit code does not change |
 
 `sopuli/diagnostics.py` is the registry. `tests/test_lock_view.py` asserts that
 nothing emits a code the registry does not describe.
@@ -2872,7 +2911,7 @@ records its highest number too.
 | `SOPULI-20003` | `config` | 9 | `delivery.notify.method` names a channel whose client is not installed. The same shape again (ADR-006 E5, E7): `webhook` posts with `httpx` from `sopuli-dba[notify]`. Only a run that has something to send reaches it. `config validate` reports the same condition as a warning at load, which is where an operator meets it first |
 | `SOPULI-20004` | `config` | 9 | Oracle Instant Client cannot be used, and thick mode needs it (D3): it was not found (`DPI-1047`), it is older than the driver needs (`DPI-1050`), or its version is not supported (`DPI-1072`). The message keeps the driver's own diagnosis, and the hint says how to install the client on this platform. Installing a working client fixes it, or pointing `runtime.oracle.client_lib_dir` or `SOPULI_ORACLE_CLIENT_LIB_DIR` at one that is installed. A target whose credential resolved no username or password is also refused before connecting, and has no code, because the file or a variable fixes it |
 | `SOPULI-20005` | `config` | 9 | A `vaults:` entry names a `type` that `01-configuration.md` §3a accepts and this build has no module for. Neither editing the file nor installing anything fixes it, so the message never carries an install line |
-| `SOPULI-20006` | `config` | 9 | A `targets:` entry names a driver type this build has no module for, or one whose driver is not written for this command. The driver equivalent of `SOPULI-20005`, with its own code because a store and a database are different outages. A driver's registry entry lists the commands it is written for, and any other command but `doctor` refuses the target, before a credential is resolved or a connection opened. The message names the commands the driver can run. The Oracle entry has no command list, so it refuses no command. The PostgreSQL, MySQL, MariaDB and SQL Server entries list every command that connects, so the list refuses no command in this build. Every type the config accepts has a module. In a run over several targets it is that target's error, and the others carry on. `sql run` reports such a target as `SKIPPED`, and exits 5 when every target is one |
+| `SOPULI-20006` | `config` | 9 | A `targets:` entry names a driver type this build has no module for, or one whose driver is not written for this command. The driver equivalent of `SOPULI-20005`, with its own code because a store and a database are different outages. A driver's registry entry lists the commands it is written for, and any other command but `doctor` refuses the target, before a credential is resolved or a connection opened. The message names the commands the driver can run. The Oracle entry has no command list, so it refuses no command. The PostgreSQL, MySQL, MariaDB and SQL Server entries list every command that connects but `user apply`, so `user apply` on those four is the one command the list refuses in this build. Every type the config accepts has a module. In a run over several targets it is that target's error, and the others carry on. `sql run` reports such a target as `SKIPPED`, and exits 5 when every target is one. `user apply` refuses the whole run instead, with category `capability` and exit 5, before anything connects (UC-4 §4) |
 | `SOPULI-20007` | `config` | 9 | The target's admin holds administrative power the tool does not run with. On PostgreSQL: a superuser, or a member of a superuser role (`02-postgres-privileges.md` §1). On MySQL: an account that can use `SYSTEM_USER`, itself or through any role granted to it, active or not (`02-mysql-privileges.md` §1). The driver reads this in the first reads every session makes, so the target is refused before anything else is asked of it. The fix is in the config, which names an account with only the grants of section 2 of the product's privileges document. It has a code because nothing in the server's answer tells it apart: the login succeeded. `doctor` reports it as the target's error and exits 9 (§2, `targets`) |
 | `SOPULI-20008` | `config` | 9 | Two PostgreSQL targets of one run are one cluster: they share a `system_identifier` (`01-configuration.md` §*`postgres:` on a target*). Two MySQL targets of one run are one server: they share a `server_uuid` (from #1223). Two MariaDB targets of one run are one server: they share a `@@server_uid` (from #1286). Two MariaDB targets on nodes of one Galera cluster are one cluster: they share a `wsrep_cluster_state_uuid`, read on a node that is `Synced`, beside each node's own `@@server_uid` (from #1346). A Galera node in another state claims only its server, and `SOPULI-W068` says so. The second to connect is refused, naming both, and the first is unaffected. It has a code for `SOPULI-20007`'s reason: the logins succeeded, and only the tool sees the conflict. `doctor` reports it as that target's error and exits 9 (§2, `targets`). Where a PostgreSQL role may not run `pg_control_system()`, nothing is refused, and `SOPULI-W068` gives the reason. Any MySQL or MariaDB account reads its server's identifier, so there a failed read is the target's error |
 | `SOPULI-20009` | `policy` | 8 | `sql run` refused the statement before it connected: its first keyword is not `SELECT`, `WITH`, `UPDATE`, `INSERT`, `MERGE` or `DELETE`; the statement is empty; a `/*` comment is not closed; the text does not start with an ASCII keyword (after whitespace and comments); a `;` is left in the text after the one terminator is removed; or a `/` is left alone on the last line (`uc-03-run-statement.md`). The statement is read by the rules of each product the run covers: on PostgreSQL, block comments nest, and dollar quotes and `E'...'` strings are literals; on MySQL and MariaDB, `#` and `-- ` start comments, `'...'` and `"..."` take backslash escapes, an executable comment (`/*!`, `/*M!`) is refused, and so is `INTO OUTFILE` or `INTO DUMPFILE`, and the statement is read each way a server's `sql_mode` can read a backslash (§3 there). Where one product's reading refuses it and another's does not, the message starts `read the <product> way,`, such as `read the PostgreSQL way,`. Where two readings give a different text or keyword, the message is `the statement reads differently on <products>`, or on MySQL and MariaDB `... with and without backslash escapes`. On MySQL and MariaDB, a write, dry or real, is refused with this code too where it names a table without transactions that the run-as account can see; the message names each target, table and engine, and nothing ran on any target (§4 there). On SQL Server, `[...]` is a name, block comments nest, a `GO` line is refused, and a `WITH` that leads to a write is a write; a read or a write is refused with this code too where the server's statement list (`SET SHOWPLAN_ALL ON`) holds anything but one statement of the run's kind, such as two statements with no `;` between them or a `SELECT … INTO`, and nothing ran on any target (§3 there). The message names the cause, and the keyword where there is one. A `;` inside a string literal is refused too, a known false refusal |

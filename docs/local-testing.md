@@ -42,12 +42,13 @@ sopuli lock status          sopuli creds status           sopuli doctor
 sopuli lock break           sopuli creds finish-rollover  sopuli about
 sopuli vault orphans        sopuli report accounts        sopuli report privileges
 sopuli report history       sopuli keyring set            sopuli keyring delete
-sopuli sql run
+sopuli sql run              sopuli user apply
 ```
 
 The `creds` commands manage application credentials (UC-1). The `account`
 commands manage personal accounts (UC-2). `sql run` runs one query or one
-write on many targets (UC-3, §9b). `vault orphans` lists vault records
+write on many targets (UC-3, §9b). `user apply` creates the missing
+application accounts and grants their roles, on Oracle (UC-4, §9c). `vault orphans` lists vault records
 the tool wrote at paths the config no longer declares (§13).
 
 There is no `sopuli admin` command. To install the Oracle service account, run
@@ -432,7 +433,7 @@ client
   odbc_driver       ODBC Driver 18 for SQL Server
 
 TARGET    REACHABLE  SCOPE  CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-free-pdb  yes        pdb    FREEPDB1   READ WRITE  8             none
+free-pdb  yes        pdb    FREEPDB1   READ WRITE  11            none
   free-pdb: the connection is not encrypted, so a password the tool sets crosses it in clear: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
 
 1 note:
@@ -481,7 +482,7 @@ vaults
 
 ...
 TARGET    REACHABLE  SCOPE  CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-free-pdb  yes        pdb    FREEPDB1   READ WRITE  8             none
+free-pdb  yes        pdb    FREEPDB1   READ WRITE  11            none
   free-pdb: the connection is not encrypted, so a password the tool sets crosses it in clear: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
 ```
 
@@ -1369,7 +1370,7 @@ too, so `--color never` and `NO_COLOR=1` lose nothing:
 | Looks like | Means | States |
 |---|---|---|
 | cyan | nothing to do | `IN_SYNC` |
-| yellow | somebody has to act, the run is fine | `DRIFT`, `PENDING_APPLY`, `ROLLOVER_ACTIVE`, `VAULT_ONLY`, `RESET`, `COMMITTED` |
+| yellow | somebody has to act, the run is fine | `DRIFT`, `PENDING_APPLY`, `ROLLOVER_ACTIVE`, `VAULT_ONLY`, `RESET`, `COMMITTED`, `CREATED` |
 | red, bold | the tool could not do the job, or the estate is not in a state it can | `ERROR`, `ACCOUNT_MISSING`, `LOCKED`, `EXPIRED`, `REPORT_PROBLEM`, `PROFILE_MISSING`, `GUARD_FAILED` |
 | dim | nothing could be concluded | `UNVERIFIABLE`, `SKIPPED`, `DECLARED`, `NOT_CHECKED`, `NO_RULE`, `UNDECLARED`, `REPORT_OK`, `READ`, `ROLLED_BACK`, `NOT_ATTEMPTED` |
 
@@ -4121,6 +4122,149 @@ DROP LOGIN [dba_alpha];
 
 ---
 
+## 9c. Create application accounts (UC-4)
+
+`user apply` creates a declared application account that is missing, with the
+vault's `current` password, and grants its declared roles. It runs on Oracle.
+It connects as the account in `run_as:`, here a DBA's own account with the
+`DBA` role, never as the account in `admin:`. As SYS in the PDB:
+
+```sql
+CREATE ROLE acme_app_role;
+GRANT CREATE SESSION TO acme_app_role;
+CREATE USER dba_beta IDENTIFIED BY "<PASSWORD>";
+GRANT CREATE SESSION, DBA TO dba_beta;
+```
+
+Save this as `user-apply.yaml`. It declares one account the PDB does not have,
+`acme_report_user`, with its role, its default tablespace and a quota:
+
+```yaml
+version: 1
+
+defaults:
+  policy: standard
+  vault: vault-dev
+  run_as:
+    username: dba_beta
+    auth: { method: env, password_env: DBA_BETA_PASSWORD }
+
+vaults:
+  vault-dev:
+    type: hashicorp
+    addr: http://127.0.0.1:8200
+    mount: kv
+    kv_version: 2
+    auth: { method: token }
+
+targets:
+  - name: free-pdb
+    type: oracle
+    environment: dev
+    vault: vault-dev
+    dsn: "127.0.0.1:1521/FREEPDB1"
+    admin: { username: SYSTEM, auth: { method: env } }
+    oracle: { scope: pdb, container: FREEPDB1 }
+
+policies:
+  standard:
+    password:
+      length: 24
+      charset: alnum_safe
+      first_char: alpha
+      require: { upper: 1, lower: 1, digit: 1, special: 1 }
+
+applications:
+  - name: acme-reports
+    accounts: [acme_report_user]
+    secret_template: "vault-dev:acme/{env}/{application}#DB_CREDENTIALS/{account}"
+    roles: [acme_app_role]
+    oracle:
+      default_tablespace: users
+      quota: { users: 100M }
+```
+
+The account is created with the vault's `current`, so seed it first:
+
+```
+$ export DBA_BETA_PASSWORD='<PASSWORD>'
+$ sopuli --config user-apply.yaml creds generate --promote
+...
+ACCOUNT           SECRET                           RESULT
+acme_report_user  vault-dev:acme/dev/acme-reports  promoted to v1
+
+1 promoted to current; no database was changed -- run `sopuli creds apply` to use them
+```
+
+A dry run connects, reads the account and lists each step:
+
+```
+$ sopuli --config user-apply.yaml user apply --dry-run
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT           TARGET    INTENT         SECRET
+acme_report_user  free-pdb  create, grant  vault-dev:acme/dev/acme-reports
+
+ACCOUNT           TARGET    STEP
+acme_report_user  free-pdb  create the account with the vault's `current`
+acme_report_user  free-pdb  grant ACME_APP_ROLE
+
+ACCOUNT           TARGET    STATE            DETAIL
+acme_report_user  free-pdb  ACCOUNT_MISSING  create the account with the vault's `current`; grant ACME_APP_ROLE
+
+would change 1 of 1 accounts
+```
+
+The tablespace and the quota are part of the create. The real run prints the
+same plan, then the result:
+
+```
+$ sopuli --config user-apply.yaml user apply
+...
+ACCOUNT           TARGET    STATE    DETAIL
+acme_report_user  free-pdb  CREATED  created the account with the vault's `current`; granted ACME_APP_ROLE
+
+1 of 1 accounts changed
+
+1 note:
+  free-pdb: a password was sent over a connection that is not encrypted: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
+```
+
+Run it again. The account matches the config, so the plan's intent is `none`
+and nothing changes:
+
+```
+$ sopuli --config user-apply.yaml user apply
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT           TARGET    INTENT  SECRET
+acme_report_user  free-pdb  none    vault-dev:acme/dev/acme-reports
+
+ACCOUNT           TARGET    STEP
+acme_report_user  free-pdb  nothing to change
+
+ACCOUNT           TARGET    STATE    DETAIL
+acme_report_user  free-pdb  IN_SYNC  nothing to change
+
+nothing changed
+```
+
+`creds check` logs in with the vault's password:
+
+```
+$ sopuli --config user-apply.yaml creds check
+...
+ACCOUNT           TARGET    STATE    DETAIL
+acme_report_user  free-pdb  IN_SYNC  vault v1 verified by login
+
+all 1 in sync
+```
+
+Each run exits 0. A role, profile or tablespace that the target lacks refuses
+the whole run before anything changes, exit 5.
+
+---
+
 ## 10. Refusals worth seeing once
 
 ### An account with too much privilege
@@ -4331,20 +4475,25 @@ DROP USER acme_batch_user CASCADE;
 DROP USER acme_priv_user CASCADE;
 DROP USER acme_dev_alice CASCADE;
 DROP USER acme_dev_bob CASCADE;
+DROP USER acme_report_user CASCADE;
+DROP USER dba_beta CASCADE;
+DROP ROLE acme_app_role;
 ```
 
-Then delete the vault paths. The application secret, the reset record, and a lock
-for each:
+Then delete the vault paths. The application secrets, the reset record, and a
+lock for each:
 
 ```bash
 vault kv metadata delete -mount=kv acme/dev/acme
 vault kv metadata delete -mount=kv locks/acme/dev/acme
+vault kv metadata delete -mount=kv acme/dev/acme-reports
+vault kv metadata delete -mount=kv locks/acme/dev/acme-reports
 vault kv metadata delete -mount=kv sopuli/personal-resets/free-pdb/acme_dev_alice
 vault kv metadata delete -mount=kv locks/sopuli/personal-resets/free-pdb/acme_dev_alice
 ```
 
 `vault kv list -mount=kv` then answers `No value found at kv/metadata`. Finally,
-delete `sopuli.yaml`, `priv.yaml`, `held.json` and the two SQL files.
+delete `sopuli.yaml`, `priv.yaml`, `user-apply.yaml`, `held.json` and the two SQL files.
 
 `vault orphans` prints the first two commands for you. It lists the records the
 tool wrote at paths the config does not declare. Copy `sopuli.yaml` to

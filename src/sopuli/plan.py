@@ -103,6 +103,11 @@ ACTION_KINDS = frozenset(
         "sql_write",
         "external_secret_refresh",
         "kubernetes_secret_write",
+        "create",
+        "grant",
+        "revoke",
+        "default_role",
+        "attribute",
     )
 )
 

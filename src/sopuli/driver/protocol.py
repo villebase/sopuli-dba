@@ -230,6 +230,11 @@ ACCOUNT_CREATION = "account_creation"
 #: role it grants or revokes, which is read per role at plan time (UC-4 §7.1).
 ROLE_ADMIN = "role_admin"
 
+#: The session may change another account, which UC-4's `user apply` needs for
+#: an existing account's default roles and attributes. Oracle: ``ALTER USER``
+#: in ``SESSION_PRIVS``, held directly or through a role.
+ACCOUNT_ALTERATION = "account_alteration"
+
 #: Every capability P1 names. ``tests/driver/test_protocol.py`` checks this
 #: against the table in ``00-principles.md`` itself, so a capability added to the
 #: document and not to the code -- or the reverse -- fails rather than drifts.
@@ -247,6 +252,7 @@ CAPABILITIES = frozenset(
         PASSWORD_VALUE,
         ACCOUNT_CREATION,
         ROLE_ADMIN,
+        ACCOUNT_ALTERATION,
     }
 )
 

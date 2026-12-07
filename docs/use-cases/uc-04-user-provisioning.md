@@ -9,23 +9,28 @@ Depends on: `../design/00-principles.md`, `../design/01-configuration.md`,
 This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
-specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server, and is not
-built on any of them.** The build starts with Oracle, then PostgreSQL. On
-MySQL, MariaDB and SQL Server UC-4 is specified only, and has no build issue.
-The umbrella issue is #1742. The Oracle parts are these:
+specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
+Oracle for application accounts, and not built for personal accounts or on any
+other product.** The build goes on with personal accounts on Oracle, then
+PostgreSQL. On MySQL, MariaDB and SQL Server UC-4 is specified only, and has no
+build issue. The umbrella issue is #1742. The Oracle parts are these:
 
 | Part | Issue |
 |---|---|
 | This document | #1743 |
 | The config keys `roles`, `roles_exact` and the Oracle creation attributes | built, in config schema 5.7 (#1744) |
-| The planner, which compares the config with an account and lists the changes | not built (open: #1745) |
-| The Oracle statements and reads | not built (open: #1746) |
-| The deliver-then-DDL step, shared with `account reset-password` | not built (open: #1747) |
-| `user apply` for application accounts on Oracle | not built (open: #1748) |
+| The planner, which compares the config with an account and lists the changes | built (#1745) |
+| The Oracle statements and reads | built (#1746) |
+| The deliver-then-DDL step, shared with `account reset-password` | built (#1747) |
+| `user apply` for application accounts on Oracle | built, in run schema 1.114 (#1748) |
 | `user apply` for personal accounts on Oracle | not built (open: #1749) |
 
-Until a part is built, the tool has no `user` command, and a missing account is
-`ACCOUNT_MISSING` (UC-1 §5), a state to report.
+Until personal accounts are built, `user apply` refuses a selection that holds
+a `personal_accounts:` entry it would act on, a usage error, exit 2, and names
+the entries. `--application` selects application entries only. With
+`--account`, a `profile:` or `role:` entry counts only on a target where an
+application binds the named account. A target of another product refuses the
+whole run, exit 5 (§4).
 
 ---
 
@@ -260,6 +265,10 @@ have:
   as the right to create an account, or to grant or revoke one of the roles
   the run would grant or revoke;
 - a declared role that guardrail check 4 refuses (below);
+- an account that two entries with roles admit, and a `profile:` or `role:`
+  entry with roles that the target cannot resolve, since it could admit any
+  account there. An account the guardrails turn away refuses nothing, as
+  nothing about it changes;
 - a selected target of a product on which `user apply` is not built, with
   `SOPULI-20006`. Nothing runs on any target, so a run never leaves one product
   set up and another not.
@@ -285,7 +294,8 @@ run would refuse.
 `confirm_environments` apply as they do to `creds apply`. `user apply` takes
 `--confirm` and no `--force`. The checks of
 `../design/02-oracle-privileges.md` §4 apply to an existing account before
-any statement, and the run cannot waive them. Elsewhere `--force` waives
+any statement, and the run cannot waive them. An account they turn away is
+`SKIPPED`, with the reason, and is not counted as set up. Elsewhere `--force` waives
 checks 2 to 5 and 7 so that a DBA can rotate an unusual account's password. A
 `--force` here would waive them so that a role could be granted to, or revoked
 from, such an account, such as `SYS` or one that holds `DBA`. It is not
@@ -423,7 +433,13 @@ A plan-time refusal exits `5`, except the two that §4 gives the codes of
 `creds apply` and `account reset-password`: `1` for a missing `current`, and
 `8` or `9` for the delivery method. A run-as login that a target refuses
 stops the run before any change, with exit `6`, P5's code for an
-authentication failure, as in `sql run`. A personal account's create that
+authentication failure, as in `sql run`. A selected target that cannot be
+reached refuses a real run before any change, exit 8, as in `sql run --write`;
+a dry run reports that target's accounts as `ERROR` and plans the others. An
+attribute reported and not changed, because the account owns segments
+([#303](../decisions/log.md#303), §7.1), is listed in the result and does not
+count against the account being set up: moving segments is a DBA's work, and
+a non-zero exit on every run would be noise. A personal account's create that
 finds UC-2's lock held by another run exits `7`, P5's "lock held by another
 process", after the plan and before anything changes (§5.2). An abort, a declined confirmation or Ctrl-C exits
 `8`, as for every verb.
@@ -436,7 +452,8 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-Everything below is specified and not built. What a product's server does
+§7.1 is built for application accounts. Everything else below is specified
+and not built. What a product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.
 
@@ -524,7 +541,9 @@ in only if one of them holds `CREATE SESSION`.
 
 **The run-as account** needs `CREATE USER`, `ADMIN OPTION` or `GRANT ANY
 ROLE` for each role the run would grant or revoke, `ALTER USER` for an
-existing account, and reads of the dictionary views. A revoke under
+existing account's default roles and attributes, read as the
+`account_alteration` capability and checked at plan time, and reads of the
+dictionary views. A revoke under
 `roles_exact` needs the same right as a grant, so the plan checks it for each
 role it would revoke, and refuses at plan time where it is missing. `../design/02-oracle-privileges.md` §10 lists them. A
 DBA's personal account with the `DBA` role holds all of them.
@@ -761,9 +780,10 @@ DBA's run-as account.
 - **JSON:** the run document, with a new `command` value, `user.apply`, and
   per-target results that say what was created, granted, revoked and set. Each
   result lists the extra roles kept under add-only, the direct privileges
-  found, and an attribute that was reported and not changed. This is a minor
-  run-schema bump, and a sample is checked against the schema (invariant 12)
-  (open: #1748).
+  found, and an attribute that was reported and not changed. This is run
+  schema 1.114, a minor bump, and a sample is checked against the schema
+  (invariant 12). `03-json-output.md` §3 has the state `CREATED`, the five
+  action kinds and `results[].provision_findings`.
 - **A personal account's create** records the hand-over in
   `results[].handover`, as an unseen reset does (UC-2 §6.3).
 

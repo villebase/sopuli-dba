@@ -649,6 +649,11 @@ KUBERNETES_SECRET_NOT_WRITTEN = "SOPULI-W079"
 #: built. A run with a Secret write refuses instead; `--dry-run` warns.
 KUBECTL_NOT_FOUND = "SOPULI-W080"
 
+#: `user apply` created an account with `current` while the application's
+#: document has a `pending` staged, so `creds apply` must finish the rotation
+#: (UC-4 §5.1).
+CREATED_DURING_ROTATION = "SOPULI-W081"
+
 #: The config layer's codes, such as ``SOPULI-W004`` and ``SOPULI-W072`` --
 #: imported above rather than defined here. They are raised in the config
 #: layer, which cannot import this module, so they are defined in
@@ -947,6 +952,14 @@ WARNINGS: MappingProxyType[str, str] = MappingProxyType(
             "off, which ends the lockout and sets the failed-login count to 0, so the "
             "server no longer shows that somebody tried wrong passwords. One per account "
             "whose change was sent. A login a person disabled is not changed."
+        ),
+        CREATED_DURING_ROTATION: (
+            "`user apply` created an application account, may have created it before an "
+            "interrupt, or under `--dry-run` would create it, with the vault's `current` "
+            "while the application's document has a `pending` staged (UC-4 §5.1). `creds "
+            "apply` sets `pending` on the new account and confirms it, so the promotion "
+            "still waits for every declared target. On the account's result. A warning: the "
+            "exit code does not change."
         ),
         EXTERNAL_SECRET_NOT_REFRESHED: (
             "`creds apply` or `creds rotate` promoted a document, and `kubectl annotate` "

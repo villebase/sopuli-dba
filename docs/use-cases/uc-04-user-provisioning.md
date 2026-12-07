@@ -603,6 +603,17 @@ only. The log keeps a create that fails, too, such as one whose name another
 role has, which the server refuses with `42710` (`uc4-pg-create-text` in
 `../README.md` §*Verify before implementing*).
 
+The account's name is created in lower case, the spelling that an unquoted
+`CREATE ROLE acme_app_user` gives, so every later verb finds it by `upper()`
+and a DBA reaches it in `psql` without quotes. The maintainer decided this in
+[#1759](../decisions/log.md#1759). A role name from the config is matched by
+`upper()`, and each statement names the role in the spelling `pg_roles` gives
+back. An account that holds two roles whose names differ only in case is
+refused at plan time, exit 5, as on Oracle (§7.1). A role of the account's
+name that already exists is the account, whether it can log in or not: a
+`NOLOGIN` role is an account that `account suspend` locked, and `user apply`
+gives it its roles and leaves it locked (§4).
+
 **The attributes.** None in this version. A role is created with `LOGIN` and
 no other attribute: no `SUPERUSER`, `CREATEDB`, `CREATEROLE`, `REPLICATION` or
 `BYPASSRLS`, and no `VALID UNTIL`. `CONNECTION LIMIT` and `VALID UNTIL` can be
@@ -624,7 +635,16 @@ does not change the attribute: the config does not declare it. The tool tells
 the releases apart by `pg_auth_members`' columns, never by a version number
 (`../design/02-postgres-privileges.md` §2.2).
 
-**Never revoked by `roles_exact`.** The predefined `pg_*` roles.
+**Never revoked by `roles_exact`.** The predefined `pg_*` roles. From 16, a
+membership that another role granted, too: the run-as role cannot revoke it
+(below), so `roles_exact` keeps it, reports it, and counts it as kept, as
+Oracle's keeps a common grant ([#1759](../decisions/log.md#1759)).
+
+**Direct privileges.** A cluster has no system privileges. The role
+attributes `CREATEDB`, `CREATEROLE`, `REPLICATION` and `BYPASSRLS` take their
+place: each one the account has is reported as a direct privilege, and never
+changed. Object grants are not read; `report privileges` lists them (UC-5).
+The maintainer decided this in [#1759](../decisions/log.md#1759).
 
 **The run-as role** must be a role with `CREATEROLE` that is not a
 superuser, and must hold `ADMIN OPTION` on each role it grants or revokes. A
@@ -641,9 +661,10 @@ From 16 the run-as role can revoke only a membership it granted itself. A
 `REVOKE` of a membership another role granted is accepted with a warning and
 removes nothing. `REVOKE … GRANTED BY` that role is refused, unless the
 run-as role is a member of that role. On 13 to 15 it revokes any membership in
-a role that is not a superuser. So a run reads a membership again after it revokes it,
-and never trusts the statement's status. What `roles_exact` does with a
-membership another role granted, on 16 and later, is open: #1759.
+a role that is not a superuser. So `roles_exact` revokes only a membership
+the run-as role granted, on 16 and later, and keeps the rest (above). A run
+reads a membership again after it revokes it, and never trusts the
+statement's status.
 
 ### 7.3 MySQL
 
@@ -861,3 +882,6 @@ DBA's run-as account.
 | Does `user apply` take `--force`? | No (§4, [#1743](../decisions/log.md#1743)) |
 | May `roles:` name a role that guardrail check 4 refuses, such as `DBA`? | No. Always refused at plan time, and nothing waives it (§4, [#1743](../decisions/log.md#1743)) |
 | Which role runs `user apply` on PostgreSQL? | A role with `CREATEROLE` that is not a superuser, with `ADMIN OPTION` on each role it grants or revokes (§7.2, [#1743](../decisions/log.md#1743)) |
+| In which spelling does PostgreSQL get a new account? | Lower case, as an unquoted `CREATE ROLE` gives (§7.2, [#1759](../decisions/log.md#1759)) |
+| What is a direct privilege on PostgreSQL? | The attributes `CREATEDB`, `CREATEROLE`, `REPLICATION` and `BYPASSRLS`, reported and never changed. Object grants are not read (§7.2, [#1759](../decisions/log.md#1759)) |
+| What does `roles_exact` do with a membership another role granted, on PostgreSQL 16 and later? | Keeps it, reports it, and counts it as kept (§7.2, [#1759](../decisions/log.md#1759)) |

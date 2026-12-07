@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -31,7 +31,7 @@ from sopuli.driver.protocol import (
     DriverContext,
     DriverError,
 )
-from sopuli.provision import Action, ActionKind, Desired, RoleGrantState
+from sopuli.provision import Action, ActionKind, Desired, RoleGrantState, plan
 from sopuli.secrets import Secret
 
 LOG_FILE = "log/postgresql.log"
@@ -201,6 +201,10 @@ def test_create_grant_and_read_back(cluster: Cluster) -> None:
     assert seen.default_role_step is False
     assert seen.noinherit is False
     assert cluster.memberships() == [(cluster.app_role, cluster.runas)]
+    # The planner reads the role declared in upper case as the one held in
+    # lower case, so a second run plans nothing (invariant 9).
+    again = replace(DESIRED, roles=frozenset({cluster.app_role.upper()}))
+    assert plan(again, seen) == ((), ())
     with psycopg.connect(
         host=cluster.stack.host,
         port=cluster.stack.port,

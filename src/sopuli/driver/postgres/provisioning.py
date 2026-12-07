@@ -204,6 +204,7 @@ def observe(cursor: Cursor, account: str, *, target: str) -> Observed:
             maintained_roles=frozenset(),
             profile=None,
             default_role_step=False,
+            spelling_exact=False,
         )
     name, *privileges, inherits = row
     options = has_inherit_option(cursor)
@@ -225,6 +226,7 @@ def observe(cursor: Cursor, account: str, *, target: str) -> Observed:
         maintained_roles=frozenset(str(role) for role, built_in, _, _ in memberships if built_in),
         profile=None,
         default_role_step=False,
+        spelling_exact=False,
         noinherit=not options and not inherits,
     )
 

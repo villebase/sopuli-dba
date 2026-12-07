@@ -68,6 +68,7 @@ def test_a_missing_account_is_not_an_error_and_has_no_default_role_step() -> Non
 
     assert seen.exists is False
     assert seen.default_role_step is False
+    assert seen.spelling_exact is False
     assert seen.maintained_roles == frozenset()
     assert [query for query, _ in cursor.sent] == [ACCOUNT_QUERY]
 
@@ -98,6 +99,7 @@ def test_an_account_is_found_by_upper_and_its_memberships_are_read_by_its_spelli
     assert seen.direct_privileges == ("CREATEDB",)
     assert seen.maintained_roles == frozenset({"pg_monitor"})
     assert seen.default_role_step is False
+    assert seen.spelling_exact is False
     assert seen.noinherit is False
     assert seen.profile is None
     assert seen.quotas == ()

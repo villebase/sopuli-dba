@@ -70,8 +70,8 @@ Role memberships follow the same split, for the run-as role of `user apply`
 - **From 16**, a grant also needs `ADMIN OPTION` on the role granted, `42501`
   otherwise. A revoke removes only a membership the run-as role granted
   itself. A `REVOKE` of one that another role granted is accepted with
-  `WARNING 01000` and removes nothing, and `REVOKE … GRANTED BY` that role is
-  refused, `42501`.
+  `WARNING 01000` and removes nothing. `REVOKE … GRANTED BY` that role is
+  refused, `42501`, unless the run-as role is a member of that role.
 
 ---
 

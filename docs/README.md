@@ -1409,9 +1409,10 @@ before it relies on them.
   membership. From 16, a grant needs `ADMIN OPTION` on the role, `42501`
   otherwise. A revoke removes only a membership the run-as role granted
   itself. A `REVOKE` of one that another role granted is accepted with
-  `WARNING 01000` and removes nothing, and `REVOKE … GRANTED BY` that role is
-  refused, `42501`, unless the run-as role has that role's privileges. So the
-  answer to a revoke is not its status: a run must read the membership again.
+  `WARNING 01000` and removes nothing. `REVOKE … GRANTED BY` that role is
+  refused, `42501`, and accepted once the run-as role is a member of that role
+  and so has its privileges. So the answer to a revoke is not its status: a
+  run must read the membership again.
   Measured on 13.23, 14.25, 15.20, 16.16, 17.12 and 18.7.
   `sql/postgres/13_user_apply_probe.sql` measures it.
 - `unverified` `uc4-mysql-create-text` — **What does MySQL keep of `CREATE

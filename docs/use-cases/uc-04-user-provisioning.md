@@ -631,15 +631,17 @@ superuser, and must hold `ADMIN OPTION` on each role it grants or revokes. A
 superuser run-as session is refused at plan time, as the tool refuses a
 superuser everywhere else (`../design/02-postgres-privileges.md` §1). The
 maintainer decided this in [#1743](../decisions/log.md#1743). That is all it
-needs on 13 to 18. On 13 to 15 the server asks for `CREATEROLE` alone, so
+needs to create an account and grant it roles, on 13 to 18; a revoke is
+below. On 13 to 15 the server asks for `CREATEROLE` alone, so
 there only the tool checks `ADMIN OPTION`; from 16 the server checks it too,
 and refuses a grant without it, `42501` (`uc4-pg-run-as-grants` in
 `../README.md`).
 
 From 16 the run-as role can revoke only a membership it granted itself. A
 `REVOKE` of a membership another role granted is accepted with a warning and
-removes nothing, and `REVOKE … GRANTED BY` that role is refused. On 13 to 15 it
-revokes any membership. So a run reads a membership again after it revokes it,
+removes nothing. `REVOKE … GRANTED BY` that role is refused, unless the
+run-as role is a member of that role. On 13 to 15 it revokes any membership in
+a role that is not a superuser. So a run reads a membership again after it revokes it,
 and never trusts the statement's status. What `roles_exact` does with a
 membership another role granted, on 16 and later, is open: #1759.
 

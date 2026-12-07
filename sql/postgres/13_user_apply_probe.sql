@@ -32,6 +32,8 @@
 --        GRANTED BY the superuser, then GRANTED BY CURRENT_USER
 --   UA7  REVOKE a membership a third role, with CREATEROLE and ADMIN OPTION,
 --        granted: plain, then GRANTED BY that role
+--   UA8  as UA7, with the run-as role a member of the third role, so that it
+--        has that role's privileges: plain, then GRANTED BY that role
 --
 -- Each UA case prints the membership rows before and after, with their
 -- grantor, so a REVOKE that is accepted and removes nothing shows.
@@ -45,7 +47,9 @@
 -- to postgres:18 images of test/compose.yaml profile postgres-matrix, as
 -- pulled on 2026-12-07, as the superuser postgres, on 2026-12-07 (#1760).
 -- Twice on each release, exit 0, and the same result every time, apart from
--- the order in which psql interleaves its errors and its results.
+-- the order in which psql interleaves its errors and its results. Run again
+-- the same day with UA8 added, twice on each release, with CT1 to UA7 as
+-- below.
 --
 -- RESULTS
 --
@@ -91,11 +95,16 @@
 --        16.16, 17.12, 18.7: the plain REVOKE is accepted with WARNING 01000,
 --        and the row stays. GRANTED BY the third role is refused, 42501, as
 --        in UA6
+--   UA8  13.23, 14.25, 15.20: the plain REVOKE removes the row.
+--        16.16, 17.12, 18.7: the plain REVOKE is accepted with WARNING 01000,
+--        and the row stays. GRANTED BY the third role, of which the run-as
+--        role is now a member, is accepted and removes the row
 --
 --   So from 16 a run-as role with CREATEROLE and ADMIN OPTION can grant only
 --   the roles it holds WITH ADMIN OPTION, and can revoke only the memberships
---   it granted itself. A REVOKE of a membership another role granted reports
---   success, and only a WARNING says that nothing was removed. On 13 to 15
+--   it granted itself, or, with GRANTED BY, those a role it has the
+--   privileges of granted. A REVOKE of a membership another role granted
+--   reports success, and only a WARNING says that nothing was removed. On 13 to 15
 --   CREATEROLE grants and revokes any role that is not a superuser, whoever
 --   granted it.
 --
@@ -167,8 +176,6 @@ GRANT sopuli_probe_app_role TO sopuli_probe_runas WITH ADMIN OPTION, INHERIT FAL
 GRANT sopuli_probe_app_role TO sopuli_probe_runas WITH ADMIN OPTION;
 \endif
 GRANT sopuli_probe_app_role TO sopuli_probe_third WITH ADMIN OPTION;
--- dblink's second session, for CT3, logs in as the run-as role.
-GRANT CONNECT ON DATABASE sopuli TO sopuli_probe_runas;
 
 -- The memberships in the probe's roles, with their grantor and, from 16,
 -- their inherit option.
@@ -359,8 +366,30 @@ REVOKE sopuli_probe_app_role FROM sopuli_probe_held GRANTED BY sopuli_probe_thir
 RESET ROLE;
 SELECT * FROM pg_temp.sopuli_probe_members;
 
+-- -------------------------------------------------------------------- UA8 --
+\echo UA8 the run-as role a member of the third role, which granted the membership again:
+REVOKE sopuli_probe_app_role FROM sopuli_probe_held;
+SET ROLE sopuli_probe_third;
+GRANT sopuli_probe_app_role TO sopuli_probe_held;
+RESET ROLE;
+GRANT sopuli_probe_third TO sopuli_probe_runas;
+SELECT * FROM pg_temp.sopuli_probe_members;
+\echo UA8 plain REVOKE:
+SET ROLE sopuli_probe_runas;
+\set ON_ERROR_STOP 0
+REVOKE sopuli_probe_app_role FROM sopuli_probe_held;
+\set ON_ERROR_STOP 1
+RESET ROLE;
+SELECT * FROM pg_temp.sopuli_probe_members;
+\echo UA8 REVOKE ... GRANTED BY the third role:
+SET ROLE sopuli_probe_runas;
+\set ON_ERROR_STOP 0
+REVOKE sopuli_probe_app_role FROM sopuli_probe_held GRANTED BY sopuli_probe_third;
+\set ON_ERROR_STOP 1
+RESET ROLE;
+SELECT * FROM pg_temp.sopuli_probe_members;
+
 -- ---------------------------------------------------------------- cleanup --
-REVOKE CONNECT ON DATABASE sopuli FROM sopuli_probe_runas;
 DROP ROLE sopuli_probe_ct;
 DROP ROLE sopuli_probe_idle;
 DROP ROLE sopuli_probe_new;

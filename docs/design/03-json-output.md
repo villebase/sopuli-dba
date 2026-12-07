@@ -1580,8 +1580,9 @@ are equal.
 **A PostgreSQL target's `scope.type` is `cluster`**, from run schema 1.62.
 `container` and `db_unique_name` are null. `open_mode` is `READ WRITE`,
 `READ ONLY` where `default_transaction_read_only` is on, or `IN RECOVERY` on a
-standby, and `read_write` is false for the last two. `capabilities` is
-`["role_lookup"]`. The
+standby, and `read_write` is false for the last two. `capabilities` holds
+`role_lookup`, and `account_creation` too where `current_user` has
+`CREATEROLE`, as the tool account does. The
 encryption comes from the session's own row in `pg_stat_ssl`: `tls` or `none`,
 with `protocol` `tcp`. `error.code` is the SQLSTATE (§2, `error`).
 

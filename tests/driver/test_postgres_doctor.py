@@ -85,7 +85,8 @@ def test_doctor_reaches_the_cluster_and_reports_what_it_is(
     assert scope["open_mode"] == "READ WRITE"
     assert scope["read_write"] is True
     assert scope["db_version"], "the version the server reported"
-    assert scope["capabilities"] == ["role_lookup"]
+    # The tool account has CREATEROLE (02-postgres-privileges.md §2).
+    assert scope["capabilities"] == ["account_creation", "role_lookup"]
     assert scope["encryption"]["method"] == "none"
     assert scope["encryption"]["protocol"] == "tcp"
 

@@ -31,6 +31,9 @@ _FOUND = {
     "COMMON_ROLE_KEPT": "kept {}, granted commonly, so it cannot be revoked here",
     "DIRECT_PRIVILEGE": "{} is granted directly, and is not revoked",
     "TABLESPACE_NOT_MOVED": "default tablespace not changed: the account owns segments",
+    "GRANT_KEPT": "kept {}, granted by another role, so it cannot be revoked here",
+    "NOT_INHERITED": "{} is granted but not inherited, so it is not in effect at logon",
+    "NOINHERIT": "the account has NOINHERIT, so no granted role is in effect at logon",
 }
 
 

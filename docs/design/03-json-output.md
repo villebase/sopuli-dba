@@ -6,7 +6,7 @@ for text output that keep it consistent with both.
 `sopuli/output/` produces them, and CI validates the output against the
 published schemas.
 
-Schemas: [`../schemas/sopuli-run-1.114.schema.json`](../schemas/sopuli-run-1.114.schema.json),
+Schemas: [`../schemas/sopuli-run-1.115.schema.json`](../schemas/sopuli-run-1.115.schema.json),
 [`../schemas/sopuli-event-1.25.schema.json`](../schemas/sopuli-event-1.25.schema.json)
 Examples, each from a real run:
 [`../schemas/example-creds-check-drift.json`](../schemas/example-creds-check-drift.json),
@@ -2673,9 +2673,14 @@ can be `applied: false` on a real run. A dry run issues nothing. A result's
 under add-only; `COMMON_ROLE_KEPT`, a common grant `roles_exact` cannot revoke
 from a PDB session; `DIRECT_PRIVILEGE`, a system privilege granted directly;
 and `TABLESPACE_NOT_MOVED`, a default tablespace left as it is because the
-account owns segments. `AMBIGUOUS_ROLE` and `AMBIGUOUS_PROFILE` refuse the run
-at plan time, so they appear on a result only for a personal account another
-run created after the plan, which is then `SKIPPED` (#1749).
+account owns segments. From run schema 1.115, on PostgreSQL: `GRANT_KEPT`, a
+role another role granted, which `roles_exact` cannot revoke on 16 and later
+(UC-4 §7.2); `NOT_INHERITED`, a declared role held through a membership that is
+not inherited; and `NOINHERIT`, an account with that attribute, subject
+`account`. `AMBIGUOUS_ROLE`, `AMBIGUOUS_PROFILE`, `NOT_INHERITED` and
+`NOINHERIT` refuse the run at plan time, so they appear on a result only for a
+personal account another run created after the plan, which is then `SKIPPED`
+(#1749).
 
 A personal account's `create` detail names the delivery method its first
 password goes by, on a dry run too (UC-4 §5.2). A row whose personal account

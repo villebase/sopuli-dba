@@ -422,6 +422,34 @@ def test_refuses_an_ambiguous_role(write_config: WriteConfig, estate: dict[str, 
     assert estate["sessions"]["appdb-alpha"].changes == []
 
 
+@pytest.mark.parametrize(
+    ("observed", "code"),
+    [
+        (
+            converged(roles=(RoleGrantState("acme_app_role", False),), default_role_step=False),
+            "NOT_INHERITED",
+        ),
+        (converged(default_role_step=False, noinherit=True), "NOINHERIT"),
+    ],
+)
+def test_refuses_a_declared_role_not_in_effect_without_default_roles(
+    write_config: WriteConfig, estate: dict[str, Any], observed: Observed, code: str
+) -> None:
+    """On a product without default roles (PostgreSQL), a declared role that
+    is held but not inherited, or an account with `NOINHERIT`, refuses the run
+    at plan time: nothing the run may do puts the role in effect (UC-4 §7.2)."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    estate["sessions"]["appdb-alpha"] = ProvisionSession(
+        "appdb-alpha", accounts={ACCOUNT: replace(observed, spelling_exact=False)}
+    )
+
+    result = apply(write_config, "--target", "appdb-alpha")
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    assert code in message(result)
+    assert estate["sessions"]["appdb-alpha"].changes == []
+
+
 PREDICATE = (
     CONFIG
     + """personal_accounts:
@@ -606,7 +634,7 @@ def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[st
     result = apply(write_config, json_out=True)
 
     loaded = document(result)
-    assert loaded["schema_version"] == "1.114"
+    assert loaded["schema_version"] == "1.115"
     assert loaded["command"] == "user.apply"
     beta = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
     assert beta["provision_findings"] == [

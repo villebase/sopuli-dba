@@ -30,7 +30,19 @@ Findings:
   whole set. The command refuses the target at plan time;
 * ``AMBIGUOUS_PROFILE``: the account's profile has the declared profile's key
   in another spelling. Its subject lists both. The plan assigns nothing, and the
-  command refuses the target at plan time.
+  command refuses the target at plan time;
+* ``GRANT_KEPT``: on PostgreSQL 16 and later, a role another role granted,
+  which the session cannot revoke, kept under ``exact`` (#1759);
+* ``NOT_INHERITED``: on PostgreSQL, a declared role held through a membership
+  that is not inherited, so not in effect at logon. The plan does not grant
+  it again, and the command refuses the target at plan time (UC-4 §7.2);
+* ``NOINHERIT``: on PostgreSQL 13 to 15, an existing account with the
+  ``NOINHERIT`` attribute, so no declared role is in effect at logon. Its
+  subject is ``account``. The command refuses the target at plan time.
+
+A product without default roles, PostgreSQL, says so in
+:attr:`Observed.default_role_step`: the plan has no ``default_role`` step and
+no attribute step there.
 """
 
 from __future__ import annotations
@@ -46,6 +58,9 @@ DIRECT_PRIVILEGE = "DIRECT_PRIVILEGE"
 TABLESPACE_NOT_MOVED = "TABLESPACE_NOT_MOVED"
 AMBIGUOUS_ROLE = "AMBIGUOUS_ROLE"
 AMBIGUOUS_PROFILE = "AMBIGUOUS_PROFILE"
+GRANT_KEPT = "GRANT_KEPT"
+NOT_INHERITED = "NOT_INHERITED"
+NOINHERIT = "NOINHERIT"
 
 
 @dataclass(frozen=True)
@@ -78,6 +93,7 @@ class _Held:
     spelling: str
     default: bool
     common: bool
+    others: bool = False
 
 
 def _merge_roles(desired: Desired, observed: Observed) -> tuple[dict[str, _Held], dict[str, str]]:
@@ -96,9 +112,11 @@ def _merge_roles(desired: Desired, observed: Observed) -> tuple[dict[str, _Held]
     for g in observed.roles:
         spellings.setdefault(g.key, set()).add(g.role)
         was = merged.get(g.key, _Held(g.role, False, False))
-        merged[g.key] = _Held(g.role, was.default or g.default, was.common or g.common)
+        merged[g.key] = _Held(
+            g.role, was.default or g.default, was.common or g.common, was.others or g.others
+        )
     for key, held in spellings.items():
-        if key in wanted:
+        if key in wanted and observed.spelling_exact:
             held.add(key)
     ambiguous = {k: ", ".join(sorted(s)) for k, s in spellings.items() if len(s) > 1}
     return {k: h for k, h in merged.items() if k not in ambiguous}, ambiguous
@@ -107,8 +125,9 @@ def _merge_roles(desired: Desired, observed: Observed) -> tuple[dict[str, _Held]
 def _kept_extras(desired: Desired, observed: Observed) -> tuple[set[str], set[str], set[str]]:
     """The keys of the roles the config does not list, as ``(extras, kept, revoked)``.
 
-    Add-only keeps every extra. ``exact`` keeps an Oracle-maintained role and a
-    common grant, and revokes the rest. An ambiguous key is in none of them.
+    Add-only keeps every extra. ``exact`` keeps a built-in role, a common grant
+    and a grant another role made, and revokes the rest. An ambiguous key is in
+    none of them.
     """
     wanted = {r.upper() for r in desired.roles}
     held, _ = _merge_roles(desired, observed)
@@ -116,7 +135,7 @@ def _kept_extras(desired: Desired, observed: Observed) -> tuple[set[str], set[st
     extras = set(held) - wanted
     if not desired.exact:
         return extras, extras, set()
-    kept = {r for r in extras if r in maintained or held[r].common}
+    kept = {r for r in extras if r in maintained or held[r].common or held[r].others}
     return extras, kept, extras - kept
 
 
@@ -145,6 +164,12 @@ class Observed:
     noinherit: bool = False
     """The account has ``NOINHERIT``, on PostgreSQL 13 to 15, where that
     attribute decides whether every membership is inherited."""
+    spelling_exact: bool = True
+    """A declared role means its upper-cased spelling only, as an unquoted
+    name does on Oracle, so a held role with the same key in another spelling
+    is another role (``AMBIGUOUS_ROLE``). ``False`` on PostgreSQL, where a
+    declared role matches a held one by ``upper()`` alone, and the driver
+    refuses a name that matches two roles (UC-4 §7.2)."""
 
 
 @dataclass(frozen=True)
@@ -218,8 +243,26 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
     actions += [Action(ActionKind.GRANT, r, None) for r in new_grants]
     actions += [Action(ActionKind.REVOKE, held[k].spelling, None) for k in sorted(revoked)]
     for k in sorted(kept - maintained):
-        code = COMMON_ROLE_KEPT if desired.exact else EXTRA_ROLE
+        if not desired.exact:
+            code = EXTRA_ROLE
+        elif held[k].common:
+            code = COMMON_ROLE_KEPT
+        else:
+            code = GRANT_KEPT
         findings.append(Finding(code, held[k].spelling))
+
+    if not observed.default_role_step:
+        # PostgreSQL: a declared role is in effect when its membership is
+        # inherited, and nothing the run may do changes that (UC-4 §7.2).
+        if observed.noinherit and wanted:
+            findings.append(Finding(NOINHERIT, "account"))
+        findings += [
+            Finding(NOT_INHERITED, held[k].spelling)
+            for k in sorted(wanted & set(held))
+            if not held[k].default
+        ]
+        findings += [Finding(DIRECT_PRIVILEGE, p) for p in sorted(observed.direct_privileges)]
+        return tuple(actions), tuple(findings)
 
     # The default-role step. A declared role already held and not default plans
     # the statement now. A role this run grants is checked after the grant: the
@@ -321,6 +364,8 @@ def default_roles_after(desired: Desired, observed: Observed) -> tuple[str, ...]
     account holds an ambiguous role (``AMBIGUOUS_ROLE``) it is ``None``: no list
     can name the set.
     """
+    if not observed.default_role_step:
+        return None
     wanted = {r.upper() for r in desired.roles}
     held, ambiguous = _merge_roles(desired, observed)
     if ambiguous:

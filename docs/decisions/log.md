@@ -7146,3 +7146,32 @@ the register.
     until it was decided.
   - 11: a superuser run-as role, as `sql run` allows: it holds every
     privilege, so nothing would limit what one wrong config line reaches.
+
+## #1749
+
+- **Decided:** 2026-12-06, #1749
+- **Question:** how `user apply --account NAME` counts a row for an account
+  that nothing declares on that target: an existing account that no
+  `profile:` or `role:` entry admits there, or a missing account that only
+  such an entry could admit. And what a name that no selected target declares
+  at all does.
+- **Decision:** The maintainer's: such a row is informational, and a typo is
+  refused. An existing account no entry admits is `UNDECLARED`, the state
+  `report accounts` gives an account the file does not declare, and a missing
+  account only a predicate could admit is `ACCOUNT_MISSING`. Neither changes
+  the exit code. A name that no application binds, no entry names and no
+  `profile:` or `role:` entry on a selected target could admit is refused
+  before anything connects, as an unknown `--account` is refused. Where only
+  a predicate could admit it, the run is refused after the plan, once every
+  target has been read and none admitted it. Both refusals are the one an
+  unknown `--account` already gets: a usage error, exit 2.
+- **Why:** a predicate is resolved against each target, so on a target where
+  it admits nothing the account is not the run's to set up there (invariant
+  5), and counting that row as a failure would turn an application run that
+  selects by `--account` into exit 4 over targets it was never about. A
+  misspelt name would otherwise produce only such rows and exit 0, a run that
+  did nothing and said it went fine, which `refuse_unknown` exists to stop.
+- **Rejected:** counting the row as `SKIPPED`, not set up: an exit 4 or 1 for
+  an account nothing asked the run to set up. Reporting nothing for those
+  targets: the operator would not see that the predicate was read there and
+  admitted nothing.

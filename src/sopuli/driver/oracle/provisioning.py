@@ -80,6 +80,10 @@ MAINTAINED_QUERY = "select role from dba_roles where oracle_maintained = 'Y'"
 #: A declared role, and how it is enabled.
 ROLE_QUERY = "select role, authentication_type from dba_roles where role = :role"
 
+#: A role named as an account to create. Users and roles share one namespace,
+#: so `CREATE USER` with that name fails with ORA-01920.
+ROLE_NAMED_QUERY = "select role from dba_roles where role = :name"
+
 #: A declared tablespace.
 TABLESPACE_QUERY = "select tablespace_name from dba_tablespaces where tablespace_name = :tablespace"
 
@@ -232,8 +236,15 @@ def missing(
     profile: str | None,
     tablespaces: Iterable[str],
     role_admin: bool,
+    create: str | None = None,
 ) -> tuple[str, ...]:
     """What the target lacks for the run, one name each, in a fixed order.
+
+    ``create`` is the account the run would create, if any. Oracle keeps
+    users and roles in one namespace, and :func:`observe` reads only
+    ``DBA_USERS``, so a role with the account's name plans as a missing
+    account whose `CREATE USER` then fails with ORA-01920. Such a role is
+    named first.
 
     ``roles`` are the roles the run would grant, as the config declares them,
     and are upper-cased. ``revokes`` are those it would revoke, in the held
@@ -249,6 +260,11 @@ def missing(
     refused, the role is named too, rather than guessed safe.
     """
     found: list[str] = []
+    if create is not None and _rows(cursor, ROLE_NAMED_QUERY, "DBA_ROLES", name=create.upper()):
+        found.append(
+            f"account {create.upper()}: a role of that name exists, so CREATE USER "
+            "would fail with ORA-01920"
+        )
     needs_admin: list[str] = []
     for role in sorted({r.upper() for r in roles}):
         if role in ADMIN_ROLES:

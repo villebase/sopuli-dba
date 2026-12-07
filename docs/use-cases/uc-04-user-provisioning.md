@@ -10,10 +10,10 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle for application accounts, and not built for personal accounts or on any
-other product.** The build goes on with personal accounts on Oracle, then
-PostgreSQL. On MySQL, MariaDB and SQL Server UC-4 is specified only, and has no
-build issue. The umbrella issue is #1742. The Oracle parts are these:
+Oracle, for application and personal accounts, and not built on any other
+product.** The build goes on with PostgreSQL. On MySQL, MariaDB and SQL Server
+UC-4 is specified only, and has no build issue. The umbrella issue is #1742.
+The Oracle parts are these:
 
 | Part | Issue |
 |---|---|
@@ -23,14 +23,9 @@ build issue. The umbrella issue is #1742. The Oracle parts are these:
 | The Oracle statements and reads | built (#1746) |
 | The deliver-then-DDL step, shared with `account reset-password` | built (#1747) |
 | `user apply` for application accounts on Oracle | built, in run schema 1.114 (#1748) |
-| `user apply` for personal accounts on Oracle | not built (open: #1749) |
+| `user apply` for personal accounts on Oracle | built (#1749) |
 
-Until personal accounts are built, `user apply` refuses a selection that holds
-a `personal_accounts:` entry it would act on, a usage error, exit 2, and names
-the entries. `--application` selects application entries only. With
-`--account`, a `profile:` or `role:` entry counts only on a target where an
-application binds the named account. A target of another product refuses the
-whole run, exit 5 (§4).
+A target of another product refuses the whole run, exit 5 (§4).
 
 ---
 
@@ -208,8 +203,33 @@ target, group and account. A selection may hold application accounts and
 personal accounts. A run whose selection includes a `personal_accounts:`
 entry needs the account named with `--account`, as every `account` verb does
 (UC-2 §2), whatever the targets hold. So the rule is checked from the command
-line and the config alone, before anything connects. Without `--account` such
-a run is a usage error, exit 2.
+line and the config alone, before anything connects. Without `--account`, or
+with more than one, such a run is a usage error, exit 2. `--application`
+selects application entries only, so it needs no `--account`.
+
+The run reads the named account on each selected target where an entry with
+`roles` or an Oracle attribute could declare it. Where an application binds
+the name on a target, the application's entry decides there. Elsewhere, an
+entry that names the account in `accounts:` declares it, and creates it where
+it is missing. A `profile:` or `role:` entry declares an existing account it
+admits. An account to create that such an entry would admit, once it holds the
+declared roles and the policy's profile, is refused at plan time, exit 5,
+naming both entries: the next run would find two entries with roles admitting
+it. Where an application binds the name on a selected target, the run is the
+application's: a `profile:` or `role:` entry adds no target to it. On a target where nothing declares the account, its row is
+informational and never changes the exit code: an existing account no entry
+admits is `UNDECLARED`, the state `report accounts` gives an account the file
+does not declare, and a missing account only a predicate could admit is
+`ACCOUNT_MISSING`. Nothing is changed on either. A name that no selected
+target declares at all is refused, as an unknown `--account` is: a usage
+error, exit 2. Where the config alone tells, because no application binds the
+name, no entry names it and no `profile:` or `role:` entry reaches a selected
+target, the refusal comes before anything connects. Where only a predicate
+could admit it, it comes after the plan, once every target has been read and
+none admitted it. A dry run that could not reach a target cannot tell, so it
+does not refuse: it reports that target's account as `ERROR`. The maintainer
+decided this in
+[#1749](../decisions/log.md#1749).
 
 **The plan.** For each account and target, the plan lists what the run will do,
 in this order:
@@ -383,7 +403,13 @@ The run takes UC-2 §3.3's lock for each account the plan will create, and only
 for those. Only the plan knows which accounts are missing, so the run takes
 the locks after the plan and before the first delivery, all of them before
 anything changes. A reset of the same account then cannot run at the same
-time. An existing personal account takes no lock: nothing is drawn for it. The
+time. Once the lock is held, the run reads the account again before it
+delivers: where another run created it after the plan, nothing is delivered
+or created, and the account gets its roles and attributes as an existing
+account does, after the plan-time checks of §4 on the steps planned then; where
+they find something, it is `SKIPPED` with the reason. Where another run takes
+the lock while this one runs, the run stops: each account it did not reach is
+reported `NOT_ATTEMPTED`, and it exits 7, or 4 where something changed. An existing personal account takes no lock: nothing is drawn for it. The
 record is the one a reset
 writes, so a later reset sees the account's history. Where no `reset_records:`
 block is configured, no record is written and no lock is taken, and the run
@@ -416,7 +442,10 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
+| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
+| the create, after the delivery, and a read of the account finds it missing | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
+| the create, after the delivery, and a read of the account finds it | the account, with its owner holding its password: the create took effect. The token is handed over and the record written | grants the roles, and does not touch the password |
+| the create, after the delivery, and the account cannot be read: the session is gone, the read fails, or the run was interrupted once the statement was out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
 | a database user, after the create, on SQL Server | the login, with its owner holding its password, and no user in that database | creates the missing users and grants their roles, and does not touch the password |
 | a grant, after the create | the account, with its owner holding its password, and fewer roles than declared | grants the rest, and does not touch the password |
 
@@ -429,6 +458,10 @@ only when the account is created, so a second run draws none.
 **Exit codes.** A run where every account matches the config at the end exits
 `0`. A run where some accounts are set up and some are not exits `4`, and the
 result names what is left. A run where no account could be set up exits `1`.
+A row for an account that nothing declares on its target, `UNDECLARED` or a
+predicate's `ACCOUNT_MISSING` (§4), is informational and is not counted: the
+summary counts it in `not_declared`, apart from `total` and `ok`. A
+name that no selected target declares is refused with exit `2` (§4).
 A plan-time refusal exits `5`, except the two that §4 gives the codes of
 `creds apply` and `account reset-password`: `1` for a missing `current`, and
 `8` or `9` for the delivery method. A run-as login that a target refuses
@@ -452,8 +485,8 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1 is built for application accounts. Everything else below is specified
-and not built. What a product's server does
+§7.1 is built, for application and personal accounts. Everything else below
+is specified and not built. What a product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.
 
@@ -467,6 +500,11 @@ CREATE USER "ACME_APP_USER" IDENTIFIED BY "<password>"
   DEFAULT TABLESPACE "ACME_DATA" TEMPORARY TABLESPACE "TEMP"
   QUOTA UNLIMITED ON "ACME_DATA" PROFILE "ACME_APP_PROF"
 ```
+
+Users and roles share one namespace, so a role with the name of an account
+to create would make the `CREATE USER` fail with ORA-01920. The plan looks the
+name up in `DBA_ROLES` and refuses such an account at plan time, exit 5,
+naming the role, for an application and a personal account alike.
 
 The account's name is created in upper case, the spelling that an unquoted
 `CREATE USER acme_app_user` gives, so every later verb finds it by `upper()`.
@@ -784,8 +822,11 @@ DBA's run-as account.
   schema 1.114, a minor bump, and a sample is checked against the schema
   (invariant 12). `03-json-output.md` §3 has the state `CREATED`, the five
   action kinds and `results[].provision_findings`.
-- **A personal account's create** records the hand-over in
-  `results[].handover`, as an unseen reset does (UC-2 §6.3).
+- **A personal account's create** names the delivery method in
+  `results[].delivered` and records the hand-over in `results[].handover`, as
+  an unseen reset does (UC-2 §6.3). The text prints the retrieval credential
+  after the table; under `--output json` it goes to stderr, never into the
+  document. A dry run's `create` step names the method.
 
 ---
 

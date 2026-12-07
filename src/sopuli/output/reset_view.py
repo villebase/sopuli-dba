@@ -165,21 +165,7 @@ def build_result(
         # nothing to say about itself, and building the section out of "is
         # either field set" reported it as the seen path -- which is the one
         # thing this section's presence exists to tell apart.
-        entry["handover"] = {
-            "accessor": handover.accessor,
-            "expires_at": (
-                to_rfc3339(handover.expires_at) if handover.expires_at is not None else None
-            ),
-        }
-        # Only where a method wrote to a path: `vault_path` (run schema 1.63).
-        if handover.path is not None:
-            entry["handover"]["path"] = handover.path
-        if handover.version is not None:
-            entry["handover"]["version"] = handover.version
-        # Only where a method created a Yopass secret: `one_time_link` (run
-        # schema 1.64). The id names the secret and cannot read it.
-        if handover.id is not None:
-            entry["handover"]["id"] = handover.id
+        entry["handover"] = handover_entry(handover)
     if audited is not None:
         entry["audited"] = audited_value(audited)
         entry["audited_detail"] = audited.detail
@@ -191,6 +177,27 @@ def build_result(
         entry["duration_ms"] = duration_ms
     if error is not None:
         entry["error"] = error.to_dict()
+    return entry
+
+
+def handover_entry(handover: Handover) -> dict[str, Any]:
+    """``results[].handover``: what an auditor can act on, and nothing that
+    could perform it. `account reset-password` and `user apply` write it."""
+    entry: dict[str, Any] = {
+        "accessor": handover.accessor,
+        "expires_at": (
+            to_rfc3339(handover.expires_at) if handover.expires_at is not None else None
+        ),
+    }
+    # Only where a method wrote to a path: `vault_path` (run schema 1.63).
+    if handover.path is not None:
+        entry["path"] = handover.path
+    if handover.version is not None:
+        entry["version"] = handover.version
+    # Only where a method created a Yopass secret: `one_time_link` (run
+    # schema 1.64). The id names the secret and cannot read it.
+    if handover.id is not None:
+        entry["id"] = handover.id
     return entry
 
 

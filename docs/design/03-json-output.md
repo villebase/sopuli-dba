@@ -494,7 +494,7 @@ This sketch shows the run document's shape:
                 targets[], accounts[] },
   statement  { text, kind, fingerprint },
   summary    { total, ok, changed, unchanged, drift, unverifiable, skipped,
-               failed, by_state },
+               not_declared, failed, by_state },
   diagnostics[],
   error      { category, message, hint },
   exit_code
@@ -2303,7 +2303,8 @@ one), so neither describes the reset.
 never a value and never a destination. `manual` records the method and no
 location, because the seen path's destination is a person, by a route the tool
 did not carry. It is absent on a row that delivered nothing, which is every row
-a run refused.
+a run refused. `user apply` writes `delivered` and `handover` too, on a row
+whose personal account it created (UC-4 §5.2).
 
 **`handover`** describes a hand-over without being able to perform it: an
 object with `accessor` and `expires_at`. It is a separate object because
@@ -2484,7 +2485,12 @@ parse the message.
 
 From run schema 1.114 `user apply` (UC-4) sets `outcome_unknown: true` on an
 account whose `CREATE USER` was being issued when the run was interrupted: the
-statement may have run, so the account may exist. The `create` action has
+statement may have run, so the account may exist. It sets it too on a personal
+account whose `CREATE USER` raised after it went out and whose account cannot
+be read again, because the session is gone or the read fails, so it may have
+committed (#1749). Where the read finds the account, the `create` action is
+`applied: true` and the token is handed over; where it finds none, the
+delivered value logs in nowhere. Neither is `outcome_unknown`. The `create` action has
 `applied: false` and a detail that says it may have run, `changed` stays
 `false`, and the state is `ERROR`. The run raises `SOPULI-W081` for it where a
 `pending` is staged, and `SOPULI-W031` or `SOPULI-W032` for its connection, as
@@ -2562,7 +2568,16 @@ account that already existed and matches the config at the end is `IN_SYNC`,
 and `changed` says whether the run issued a statement on it. A dry run reports
 a missing account as `ACCOUNT_MISSING` and one it would change as `DRIFT`. An
 account the guardrails turn away is `SKIPPED`, and one whose step failed is
-`ERROR`, with the steps not done named in its `actions[]`.
+`ERROR`, with the steps not done named in its `actions[]`. A personal account
+named with `--account`, on a target where nothing declares it, is
+`UNDECLARED` where it exists and no `profile:` or `role:` entry admits it, and
+`ACCOUNT_MISSING` where it is missing and only such an entry could admit it,
+on a real run too. Both rows are informational: they never change the exit
+code (#1749). `summary.not_declared` counts them, and `total`, `ok`,
+`changed` and `failed` leave them out; `by_state` counts every row. The
+closing line of the text says "N not declared". A run that stops on a lock
+another run took reports each account it did not reach as `NOT_ATTEMPTED`, so
+`results[]` covers the plan's units.
 
 **`sql run` has five states of its own** (UC-3), from run schema 1.109: a read
 answered (`READ`); a write was committed (`COMMITTED`); a write was rolled
@@ -2658,7 +2673,19 @@ can be `applied: false` on a real run. A dry run issues nothing. A result's
 under add-only; `COMMON_ROLE_KEPT`, a common grant `roles_exact` cannot revoke
 from a PDB session; `DIRECT_PRIVILEGE`, a system privilege granted directly;
 and `TABLESPACE_NOT_MOVED`, a default tablespace left as it is because the
-account owns segments.
+account owns segments. `AMBIGUOUS_ROLE` and `AMBIGUOUS_PROFILE` refuse the run
+at plan time, so they appear on a result only for a personal account another
+run created after the plan, which is then `SKIPPED` (#1749).
+
+A personal account's `create` detail names the delivery method its first
+password goes by, on a dry run too (UC-4 §5.2). A row whose personal account
+the run created has `delivered` and `handover`, as `account reset-password`'s
+row has them, whatever happened to its grants. So has a row whose create was
+interrupted once its statement was out, or raised and could not be read again
+(`outcome_unknown`), or raised and was then found to exist: the account may exist with that password, so the
+token is handed over, and the error's hint names `account reset-password`. The retrieval credential is
+printed after the table, or to stderr under a machine format, and is never in
+the document (§4).
 
 `sql_write` is the plan intent of `sql run --write` on each target (UC-3). It
 appears only in `plan.units[].intent`.

@@ -13,17 +13,25 @@ account the tool uses for its own work.
 sopuli user apply [OPTIONS]
 ```
 
-Create the declared application accounts that are missing, and grant their roles.
+Create the declared accounts that are missing, and grant their roles.
 
 On each selected target the command creates a declared account that does
-not exist, with the vault's `current` password, and the default and
-temporary tablespaces, quotas and profile the config declares. It grants
-each declared role the account lacks and makes it a default role. With
-`roles_exact: true` it revokes the roles the config does not list, never a
-built-in role and never a privilege granted directly. It changes the
-attributes of an existing account that differ, except a default
-tablespace on an account that owns segments, which it reports. It never
-changes a password and never writes the vault.
+not exist, and the default and temporary tablespaces, quotas and profile
+the config declares. An application account is created with the vault's
+`current` password. A personal account is created only where an entry
+names it in `accounts:`, with a new password delivered first by the
+unseen method `delivery:` names, and not expired; the run then records it
+as a reset is recorded. `delivery.method: manual` is refused for a
+create, exit 9. A run that selects a personal entry names its one account
+with `--account`.
+
+It grants each declared role the account lacks and makes it a default
+role. With `roles_exact: true` it revokes the roles the config does not
+list, never a built-in role and never a privilege granted directly. It
+changes the attributes of an existing account that differ, except a
+default tablespace on an account that owns segments, which it reports. It
+never changes an existing account's password and never writes the
+vault's credentials.
 
 It connects as the account `run_as:` or `--as` names, which needs `CREATE
 USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for each role.
@@ -35,9 +43,10 @@ exit 1: seed it with `creds generate --promote`. While a `pending` is
 staged, the account is created with `current`, and `creds apply` finishes
 the rotation.
 
-Running it twice changes nothing the second time. Exit 0 when every
-account matches the config, 4 when some do and some do not, and 1 when
-none does. Personal accounts are not built yet.
+Running it twice changes nothing the second time, and draws no second
+password. Exit 0 when every account matches the config, 4 when some do
+and some do not, and 1 when none does. Exit 7 when another run holds the
+lock on a personal account to create.
 
 Options:
 

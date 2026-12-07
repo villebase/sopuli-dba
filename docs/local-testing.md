@@ -48,7 +48,7 @@ sopuli sql run              sopuli user apply
 The `creds` commands manage application credentials (UC-1). The `account`
 commands manage personal accounts (UC-2). `sql run` runs one query or one
 write on many targets (UC-3, §9b). `user apply` creates the missing
-application accounts and grants their roles, on Oracle (UC-4, §9c). `vault orphans` lists vault records
+application and personal accounts and grants their roles, on Oracle (UC-4, §9c). `vault orphans` lists vault records
 the tool wrote at paths the config no longer declares (§13).
 
 There is no `sopuli admin` command. To install the Oracle service account, run
@@ -4122,7 +4122,7 @@ DROP LOGIN [dba_alpha];
 
 ---
 
-## 9c. Create application accounts (UC-4)
+## 9c. Create accounts (UC-4)
 
 `user apply` creates a declared application account that is missing, with the
 vault's `current` password, and grants its declared roles. It runs on Oracle.
@@ -4262,6 +4262,108 @@ all 1 in sync
 
 Each run exits 0. A role, profile or tablespace that the target lacks refuses
 the whole run before anything changes, exit 5.
+
+### A personal account
+
+A personal account gets a new password, delivered by the unseen method in
+`delivery:` before the account is created, and its reset record. As SYS in the
+PDB:
+
+```sql
+CREATE ROLE acme_read_role;
+GRANT CREATE SESSION TO acme_read_role;
+```
+
+Save this as `user-apply-personal.yaml`. It is `user-apply.yaml` with a
+personal entry in place of the application, and the delivery and the journal
+of §5:
+
+```yaml
+personal_accounts:
+  - accounts: [dev_alpha, dev_beta]
+    roles: [acme_read_role]
+
+delivery:
+  method: vault_wrapped
+  vault_wrapped:
+    ttl: 15m
+
+reset_records:
+  vault: vault-dev
+  prefix: sopuli/personal-resets
+```
+
+A run that selects a personal entry names its one account:
+
+```
+$ sopuli --config user-apply-personal.yaml user apply
+Usage: sopuli user apply [OPTIONS]
+Try 'sopuli user apply --help' for help.
+
+Error: the selection holds `personal_accounts:` entries that `user apply` acts on (accounts 'dev_alpha', 'dev_beta'), so name the one account to set up with --account NAME, as every `account` verb does; or select application accounts with --application
+```
+
+```
+$ sopuli --config user-apply-personal.yaml user apply --account dev_alpha
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT    TARGET    INTENT         SECRET
+dev_alpha  free-pdb  create, grant  -
+
+ACCOUNT    TARGET    STEP
+dev_alpha  free-pdb  create the account with a new password, delivered by `vault_wrapped`
+dev_alpha  free-pdb  grant ACME_READ_ROLE
+
+ACCOUNT    TARGET    STATE    DETAIL
+dev_alpha  free-pdb  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted ACME_READ_ROLE
+
+1 of 1 accounts changed
+
+1 note:
+  free-pdb: a password was sent over a connection that is not encrypted: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
+
+hand this to dev_alpha for free-pdb; it unwraps once:
+
+    <TOKEN>
+
+It stops working at 2026-12-05T23:36:42.301177Z, and the first unwrap is the
+last. Do not unwrap it to check -- that spends the person's one read, and
+them finding it spent is the only warning either of you gets.
+```
+
+The owner unwraps the token as after a reset (§9) and logs in. The password
+is not expired. The run records the create as a reset, so `account list`
+shows it:
+
+```
+$ sopuli --config user-apply-personal.yaml account list
+ACCOUNT    TARGET    DECLARED BY  STATUS  DB_PW_CHANGED  RESET_AT
+DEV_ALPHA  free-pdb  names        OPEN    2026-12-05     2026-12-05T23:21:42.352095Z
+DEV_BETA   free-pdb  names        OPEN    2026-12-05     2026-12-05T23:22:09.894280Z
+
+2 declared accounts, 2 on the selected targets
+```
+
+A second run sees the account and its role, and draws no password:
+
+```
+$ sopuli --config user-apply-personal.yaml user apply --account dev_alpha
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT    TARGET    INTENT  SECRET
+dev_alpha  free-pdb  none    -
+
+ACCOUNT    TARGET    STEP
+dev_alpha  free-pdb  nothing to change
+
+ACCOUNT    TARGET    STATE    DETAIL
+dev_alpha  free-pdb  IN_SYNC  nothing to change
+
+nothing changed
+```
+
+`delivery.method: manual` is refused for a create, exit 9: a new account's
+first password is never shown to the DBA.
 
 ---
 

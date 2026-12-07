@@ -400,6 +400,20 @@ def test_check_names_each_missing_thing() -> None:
     )
 
 
+def test_check_names_a_role_that_holds_the_account_s_name() -> None:
+    """Users and roles share one namespace: a role named like the account to
+    create is named first, and the query is asked only for a create."""
+    cursor = _Cursor(_present(**{provisioning.ROLE_NAMED_QUERY: [("ACME_CLASH_ROLE",)]}))
+
+    found = _missing(cursor, create="acme_clash_role")
+
+    assert found[0].startswith("account ACME_CLASH_ROLE: a role of that name exists")
+    assert "ORA-01920" in found[0]
+    plain = _Cursor(_present(**{provisioning.ROLE_NAMED_QUERY: [("ACME_CLASH_ROLE",)]}))
+    assert _missing(plain) == ()
+    assert provisioning.ROLE_NAMED_QUERY not in [sql for sql, _ in plain.asked]
+
+
 def test_check_names_a_role_without_admin_option() -> None:
     cursor = _Cursor(_present(**{ADMIN_OPTION_QUERY: [("ACME_OTHER_ROLE",)]}))
 

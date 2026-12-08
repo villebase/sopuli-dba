@@ -975,9 +975,10 @@ kinds of entry. On MySQL a role is an account, so each role names its host, as
 `acme_read_role@%`, and a bare name is refused when the file loads, as a
 `role:` rule's is. On a MariaDB or SQL Server target they are refused when
 the file loads, and so is an override's `roles` that matches such
-a target: role names are compared by `upper()`, and those products have no
-rule yet for two names that differ only in case (PostgreSQL's is UC-4 §7.2,
-MySQL's §7.3). A product's keys load once its `user apply` is built. An override may not set
+a target. Role names are compared by `upper()`, and MariaDB has no rule yet
+for two names that differ only in case (PostgreSQL's is UC-4 §7.2, MySQL's
+§7.3 and SQL Server's §7.5). A product's keys load once its `user apply` is
+built. An override may not set
 `roles: []`, because the entry's `roles_exact` would then revoke every role.
 The inline form takes `roles` and `roles_exact` at the top level.
 `config validate` does not check that a role or a tablespace exists: `user apply`

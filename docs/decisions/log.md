@@ -7272,9 +7272,12 @@ the register.
     refused at plan time, exit 5. A login is created as the config writes
     it.
   - `CHECK_POLICY` and `CHECK_EXPIRATION` are a declared attribute, by
-    default policy on and expiration off. They are set after the create and
-    compared on every declared login, except while UC-1's `policy_flags`
-    record is held for that login.
+    default policy on and expiration off, compared on every declared login,
+    except while UC-1's `policy_flags` record is held for that login. The
+    maintainer first had them set after the create. #1791 then measured that
+    a `HASHED` create is taken with the policy on (CT0), against the
+    question's premise, and the maintainer amended it the same day: the
+    create sends the declared flags in its own statement.
   - `mssql.databases` is required where `roles` is set; without it a login
     gets no database user. A listed database that is not `ONLINE`, is
     read-only or is a readable secondary refuses the target at plan time,
@@ -7300,8 +7303,8 @@ the register.
     names `db_owner`.
 - **Why:** `upper()` is the rule the config and the planner already use on
   every product. A login whose policy is off never locks out, so the flags
-  are compared like any attribute, and a run that stops after the create
-  converges on the next; a rotation turns the policy off on purpose while
+  are compared like any attribute, and a create that carries them leaves no
+  window with the policy off; a rotation turns the policy off on purpose while
   its `policy_flags` record is held (UC-1). A login with no database user
   holds no role, so the databases matter only where roles are declared, and
   a change in a database that cannot take one would fail during the run
@@ -7315,9 +7318,10 @@ the register.
   `db_owner` adds to a fixed role (#1791, RA8), and the account's own role
   is not one check 4 refuses.
 - **Rejected:** following each collation: two rules for one config. Setting
-  the flags once and never reading them, or leaving the policy off: a run
-  that stops in between leaves a login that never locks out, and no run sees
-  it. `mssql.databases` always required: it would declare a database for a
+  the flags once and never reading them, or leaving the policy off: a login
+  that never locks out, which no run sees. A create with the policy off and a
+  step after it, as first decided: a run that stops in between leaves the
+  policy off until the next. `mssql.databases` always required: it would declare a database for a
   login that needs none. Matching a user by name only. The server's own
   defaults, `master` and `dbo`, and config keys for both. Reporting nothing
   as a direct privilege. Creating in an Availability Group database

@@ -855,7 +855,7 @@ creates a database user for the login in each database the entry names
 (`../design/02-mssql-privileges.md` §6.2, invariant 15):
 
 ```sql
-CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED
+CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED, CHECK_POLICY = ON, CHECK_EXPIRATION = OFF, DEFAULT_DATABASE = [acme]
 CREATE USER [acme_app] FOR LOGIN [acme_app]
 ```
 
@@ -864,8 +864,9 @@ Each statement is a batch of its own, never inside `EXEC`. The server takes a
 reads (`18_user_apply_probe.py`, CT1). A `0x0300` value is refused on 2019,
 `15021` (`11_hash_version_probe.py`, HV5). Unlike `ALTER LOGIN`, the
 create takes the value with `CHECK_POLICY` on, by default or by name, and
-the login then has the policy on and expiration off (CT0, #1791). The server keeps the create as it keeps `ALTER
-LOGIN … HASHED`: the value, never the password. A server audit's
+the login then has the policy on and expiration off (CT0, #1791). The
+server keeps the create as it keeps `ALTER LOGIN … HASHED`: the value, never
+the password. A server audit's
 `BATCH_COMPLETED_GROUP` keeps the last half of the value's hex digits, also
 for a create that fails (`../design/02-mssql-privileges.md` §6.1, CT1 and
 CT3). A login that exists is refused, `15025`. The same run-as login may
@@ -896,16 +897,21 @@ each database's collation how its users and roles compare. The tool matches
 as on PostgreSQL and MySQL (§7.2, §7.3). A declared role is matched by
 `upper()`, and each statement names it in the server's spelling. A declared
 role that matches two roles, possible only under a case-sensitive collation,
-is refused at plan time, exit 5, and the message names both. The login is
-created as the config writes it.
+is refused at plan time, exit 5, and the message names both. So is a login
+that holds two roles whose names differ only in case, in one database, as on
+the other products. The login is created as the config writes it.
 
 **The policy flags.** `CHECK_POLICY` and `CHECK_EXPIRATION` are a declared
 attribute, by default policy on and expiration off, as `CREATE LOGIN` sets
-them. The run sets them after the create, and compares them on every
-declared login, as any attribute (§4). While UC-1's `policy_flags` record is
-held for a login, the plan leaves its flags alone: a rotation turned the
-policy off on purpose. A run that stops after the create converges on the
-next.
+them. The create sends the declared flags in its own statement, which the
+server takes with a `HASHED` value (`18_user_apply_probe.py`, CT0), so a new
+login never has the policy off. On a login that exists they are compared on
+every run, as any attribute (§4), and a difference is an `attribute` step.
+That holds for a login whose entry sets neither flag: its flags are compared
+with the defaults, so a login a DBA gave `CHECK_EXPIRATION = ON` by hand is
+turned back to off unless the config declares it on. While UC-1's
+`policy_flags` record is held for a login, the plan leaves its flags alone:
+a rotation turned the policy off on purpose.
 
 **An existing database user.** A user mapped to the login by SID counts as
 the login's user, whatever its name. A user of the login's name with another
@@ -914,7 +920,9 @@ SID, orphaned or another login's, refuses that database at plan time, exit
 
 **Default database and schema.** The create sets `DEFAULT_DATABASE` to the
 first database in `mssql.databases`, and each `create user` makes `dbo` the
-user's default schema. Neither is compared afterwards.
+user's default schema. Neither is compared afterwards. Without
+`mssql.databases`, the create sends no `DEFAULT_DATABASE`, and the login's
+default is the server's, `master`.
 
 **Direct privileges.** The permissions granted to the user in each listed
 database, except `CONNECT`. They are reported, and never changed.
@@ -945,7 +953,8 @@ it is granted. There is no default-role step.
 as `db_datareader` and `db_owner`. A fixed role that was granted by hand is
 reported.
 
-**The run-as login** needs `ALTER ANY LOGIN` to create the login. In each
+**The run-as login** needs `ALTER ANY LOGIN` to create the login, and to
+change the policy flags of one that exists. In each
 database it needs a user, `ALTER ANY USER` to create the account's user, and,
 for each declared role, `ALTER` on the role or `ALTER ANY ROLE`, to add a
 member or drop one. A fixed role, such as `db_datareader`, needs membership

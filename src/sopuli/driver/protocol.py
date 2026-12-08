@@ -223,18 +223,21 @@ ROLE_LOOKUP = "role_lookup"
 #: The session may create an account, which UC-4's `user apply` needs for an
 #: account the target does not have. Oracle: ``CREATE USER`` in
 #: ``SESSION_PRIVS``, held directly or through a role. PostgreSQL:
-#: ``CREATEROLE`` on ``current_user``.
+#: ``CREATEROLE`` on ``current_user``. MySQL: ``CREATE USER`` in ``SHOW
+#: GRANTS``, held directly or through an active role.
 ACCOUNT_CREATION = "account_creation"
 
 #: The session may grant and revoke any role. Oracle: ``GRANT ANY ROLE`` in
-#: ``SESSION_PRIVS``. Without it, `user apply` needs ``ADMIN OPTION`` on each
-#: role it grants or revokes, which is read per role at plan time (UC-4 §7.1).
-#: PostgreSQL never reports it, so ``ADMIN OPTION`` is always read (UC-4 §7.2).
+#: ``SESSION_PRIVS``. MySQL: ``ROLE_ADMIN`` in ``SHOW GRANTS``. Without it,
+#: `user apply` needs ``ADMIN OPTION`` on each role it grants or revokes, which
+#: is read per role at plan time (UC-4 §7.1, §7.3). PostgreSQL never reports
+#: it, so ``ADMIN OPTION`` is always read (UC-4 §7.2).
 ROLE_ADMIN = "role_admin"
 
 #: The session may change another account, which UC-4's `user apply` needs for
 #: an existing account's default roles and attributes. Oracle: ``ALTER USER``
-#: in ``SESSION_PRIVS``, held directly or through a role.
+#: in ``SESSION_PRIVS``, held directly or through a role. MySQL: ``CREATE
+#: USER``, which ``SET DEFAULT ROLE`` on another account needs (UC-4 §7.3).
 ACCOUNT_ALTERATION = "account_alteration"
 
 #: Every capability P1 names. ``tests/driver/test_protocol.py`` checks this
@@ -1860,6 +1863,7 @@ class Provisioner(Protocol):
         revokes: frozenset[str] = frozenset(),
         create: str | None = None,
         account: str | None = None,
+        declared: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         """What the target lacks for the run, one name each, such as
         ``"role ACME_APP_ROLE"``, ``"role ACME_APP_ROLE: no ADMIN OPTION"``,
@@ -1872,7 +1876,10 @@ class Provisioner(Protocol):
         cannot succeed, and it is named. ``account`` is the existing account
         the run would change, for a product that refuses some existing ones:
         on PostgreSQL a role with members is a group role, not an account
-        (UC-4 §7.2). Oracle ignores it. An empty tuple means the target can be
+        (UC-4 §7.2). Oracle ignores it. ``declared`` is every account the
+        config declares on this target, as ``user@host`` on MySQL: there a
+        create is refused where the user exists at a host none of them names
+        (UC-4 §7.3). Oracle and PostgreSQL ignore it. An empty tuple means the target can be
         provisioned. The command turns a non-empty one into exit 5
         (invariant 4).
         """

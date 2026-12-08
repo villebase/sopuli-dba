@@ -778,7 +778,15 @@ already holds, is enough for `SET DEFAULT ROLE` on another account, and an
 account without it is refused. Without the right to a role, a grant or a
 revoke of it is refused with `1227`. A grant of a role that does not exist
 gets the same answer. A grant of a role already held, and a revoke of one not held, succeed and
-change nothing (UA3, UA4).
+change nothing (UA3, UA4). So the plan reads each declared role first, and
+names one the server does not have at plan time, exit 5. The run plans as
+the run-as account, which therefore needs the reads the tool account has, and
+`SELECT` on `mysql.default_roles` (`../design/02-mysql-privileges.md` §9).
+
+**Also refused at plan time**, exit 5: a declared role with a global
+privilege, which guardrail check 9 refuses, since the account would gain it;
+and a create whose user part is longer than 32 characters, the longest the
+server keeps.
 
 ### 7.4 MariaDB
 

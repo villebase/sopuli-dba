@@ -20,6 +20,8 @@ from sopuli.driver.mysql_family.accounts import CURRENT_USER
 from sopuli.driver.mysql_family.connection import UnencryptedSessionError, require_tls
 from sopuli.driver.mysql_family.encryption import TLS_VERSION
 from sopuli.driver.protocol import (
+    ACCOUNT_ALTERATION,
+    ACCOUNT_CREATION,
     ACCOUNT_UNLOCK,
     EXPIRE_ON_RESET,
     EXPIRE_PASSWORD,
@@ -27,6 +29,7 @@ from sopuli.driver.protocol import (
     PASSWORD_EXPIRE,
     PASSWORD_ROLLOVER,
     PASSWORD_SET,
+    ROLE_ADMIN,
     ROLE_LOOKUP,
     ROLLOVER_FINISH,
     AccountAttributes,
@@ -103,7 +106,7 @@ class _Cursor:
         if not self._last.startswith("show grants"):
             # Guardrail 9's grant-table reads: nothing held.
             return []
-        return [("GRANT CREATE USER ON *.* TO `sopuli_admin`@`%`",)]
+        return [(line,) for line in self._connection.grants]
 
 
 class _Connection:
@@ -112,6 +115,8 @@ class _Connection:
         self.version = version
         self.closed = 0
         self.queries: list[str] = []
+        #: What `SHOW GRANTS` prints, as 8.4.13 prints it.
+        self.grants = ["GRANT CREATE USER ON *.* TO `sopuli_admin`@`%`"]
         #: `mysql.user` rows, and an error the read of them raises instead.
         self.accounts: list[tuple[Any, ...]] = []
         self.refuse: Exception | None = None
@@ -221,10 +226,36 @@ def test_the_server_can_look_up_a_role_whatever_its_rounds() -> None:
     session.connection.fail_rounds = session_module.pymysql.err.OperationalError(
         1193, "Unknown system variable 'caching_sha2_password_digest_rounds'"
     )
-    assert session.scope().capabilities == frozenset({ROLE_LOOKUP})
+    assert session.scope().capabilities == frozenset(
+        {ROLE_LOOKUP, ACCOUNT_CREATION, ACCOUNT_ALTERATION}
+    )
     with pytest.raises(UnsupportedCapabilityError, match=EXPIRE_PASSWORD):
         session.expire_password("acme_app@10.%")
     assert _altered(session) == []
+
+
+def test_create_user_lets_the_session_create_and_alter_accounts() -> None:
+    """UC-4 §7.3: CREATE USER creates an account and sets another account's
+    default roles (probe 14, UA3). Without ROLE_ADMIN, `user apply` reads
+    WITH ADMIN OPTION per role."""
+    scope = _session().scope()
+    assert scope.supports(ACCOUNT_CREATION)
+    assert scope.supports(ACCOUNT_ALTERATION)
+    assert not scope.supports(ROLE_ADMIN)
+
+
+def test_role_admin_is_read_from_the_active_grants() -> None:
+    session = _session()
+    session.connection.grants = [
+        "GRANT USAGE ON *.* TO `acme_dba`@`%`",
+        "GRANT ROLE_ADMIN ON *.* TO `acme_dba`@`%`",
+    ]
+    scope = session.scope()
+    assert scope.supports(ROLE_ADMIN)
+    assert not scope.supports(ACCOUNT_CREATION)
+    assert not scope.supports(ACCOUNT_ALTERATION)
+    # Plain SHOW GRANTS, which expands only the active roles.
+    assert "show grants" in session.connection.queries
 
 
 def test_accounts_matching_takes_exactly_one_rule() -> None:

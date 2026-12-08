@@ -476,6 +476,58 @@ def test_two_held_spellings_are_ambiguous_without_exact_spelling() -> None:
     assert findings == (Finding("AMBIGUOUS_ROLE", "ACME_APP_ROLE, acme_app_role"),)
 
 
+# ------------------------------------------------- a grant not yet default ---
+# MySQL: a granted role is not a default role until SET DEFAULT ROLE names it,
+# and a new account has none (UC-4 §7.3).
+
+
+def _mysql(**kw: object) -> Observed:
+    base: dict[str, object] = {
+        "roles": (RoleGrantState("acme_app_role@%", True),),
+        "maintained_roles": frozenset(),
+        "spelling_exact": False,
+        "grants_default": False,
+    }
+    base.update(kw)
+    return _observed(**base)
+
+
+def test_a_missing_account_gets_its_roles_as_default_roles_after_the_grants() -> None:
+    desired = _desired(roles=frozenset({"acme_app_role@%", "acme_read_role@%"}))
+    observed = _mysql(exists=False, roles=())
+    assert plan(desired, observed) == (
+        (
+            CREATE,
+            Action(ActionKind.GRANT, "ACME_APP_ROLE@%", None),
+            Action(ActionKind.GRANT, "ACME_READ_ROLE@%", None),
+            _default("ACME_APP_ROLE@%", "ACME_READ_ROLE@%"),
+        ),
+        (),
+    )
+
+
+def test_a_missing_account_with_no_roles_plans_no_default_role_step() -> None:
+    assert plan(_desired(roles=frozenset()), _mysql(exists=False, roles=())) == ((CREATE,), ())
+
+
+def test_a_new_grant_plans_a_valued_default_role_step_not_a_conditional_one() -> None:
+    """A grant is never default here, so the set after it is known now, with
+    the kept default roles in their held spelling."""
+    desired = _desired(roles=frozenset({"acme_app_role@%", "acme_read_role@%"}))
+    observed = _mysql(roles=(*_mysql().roles, RoleGrantState("hand_role@%", True)))
+    assert plan(desired, observed) == (
+        (
+            Action(ActionKind.GRANT, "ACME_READ_ROLE@%", None),
+            _default("ACME_APP_ROLE@%", "ACME_READ_ROLE@%", "hand_role@%"),
+        ),
+        (Finding("EXTRA_ROLE", "hand_role@%"),),
+    )
+
+
+def test_a_converged_account_plans_nothing_where_grants_are_not_default() -> None:
+    assert plan(_desired(roles=frozenset({"acme_app_role@%"})), _mysql()) == ((), ())
+
+
 def test_observed_requires_profile() -> None:
     names = {f.name for f in dataclasses.fields(Observed) if f.default is dataclasses.MISSING}
     assert "profile" in names

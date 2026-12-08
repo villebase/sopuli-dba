@@ -562,6 +562,7 @@ class PostgresSession(ClosesConnection):
         revokes: frozenset[str] = frozenset(),
         create: str | None = None,
         account: str | None = None,
+        declared: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         """What this cluster lacks for the run
         (:func:`~sopuli.driver.postgres.provisioning.missing`).
@@ -570,7 +571,9 @@ class PostgresSession(ClosesConnection):
         of that name is not a conflict, because :meth:`observe_account` finds
         it by ``upper()``, whether it can log in or not, and a role it finds
         is the account. ``account`` is the existing account, which a group
-        role's members refuse."""
+        role's members refuse. ``declared`` is ignored: a role name has no
+        host part."""
+        del declared
         createrole = self.scope().supports(ACCOUNT_CREATION)
         with self._cursor() as cursor:
             return provisioning.missing(

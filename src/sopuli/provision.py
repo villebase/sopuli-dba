@@ -45,7 +45,9 @@ Findings:
 
 A product without default roles, PostgreSQL, says so in
 :attr:`Observed.default_role_step`: the plan has no ``default_role`` step and
-no attribute step there.
+no attribute step there. A product where a granted role is not a default role
+until a statement names it, MySQL, says so in :attr:`Observed.grants_default`:
+the plan then names the default set after its grants, for a new account too.
 """
 
 from __future__ import annotations
@@ -176,6 +178,12 @@ class Observed:
     is another role (``AMBIGUOUS_ROLE``). ``False`` on PostgreSQL, where a
     declared role matches a held one by ``upper()`` alone, and the driver
     refuses a name that matches two roles (UC-4 §7.2)."""
+    grants_default: bool = True
+    """A role granted is a default role at once, as on Oracle, where a new
+    account's default is ``ALL``. ``False`` on MySQL, where a role is default
+    only once ``SET DEFAULT ROLE`` names it, and a new account has none (UC-4
+    §7.3). The plan then names the full default set after its grants, also
+    for an account it creates."""
 
 
 @dataclass(frozen=True)
@@ -237,7 +245,10 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
     wanted = {r.upper() for r in desired.roles}
     if not observed.exists:
         grants = tuple(Action(ActionKind.GRANT, r, None) for r in sorted(wanted))
-        return (Action(ActionKind.CREATE, "account", None), *grants), ()
+        made = (Action(ActionKind.CREATE, "account", None), *grants)
+        if observed.default_role_step and not observed.grants_default and wanted:
+            made += (Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=tuple(sorted(wanted))),)
+        return made, ()
 
     held, ambiguous = _merge_roles(desired, observed)
     maintained = {r.upper() for r in observed.maintained_roles}
@@ -285,7 +296,7 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
             observed,
             roles=(*observed.roles, *(RoleGrantState(r, False) for r in new_grants)),
         )
-        if roles is None:
+        if roles is None and observed.grants_default:
             actions.append(Action(ActionKind.DEFAULT_ROLE, "roles", None, conditional=True))
         else:
             actions.append(

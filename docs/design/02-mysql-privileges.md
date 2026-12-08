@@ -704,3 +704,43 @@ grants it its declared roles as the run-as account, never as the tool account
   answers a role the account may not grant. A grant of a role already held,
   and a revoke of one not held, succeed and change nothing. So the answer to a
   statement does not say what changed: a run reads the roles again (UA3, UA4).
+- The tool reads `CREATE USER` and `ROLE_ADMIN` from `SHOW GRANTS`, as the
+  `account_creation`, `account_alteration` and `role_admin` capabilities
+  (`00-principles.md` P1). Plain `SHOW GRANTS` expands only the active roles,
+  so it counts what a statement of the session can use. Without `ROLE_ADMIN`
+  it reads `WITH ADMIN OPTION` on each role from `mysql.role_edges`, which
+  counts a direct grant only, as on Oracle. The server also lets `SUPER`
+  grant any role. The tool does not count it, since it is deprecated:
+  a run-as account that relies on it is refused at plan time.
+- A revoke needs only the right to the role, also for a default role: the
+  server drops the default with the grant. A grant needs `CREATE USER` as
+  well, because the run then sets the default roles.
+- The run plans as the run-as account, so the run-as account needs the reads
+  §2.1 gives the tool account, and `SELECT` on `mysql.default_roles`: whether
+  a role is default decides whether the run sets the default roles. These
+  statements give them to a run-as account `acme_dba` at the tool host:
+
+  ```sql
+  GRANT SELECT (User, Host, plugin, account_locked, password_expired,
+                password_last_changed, password_lifetime,
+                Select_priv, Insert_priv, Update_priv, Delete_priv, Create_priv,
+                Drop_priv, Reload_priv, Shutdown_priv, Process_priv, File_priv,
+                Grant_priv, References_priv, Index_priv, Alter_priv, Show_db_priv,
+                Super_priv, Create_tmp_table_priv, Lock_tables_priv, Execute_priv,
+                Repl_slave_priv, Repl_client_priv, Create_view_priv, Show_view_priv,
+                Create_routine_priv, Alter_routine_priv, Create_user_priv, Event_priv,
+                Trigger_priv, Create_tablespace_priv, Create_role_priv, Drop_role_priv)
+    ON mysql.user TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.global_grants  TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.db             TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.tables_priv    TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.columns_priv   TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.procs_priv     TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.proxies_priv   TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.role_edges     TO 'acme_dba'@'192.0.2.10';
+  GRANT SELECT ON mysql.default_roles  TO 'acme_dba'@'192.0.2.10';
+  ```
+
+  The grant tables beyond `mysql.user` are for guardrail 9's check of each
+  declared role (§5). A read the server refuses, `1142` or `1143`, stops the
+  run at plan time, and its hint points here.

@@ -4,12 +4,14 @@ scripted cursor.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
 
 from sopuli.driver.mariadb import admin
 from sopuli.driver.mariadb.errors import RULES
+from sopuli.driver.mariadb.password import create_user
 from sopuli.driver.mariadb.provisioning import (
     ADMIN_OPTION,
     DEFAULT_ROLE,
@@ -29,6 +31,7 @@ from sopuli.driver.mysql import grants as grants_module
 from sopuli.driver.mysql_family.accounts import CURRENT_USER, Principal
 from sopuli.exit_codes import ExitCode
 from sopuli.provision import RoleGrantState
+from sopuli.secrets import Secret
 
 RUN_AS = ("acme_dba", "%")
 ALL_RIGHTS = RunAsRights(create_user=True, mysql_update=True)
@@ -381,6 +384,24 @@ def test_all_privileges_on_everything_is_every_right() -> None:
 # ------------------------------------------------------------ statements ---
 
 ACCOUNT = Principal("acme_app_user", "%")
+
+
+def test_the_create_carries_the_value_and_never_the_password() -> None:
+    secret = Secret("Acme-app-0001-xyz")
+
+    statement = create_user("acme_app_user", "%", "mysql_native_password", secret)
+
+    assert re.fullmatch(
+        r"CREATE USER `acme_app_user`@`%` IDENTIFIED VIA mysql_native_password "
+        r"USING '\*[0-9A-F]{40}'",
+        statement,
+    )
+    assert "Acme-app-0001-xyz" not in statement
+
+
+def test_a_create_with_another_plugin_is_refused() -> None:
+    with pytest.raises(ValueError, match="no account is created"):
+        create_user("acme_app_user", "%", "unix_socket", Secret("Acme-app-0001-xyz"))
 
 
 def test_the_role_statements_quote_each_name() -> None:

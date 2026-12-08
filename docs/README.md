@@ -1647,8 +1647,8 @@ roles, and set the attributes an account gets at creation.
 [UC-4](use-cases/uc-04-user-provisioning.md) specifies it as `user apply`, on
 Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. **UC-4 is built on Oracle,
 for application accounts (#1748) and personal accounts (#1749), and on
-PostgreSQL, for application accounts (#1763)**, and not on another product
-(open: #1742). The build goes on with PostgreSQL's personal accounts (#1764).
+PostgreSQL, for application accounts (#1763) and personal accounts (#1764)**,
+and not on another product (open: #1742).
 
 UC-4 answers what UC-1 left to it. `creds apply` still creates no account
 (Q8); `user apply` does, as the run-as account, never as the service account.

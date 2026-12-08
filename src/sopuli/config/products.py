@@ -560,8 +560,8 @@ def refuse_oracle_attributes(
 #: application accounts there (UC-4 §1, #1748, #1763).
 APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL})
 
-#: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749).
-PERSONAL_ROLES = frozenset({ORACLE})
+#: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764).
+PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL})
 
 
 def refuse_roles(
@@ -596,7 +596,8 @@ def refuse_roles(
 
 
 def check_personal_oracle_attributes(config: Config) -> None:
-    """A `personal_accounts:` rule's `oracle:` attributes and `roles` reach Oracle only.
+    """A `personal_accounts:` rule's `oracle:` attributes reach Oracle only, and
+    its `roles` reach :data:`PERSONAL_ROLES` only.
 
     Personal accounts never become bindings, so :mod:`sopuli.config.bindings`
     does not see them. Run after references are resolved, so the rule's

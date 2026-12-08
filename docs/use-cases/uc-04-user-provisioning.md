@@ -10,10 +10,9 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle, for application and personal accounts, and on PostgreSQL, for
-application accounts, and not built on any other product.** The build goes on
-with PostgreSQL's personal accounts (#1764). On MySQL, MariaDB and SQL Server
-UC-4 is specified only, and has no build issue. The umbrella issue is #1742.
+Oracle and PostgreSQL, for application and personal accounts, and not built on
+any other product.** On MySQL, MariaDB and SQL Server UC-4 is specified only,
+and has no build issue. The umbrella issue is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -28,7 +27,7 @@ The parts are these:
 | The planner for a product without default roles | built, in run schema 1.115 (#1761) |
 | The PostgreSQL statements and reads | built (#1762) |
 | `user apply` for application accounts on PostgreSQL | built (#1763) |
-| `user apply` for personal accounts on PostgreSQL | not built (#1764) |
+| `user apply` for personal accounts on PostgreSQL | built (#1764) |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -122,10 +121,10 @@ The existing entries gain keys. There is no third kind of account.
 The example below declares one application account and two personal accounts.
 The Oracle keys are built (#1744). PostgreSQL has no keys of its own in this
 version (§7.2), and the other products' keys are not built. `roles`
-and `roles_exact` load on an application entry that binds Oracle or
-PostgreSQL targets (#1763), and on a `personal_accounts:` entry that binds
-Oracle targets, until each product's build lifts that: an entry that binds
-another product's target is refused when the file loads, exit 9. An override
+and `roles_exact` load on an application entry or a `personal_accounts:` entry
+that binds Oracle or PostgreSQL targets (#1763, #1764), until each other
+product's build lifts that: an entry that binds another product's target is
+refused when the file loads, exit 9. An override
 may not empty `roles`.
 
 ```yaml
@@ -450,7 +449,7 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
+| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle or `42710` on PostgreSQL, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
 | the create, after the delivery, and a read of the account finds it missing | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
 | the create, after the delivery, and a read of the account finds it | the account, with its owner holding its password: the create took effect. The token is handed over and the record written | grants the roles, and does not touch the password |
 | the create, after the delivery, and the account cannot be read: the session is gone, the read fails, or the run was interrupted once the statement was out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
@@ -493,9 +492,8 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1 is built, for application and personal accounts. §7.2 is built for
-application accounts (#1763), and for personal accounts it is specified and
-not built (#1764). Everything else below is specified and not built. What a
+§7.1 and §7.2 are built, for application and personal accounts. Everything
+else below is specified and not built. What a
 product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.

@@ -6982,9 +6982,9 @@ def user_apply_command(
     never changes an existing account's password and never writes the
     vault's credentials.
 
-    On PostgreSQL it creates an application account as a `LOGIN` role, with
+    On PostgreSQL it creates an account as a `LOGIN` role, in lower case, with
     no tablespace or profile, and grants each declared role inherited, as it
-    has no default roles. A personal account there is not built yet.
+    has no default roles.
 
     It connects as the account `run_as:` or `--as` names. On Oracle that needs
     `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
@@ -7433,7 +7433,8 @@ def _open_personal_handover(
     backends and no manager.
 
     A backend that takes the name the database stores is asked again on
-    that name, which on Oracle is the upper-case spelling the create gives.
+    that name, the spelling the create gives: upper case on Oracle, and lower
+    case on PostgreSQL (:func:`~sopuli.user_apply.created_name`).
     """
     targets = list(handing.targets.values())
     backends = _delivery_backends(
@@ -7444,8 +7445,8 @@ def _open_personal_handover(
         account=handing.account,
         onepassword_token=handing.onepassword_token,
     )
-    stored = handing.account.upper()
     for name, backend in backends.items():
+        stored = user_apply.created_name(handing.account, handing.targets[name].target.type)
         if backend.stored_name and stored != handing.account:
             backend.preflight(account=stored, target=name)
     manager = _reset_lock_manager(run, config, selection, command="user apply")
@@ -7504,8 +7505,13 @@ def _personal_creator(config: Config, handing: _PersonalHandover) -> user_apply.
                 one.policy,
                 limit=one.limit,
                 target=target,
-                # Oracle stores the name the create gives in upper case.
-                account=account.upper() if backend.stored_name else account,
+                # The database stores the name in the spelling the create
+                # gives it.
+                account=(
+                    user_apply.created_name(account, target.target.type)
+                    if backend.stored_name
+                    else account
+                ),
                 backend=backend,
                 ddl=ddl,
                 on_delivered=made.append,

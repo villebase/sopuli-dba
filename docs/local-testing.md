@@ -4488,6 +4488,42 @@ nothing changed
 `delivery.method: manual` is refused for a create, exit 9: a new account's
 first password is never shown to the DBA.
 
+On PostgreSQL the same entry goes in `user-apply-pg.yaml` in place of the
+application, with the same `delivery:` and `reset_records:`. The run-as role
+of §*On PostgreSQL* creates the account:
+
+```
+$ sopuli --config user-apply-personal-pg.yaml user apply --account dev_alpha
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT    TARGET  INTENT         SECRET
+dev_alpha  pg-dev  create, grant  -
+
+ACCOUNT    TARGET  STEP
+dev_alpha  pg-dev  create the account with a new password, delivered by `vault_wrapped`
+dev_alpha  pg-dev  grant ACME_READ_ROLE
+
+ACCOUNT    TARGET  STATE    DETAIL
+dev_alpha  pg-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted ACME_READ_ROLE
+
+1 of 1 accounts changed
+
+1 note:
+  pg-dev: a password was sent over a connection that is not encrypted: set `postgres.sslmode` to verify-full, and give the server a certificate (`ssl = on`)
+
+hand this to dev_alpha for pg-dev; it unwraps once:
+
+    <TOKEN>
+
+It stops working at 2026-12-08T06:39:47.437454Z, and the first unwrap is the
+last. Do not unwrap it to check -- that spends the person's one read, and
+them finding it spent is the only warning either of you gets.
+```
+
+The role is created in lower case, so the owner logs in as `dev_alpha` with
+the unwrapped password, from `psql` or any client. `account list` shows the
+record, and a second run is `IN_SYNC`, as on Oracle.
+
 ---
 
 ## 10. Refusals worth seeing once

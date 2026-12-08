@@ -18,6 +18,7 @@ from click.testing import CliRunner, Result
 from jsonschema import Draft202012Validator
 
 from conftest import WriteConfig
+from sopuli import user_apply
 from sopuli.cli import cli
 from sopuli.clock import utc_now
 from sopuli.config.model import ResetRecords
@@ -1099,3 +1100,99 @@ def test_ora_01920_with_no_account_logs_in_nowhere(
     assert "created by another actor" not in result.output
     assert TOKEN not in result.output
     assert personal["journal"].read(record_at()) is None
+
+
+# ------------------------------------------------------ PostgreSQL, #1764 ---
+
+#: The target is a PostgreSQL cluster, under the same name, so the fixtures
+#: serve it (UC-4 §7.2).
+POSTGRES = JOURNALLED.replace(
+    "    type: oracle\n    environment: dev\n    dsn: db-alpha.example.com:1521/ALPHA\n",
+    "    type: postgresql\n    environment: dev\n    dsn: db-alpha.example.com:5432\n"
+    "    postgres: { database: acme }\n",
+)
+
+
+def pg_record_at(account: str = ACCOUNT) -> str:
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    return record_path(records, target=TARGET, account=account, product="postgresql")
+
+
+def test_a_postgresql_personal_account_is_created(write_config: WriteConfig, personal: Any) -> None:
+    """UC-4 §5.2 on PostgreSQL: deliver, create, grant, record, in that order."""
+    assert "type: postgresql" in POSTGRES
+
+    result = apply(write_config, "--account", ACCOUNT, config=POSTGRES)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"], row["delivered"]) == ("CREATED", True, "vault_wrapped")
+    assert personal["events"] == ["deliver", "create", "grant"]
+    assert personal["journal"].read(pg_record_at()) is not None
+
+
+def test_a_postgresql_create_another_actor_beat_hands_nothing_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """`42710` is PostgreSQL's answer to a `CREATE ROLE` whose name a role
+    has: with a read that finds the account, another actor created it after
+    the read under the lock, as ORA-01920 says on Oracle (UC-4 §6)."""
+    beaten = DriverError('42710: role "dev_alpha" already exists', code="42710")
+    beaten.password_sent = True
+    personal["session"].create_error = beaten
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", ACCOUNT, config=POSTGRES)
+
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "delivered" not in row
+    assert "42710" in row["error"]["message"]
+    assert "does not hold its password" in row["error"]["hint"]
+    assert TOKEN not in result.output
+    assert personal["journal"].read(pg_record_at()) is None
+
+
+def test_ora_01920_is_not_postgresqls_name_conflict(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Each product's own code: on PostgreSQL an ORA- code says nothing about
+    another actor, so a create that took effect is settled by the read."""
+    other = DriverError("ORA-01920: not this product's code", code="ORA-01920")
+    other.password_sent = True
+    personal["session"].create_error = other
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", ACCOUNT, config=POSTGRES)
+
+    (row,) = rows(result)
+    assert row["delivered"] == "vault_wrapped"
+    assert "does not hold its password" not in row["error"]["hint"]
+    assert personal["journal"].read(pg_record_at()) is not None
+
+
+@pytest.mark.parametrize(("config", "stored"), [(JOURNALLED, "DEV_ALPHA"), (POSTGRES, "dev_alpha")])
+def test_a_store_that_keeps_the_database_name_gets_the_created_spelling(
+    write_config: WriteConfig, personal: Any, config: str, stored: str
+) -> None:
+    """`vault_path` writes under the name the database stores: upper case on
+    Oracle, and lower case on PostgreSQL, where the create gives it (#1759)."""
+    personal["backend"].stored_name = True
+
+    result = apply(write_config, "--account", ACCOUNT, config=config)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert [account for account, _ in personal["backend"].delivered] == [stored]
+
+
+@pytest.mark.parametrize(
+    ("product", "spelled"),
+    [
+        ("oracle", "DEV_ÄLPHA"),
+        ("postgresql", "dev_Älpha"),
+        ("mysql", "Dev_Älpha"),
+    ],
+)
+def test_created_name_folds_as_the_product_does(product: str, spelled: str) -> None:
+    """PostgreSQL folds `A` to `Z` only, as the driver creates the role."""
+    assert user_apply.created_name("Dev_Älpha", product) == spelled

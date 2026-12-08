@@ -376,17 +376,29 @@ def test_roles_are_refused_on_a_mysql_binding() -> None:
     assert "Oracle and PostgreSQL only" in message
 
 
-def test_a_personal_rules_roles_are_refused_on_a_postgresql_target() -> None:
-    message = refused(
+def test_a_personal_rules_roles_load_on_a_postgresql_target() -> None:
+    config = build_config(
         document(
             targets=[CLUSTER],
             personal_accounts=[{"accounts": ["dev_alpha"], "roles": ["acme_read_role"]}],
         )
     )
 
+    assert config.personal_accounts[0].roles == ("acme_read_role",)
+
+
+def test_a_personal_rules_roles_are_refused_on_a_mysql_target() -> None:
+    server = {"name": "my-dev", "type": "mysql", "dsn": "my-dev.example.com:3306"}
+    message = refused(
+        document(
+            targets=[{**server, "vault": "vault-dev"}],
+            personal_accounts=[{"accounts": ["dev_alpha@%"], "roles": ["acme_read_role"]}],
+        )
+    )
+
     assert "personal_accounts[0].roles" in message
-    assert "'pg-dev'" in message
-    assert "Oracle only" in message
+    assert "'my-dev'" in message
+    assert "Oracle and PostgreSQL only" in message
 
 
 def test_an_override_roles_load_on_a_postgresql_target() -> None:

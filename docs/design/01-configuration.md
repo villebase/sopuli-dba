@@ -969,10 +969,13 @@ attributes and no `container_clause`, and an override's `oracle:` block takes
 `container_clause` only.
 
 The three attributes are refused when the file loads if the entry binds a target
-of another product, as `container_clause` is. So are `roles` and `roles_exact`,
-and an override's `roles` that matches such a target: role names are compared by
-`upper()`, and the role names of PostgreSQL, MySQL and MariaDB are case-sensitive.
-A product's keys load once its `user apply` is built. An override may not set
+of another product, as `container_clause` is. `roles` and `roles_exact` load on
+Oracle and PostgreSQL targets, where `user apply` is built for both kinds of
+entry. On a MySQL, MariaDB or SQL Server target they are refused when the file
+loads, and so is an override's `roles` that matches such a target: role names
+are compared by `upper()`, and those products have no rule yet for two names
+that differ only in case (PostgreSQL's is UC-4 §7.2). A product's keys load
+once its `user apply` is built. An override may not set
 `roles: []`, because the entry's `roles_exact` would then revoke every role.
 The inline form takes `roles` and `roles_exact` at the top level.
 `config validate` does not check that a role or a tablespace exists: `user apply`

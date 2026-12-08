@@ -242,7 +242,8 @@ def test_roles_exact_keeps_a_mandatory_role_on_mysql_live(
         )
     finally:
         with estate.live.connect() as admin, admin.cursor() as cursor:
-            cursor.execute("set global mandatory_roles = %s", (saved,))
+            # NULL is not a value SET GLOBAL takes; the empty list is the default.
+            cursor.execute("set global mandatory_roles = %s", (saved or "",))
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
     (row,) = loaded(result)["results"]

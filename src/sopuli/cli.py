@@ -6994,10 +6994,11 @@ def user_apply_command(
     It connects as the account `run_as:` or `--as` names. On Oracle that needs
     `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
     each role; on PostgreSQL, `CREATEROLE` without superuser, and `ADMIN
-    OPTION` on each role; on MySQL, `CREATE USER` without `SYSTEM_USER`, and
-    `WITH ADMIN OPTION` on each role or `ROLE_ADMIN`. Before anything
-    changes, the command reads every account on every target and refuses the
-    whole run, exit 5, where a target
+    OPTION` on each role; on MySQL, `CREATE USER`, and `WITH ADMIN OPTION` on
+    each role or `ROLE_ADMIN`. A PostgreSQL superuser, and a MySQL account
+    that can use `SYSTEM_USER`, are refused with exit 9 before any account is
+    read. Before anything changes, the command reads every account on every
+    target and refuses the whole run, exit 5, where a target
     lacks a declared role, profile or tablespace, the run-as account lacks a
     right, or a target is of another product. An account to create with no
     `current` in the vault is refused, exit 1: seed it with `creds generate

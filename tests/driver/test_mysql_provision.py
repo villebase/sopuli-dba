@@ -9,19 +9,25 @@ from typing import Any
 import pytest
 
 from sopuli.driver.mysql import admin
+from sopuli.driver.mysql.password import caching_sha2_hash
 from sopuli.driver.mysql.provisioning import (
     ADMIN_OPTION,
     DEFAULT_ROLES,
     SAME_NAME,
     SAME_USER,
     MandatoryRoleDeclaredError,
+    create_user,
+    grant_role,
     missing,
     observe,
+    revoke_role,
+    set_default_roles,
 )
 from sopuli.driver.mysql.roles import MEMBERS
-from sopuli.driver.mysql_family.accounts import CURRENT_USER
+from sopuli.driver.mysql_family.accounts import CURRENT_USER, Principal
 from sopuli.exit_codes import ExitCode
 from sopuli.provision import RoleGrantState
+from sopuli.secrets import Secret
 
 RUN_AS = ("acme_dba", "%")
 
@@ -303,3 +309,45 @@ def test_a_tablespace_is_named() -> None:
     assert _missing({}, tablespaces={"acme_data"}) == (
         "tablespace acme_data: user apply sets none on MySQL",
     )
+
+
+# ------------------------------------------------------------ statements ---
+
+APP = Principal("acme_app_user", "10.%")
+READ = Principal("acme_read_role", "%")
+
+
+def test_the_create_carries_only_the_hash_as_a_hex_literal() -> None:
+    """Invariant 15: a hex literal always parses, so the statement history
+    never keeps it as sent with a password in it (probe 14, UA1)."""
+    stored = caching_sha2_hash(Secret("Acme-Create-pw1"), 5000, salt=b"A" * 20)
+
+    statement = create_user(APP, stored)
+
+    assert statement == (
+        "CREATE USER `acme_app_user`@`10.%` IDENTIFIED WITH caching_sha2_password "
+        f"AS 0x{stored.hex()}"
+    )
+    assert "Acme-Create-pw1" not in statement
+    assert Secret("Acme-Create-pw1").reveal().encode().hex() not in statement
+
+
+def test_the_create_refuses_anything_but_a_hash() -> None:
+    with pytest.raises(ValueError, match="not a caching_sha2_password hash"):
+        create_user(APP, b"Acme-Create-pw1")
+
+
+def test_the_role_statements_name_each_part_between_backquotes() -> None:
+    odd = Principal("acme`role", "%")
+    assert grant_role(READ, APP) == "GRANT `acme_read_role`@`%` TO `acme_app_user`@`10.%`"
+    assert revoke_role(odd, APP) == "REVOKE `acme``role`@`%` FROM `acme_app_user`@`10.%`"
+    assert set_default_roles([READ, odd], APP) == (
+        "SET DEFAULT ROLE `acme_read_role`@`%`, `acme``role`@`%` TO `acme_app_user`@`10.%`"
+    )
+
+
+def test_a_default_role_statement_names_at_least_one_role() -> None:
+    """``SET DEFAULT ROLE NONE`` would drop every default; the planner never
+    asks for an empty set."""
+    with pytest.raises(ValueError, match="at least one role"):
+        set_default_roles([], APP)

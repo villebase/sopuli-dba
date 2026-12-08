@@ -27,7 +27,7 @@ from sopuli.driver.protocol import (
     DriverError,
 )
 from sopuli.exit_codes import ExitCode
-from sopuli.provision import RoleGrantState
+from sopuli.provision import ActionKind, Desired, RoleGrantState, plan
 from sopuli.secrets import Secret
 
 pymysql = pytest.importorskip("pymysql")
@@ -224,3 +224,198 @@ def test_a_run_as_account_that_cannot_read_default_roles_is_told_which_grants(
         estate.session.observe_account(f"{n['app']}@%")
     assert caught.value.code == "1142"
     assert "section 9" in str(caught.value.hint)
+
+
+# ----------------------------------------------------------- the statements ---
+
+
+def _desired(*roles: str, exact: bool = False) -> Desired:
+    return Desired(
+        roles=frozenset(roles),
+        exact=exact,
+        profile=None,
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+    )
+
+
+def _run(estate: Estate, account: str, desired: Desired, secret: Secret) -> list[bool]:
+    """Plan ``account`` and run every step, as `user apply` does."""
+    actions, _ = plan(desired, estate.session.observe_account(account))
+    went = []
+    for action in actions:
+        if action.kind is ActionKind.CREATE:
+            estate.session.create_account(account, secret, desired)
+            went.append(True)
+        else:
+            went.append(estate.session.apply_action(account, action, desired))
+    return went
+
+
+def test_a_created_account_converges_logs_in_and_a_second_plan_is_empty(
+    estate: Estate,
+) -> None:
+    """Create, grant, set the default roles; then nothing to do (invariant 9).
+    The account is created as the config writes it, and its default role is
+    named in the server's spelling though declared in upper case."""
+    n = estate.names
+    app = f"{n['app']}@%"
+    password = f"Acme-Create-{uuid.uuid4().hex[:12]}"
+    desired = _desired(f"{n['r1'].upper()}@%")
+
+    assert _run(estate, app, desired, Secret(password)) == [True, True, True]
+
+    seen = estate.session.observe_account(app)
+    assert seen.roles == (RoleGrantState(f"{n['r1']}@%", True),)
+    assert plan(desired, seen) == ((), ())
+    estate.live.connect_as(n["app"], password).close()
+
+
+def test_with_every_role_active_at_login_the_default_roles_are_still_set(
+    estate: Estate,
+) -> None:
+    """UC-4 §7.3: the tool sets them anyway, so the account stays set up if
+    the variable is turned off, and a second run is in sync."""
+    n = estate.names
+    app = f"{n['app']}@%"
+    with estate.live.connect() as admin, admin.cursor() as cursor:
+        cursor.execute("select @@global.activate_all_roles_on_login")
+        (saved,) = cursor.fetchone()
+    estate.admin("set global activate_all_roles_on_login = ON")
+    try:
+        desired = _desired(f"{n['r1']}@%")
+        _run(estate, app, desired, Secret("Acme-Active-pw1"))
+        seen = estate.session.observe_account(app)
+    finally:
+        estate.admin(f"set global activate_all_roles_on_login = {int(saved)}")
+    assert seen.roles == (RoleGrantState(f"{n['r1']}@%", True),)
+    assert plan(desired, seen) == ((), ())
+
+
+def test_exact_revokes_a_hand_granted_role_and_a_second_revoke_sends_nothing(
+    estate: Estate,
+) -> None:
+    n = estate.names
+    app = f"{n['app']}@%"
+    estate.admin(
+        f"create user `{n['app']}`@`%` identified by 'Acme-pw1'",
+        f"grant `{n['r1']}`@`%` to `{n['app']}`@`%`",
+        f"set default role `{n['r1']}`@`%` to `{n['app']}`@`%`",
+        f"grant `{n['r1']}`@`%` to `{n['runas']}`@`%` with admin option",
+    )
+    actions, _ = plan(_desired(exact=True), estate.session.observe_account(app))
+    (revoke,) = actions
+
+    assert estate.session.apply_action(app, revoke, _desired(exact=True)) is True
+    assert estate.session.observe_account(app).roles == ()
+    assert estate.session.apply_action(app, revoke, _desired(exact=True)) is False
+
+
+def test_a_kept_default_role_is_named_as_held_beside_a_role_differing_in_case(
+    estate: Estate,
+) -> None:
+    """#1781: a kept role is named as the account holds it, not looked up by
+    upper(), which would find its twin too and fail after the grant went."""
+    n = estate.names
+    app = f"{n['app']}@%"
+    kept, twin = f"{n['r2']}_k", f"{n['r2'].upper()}_K"
+    estate.admin(
+        f"create role `{kept}`@`%`, `{twin}`@`%`",
+        f"create user `{n['app']}`@`%` identified by 'Acme-pw1'",
+        f"grant `{kept}`@`%` to `{n['app']}`@`%`",
+        f"set default role `{kept}`@`%` to `{n['app']}`@`%`",
+    )
+    try:
+        desired = _desired(f"{n['r1']}@%")
+        assert _run(estate, app, desired, Secret("Acme-Kept-pw1")) == [True, True]
+        seen = estate.session.observe_account(app)
+    finally:
+        estate.admin(f"drop role `{kept}`@`%`, `{twin}`@`%`")
+    assert seen.roles == (
+        RoleGrantState(f"{n['r1']}@%", True),
+        RoleGrantState(f"{kept}@%", True),
+    )
+
+
+def test_a_grant_without_the_right_to_the_role_names_the_run_as_account(
+    estate: Estate,
+) -> None:
+    """The run-as account holds r2 without WITH ADMIN OPTION: 1227, with
+    user apply's hint rather than the tool account's."""
+    n = estate.names
+    app = f"{n['app']}@%"
+    estate.admin(f"create user `{n['app']}`@`%` identified by 'Acme-pw1'")
+    desired = _desired(f"{n['r2']}@%")
+    actions, _ = plan(desired, estate.session.observe_account(app))
+    grant = next(a for a in actions if a.kind is ActionKind.GRANT)
+    with pytest.raises(DriverError) as caught:
+        estate.session.apply_action(app, grant, desired)
+    assert caught.value.code == "1227"
+    assert "run-as account lacks the right to the role" in str(caught.value.hint)
+
+
+def test_a_create_reaches_no_log_with_the_password_and_logs_in(estate: Estate) -> None:
+    """Invariant 15 for the create. With the general log on, written to a
+    table, and the long statement history on, the run-as account creates the
+    account. Both hold the statement, and neither holds the password."""
+    n = estate.names
+    password = f"Acme-Leak-{uuid.uuid4().hex[:12]}"
+    consumer = (
+        "select enabled from performance_schema.setup_consumers "
+        "where name = 'events_statements_history_long'"
+    )
+    with estate.live.connect() as admin, admin.cursor() as cursor:
+        cursor.execute("select @@global.log_output, @@global.general_log")
+        log_output, general_log = cursor.fetchone()
+        cursor.execute(consumer)
+        (enabled,) = cursor.fetchone()
+    estate.admin(
+        "set global log_output = 'TABLE'",
+        "set global general_log = 'ON'",
+        "update performance_schema.setup_consumers set enabled = 'YES' "
+        "where name = 'events_statements_history_long'",
+    )
+    try:
+        estate.session.create_account(f"{n['app']}@%", Secret(password), _desired())
+        with estate.live.connect() as admin, admin.cursor() as cursor:
+            cursor.execute(
+                "select convert(argument using utf8mb4) from mysql.general_log "
+                "where convert(argument using utf8mb4) like %s",
+                (f"%{n['app']}%",),
+            )
+            logged = [row[0] for row in cursor.fetchall()]
+            cursor.execute(
+                "select sql_text from performance_schema.events_statements_history_long "
+                "where sql_text like %s",
+                (f"%{n['app']}%",),
+            )
+            history = [row[0] for row in cursor.fetchall()]
+    finally:
+        with estate.live.connect() as admin, admin.cursor() as cursor:
+            cursor.execute("set global general_log = 'OFF'")
+            cursor.execute("truncate table mysql.general_log")
+            cursor.execute("set global log_output = %s", (log_output,))
+            cursor.execute("set global general_log = %s", (general_log,))
+            cursor.execute(
+                "update performance_schema.setup_consumers set enabled = %s "
+                "where name = 'events_statements_history_long'",
+                (enabled,),
+            )
+
+    assert any("CREATE USER" in line for line in logged), "the log saw the statement"
+    assert any("CREATE USER" in line for line in history), "the history saw it"
+    assert not any(password in line for line in [*logged, *history])
+    estate.live.connect_as(n["app"], password).close()
+
+
+def test_a_create_of_a_name_that_exists_keeps_the_servers_code(estate: Estate) -> None:
+    """Another actor created it after the plan read: 1396, the code #1777
+    reads as a create someone beat (probe 14, UA4)."""
+    n = estate.names
+    estate.admin(f"create user `{n['app']}`@`%` identified by 'Acme-pw1'")
+    with pytest.raises(DriverError) as caught:
+        estate.session.create_account(f"{n['app']}@%", Secret("Acme-Beat-pw1"), _desired())
+    assert caught.value.code == "1396"
+    assert caught.value.password_sent is True
+    assert "0x" not in str(caught.value)

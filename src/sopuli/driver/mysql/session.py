@@ -19,8 +19,11 @@ password, suspends an account and expires a password. For UC-5 it surveys
 every account and every privilege, for `report accounts` and `report
 privileges`. For UC-3's `sql run` it runs one statement in a guarded
 transaction (:class:`~sopuli.driver.mysql_family.statement_run.StatementRunning`).
+For UC-4 it reads an account, checks what the run-as account may do, creates
+an account and grants, revokes and sets default roles
+(:mod:`~sopuli.driver.mysql.provisioning`), as a ``Provisioner``.
 The registry lists `doctor`, the `creds` commands, every `account` command,
-the `report` commands and `sql run`.
+the `report` commands and `sql run`, and not yet `user apply`.
 :meth:`MysqlSession.apply_attributes`, which a policy's `account:` block needs,
 is never reached, because a capability check refuses the block first. If it
 is, it raises :class:`~sopuli.driver.protocol.InternalFaultError` without a
@@ -123,7 +126,7 @@ from sopuli.driver.registry import no_profiles_hint
 from sopuli.driver.survey import SurveyedAccount
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
-from sopuli.provision import Observed
+from sopuli.provision import Action, ActionKind, Desired, Observed, default_roles_after
 from sopuli.secrets import Secret
 from sopuli.sql.statement import Dialect
 
@@ -146,6 +149,20 @@ RUN_AS_GRANT_HINT = (
     "grant tables as the run-as account, which lacks SELECT on one of them. "
     "02-mysql-privileges.md section 9 lists the grants it needs"
 )
+
+#: The hints a role statement of `user apply` gets in place of the shared
+#: ones, which other commands meet too (``14_user_apply_probe.py``, UA3, UA4).
+_USER_APPLY_HINTS = {
+    "1227": (
+        "the run-as account lacks the right to the role: WITH ADMIN OPTION on it, or "
+        "ROLE_ADMIN. The server gives this answer too for a role that does not exist, "
+        "and for an account that holds SYSTEM_USER, which the run-as account must not hold"
+    ),
+    "3530": (
+        "SET DEFAULT ROLE named a role the account does not hold: it was revoked after "
+        "the plan read the account. Run `user apply` again"
+    ),
+}
 
 #: The hint for a `profile:` rule on a MySQL server, the registry's, so
 #: `account list`'s refusal with no connection says the same (#1598).
@@ -618,6 +635,13 @@ class MysqlSession(StatementRunning, ClosesConnection):
         """The ``ALTER USER`` that sets ``secret`` by its hash, with the
         server's own rounds. Built before the first statement of a change, so
         a refusal here changes nothing."""
+        return password_module.alter_user(
+            user, host, self._stored_hash(secret), retain=retain, expire=expire
+        )
+
+    def _stored_hash(self, secret: Secret) -> bytes:
+        """``secret``'s ``caching_sha2_password`` hash, with the server's own
+        rounds, for :meth:`_password_statement` and :meth:`create_account`."""
         try:
             # Read with the scope, and set only at server start, so the value
             # cannot change within the session.
@@ -642,13 +666,7 @@ class MysqlSession(StatementRunning, ClosesConnection):
                     "know what the server would store; set the variable to a multiple of 1000"
                 ),
             )
-        return password_module.alter_user(
-            user,
-            host,
-            password_module.caching_sha2_hash(secret, rounds),
-            retain=retain,
-            expire=expire,
-        )
+        return password_module.caching_sha2_hash(secret, rounds)
 
     def suspend_account(self, account: str) -> AccountChange:
         """``ALTER USER … ACCOUNT LOCK``, or report that the account is already
@@ -976,6 +994,105 @@ class MysqlSession(StatementRunning, ClosesConnection):
                 declared=declared,
             ),
             hint=RUN_AS_GRANT_HINT,
+        )
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        """``CREATE USER … IDENTIFIED WITH caching_sha2_password AS 0x…``, the
+        name as the config writes it (#1773) and the hash computed here with
+        the server's own rounds (invariant 15).
+
+        ``desired`` adds nothing: MySQL has no attribute `user apply` sets,
+        and the roles are granted afterwards (UC-4 §7.3). Refused before
+        anything is sent, with ``password_sent`` left ``False``: a password
+        :func:`~sopuli.driver.mysql.password.admit` refuses, a read-only
+        session, and a session without ``CREATE USER``. Once the statement is
+        handed over, a failure has ``password_sent`` set, as
+        :meth:`set_password`'s has, and its message carries no hash.
+        """
+        del desired
+        password_module.admit(secret)
+        require_read_write(self.scope(), target=self.target.name)
+        require_capability(
+            self.scope(),
+            ACCOUNT_CREATION,
+            target=self.target.name,
+            hint="the run-as account needs CREATE USER (UC-4 §7.3)",
+        )
+        made = Principal(*split(account))
+        statement = provisioning.create_user(made, self._stored_hash(secret))
+        try:
+            self._read(lambda cursor: cursor.execute(statement), scrub=_scrub_hash)
+        except DriverError as failure:
+            failure.password_sent = True
+            raise
+        LOG.debug("CREATE USER %s <caching_sha2_password hash> on %s", made, self.target.name)
+
+    def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
+        """Run one planned grant, revoke or default-role step; ``True`` if a
+        statement went.
+
+        A grant names the declared role in the server's spelling, read again
+        here. A revoke names the role in the spelling the plan carries from
+        the read; where the account no longer holds it, the target state is
+        reached already, and the step reports ``False`` with no statement. A
+        ``default_role`` step re-reads the account, so the set is the one the
+        grants left (:func:`~sopuli.provision.default_roles_after`), and names
+        each role in the server's spelling. MySQL has no attribute step.
+        """
+        if action.kind not in (ActionKind.GRANT, ActionKind.REVOKE, ActionKind.DEFAULT_ROLE):
+            raise ValueError(f"no MySQL statement for the action {action}")
+        require_read_write(self.scope(), target=self.target.name)
+        found = self._read_grants(
+            lambda cursor: provisioning.find_account(cursor, account), hint=RUN_AS_GRANT_HINT
+        )
+        if found is None:
+            raise DriverError(
+                f'account "{account}" does not exist on target "{self.target.name}"',
+                hint="it was dropped after the plan read it; run `user apply` again",
+            )
+        if action.kind is ActionKind.REVOKE:
+            role = Principal(*split(action.subject))
+            if not self._read_grants(
+                lambda cursor: provisioning.holds(cursor, found, role), hint=RUN_AS_GRANT_HINT
+            ):
+                return False
+            statement = provisioning.revoke_role(role, found)
+        elif action.kind is ActionKind.GRANT:
+            statement = provisioning.grant_role(self._spelled(action.subject), found)
+        else:
+            roles = default_roles_after(desired, self.observe_account(account))
+            if roles is None:
+                return False
+            # A declared role comes back upper-cased, so it is looked up by
+            # upper(); a kept role comes back as the account holds it, and is
+            # named so, since another role may differ from it only in case.
+            declared = {role.upper() for role in desired.roles}
+            spelled = [
+                self._spelled(role) if role in declared else Principal(*split(role))
+                for role in roles
+            ]
+            statement = provisioning.set_default_roles(spelled, found)
+        try:
+            self._read(lambda cursor: cursor.execute(statement))
+        except DriverError as error:
+            hint = _USER_APPLY_HINTS.get(error.code or "")
+            if hint is not None:
+                error.hint = hint
+            raise
+        return True
+
+    def _spelled(self, role: str) -> Principal:
+        """The one role ``role`` matches by ``upper()``, as the server spells
+        it. The plan checked this; a role dropped or added since raises."""
+        matches = self._read_grants(
+            lambda cursor: provisioning.find_role(cursor, role), hint=RUN_AS_GRANT_HINT
+        )
+        if len(matches) == 1:
+            return matches[0]
+        what = "does not exist" if not matches else "now matches more than one role"
+        raise DriverError(
+            f'role "{role}" {what} on target "{self.target.name}"',
+            hint="the roles changed after the plan read them; run `user apply` again",
         )
 
     def verify_password(

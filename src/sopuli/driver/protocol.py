@@ -1841,7 +1841,7 @@ class StatementRunner(Protocol):
 class Provisioner(Protocol):
     """A session that reads, checks and provisions one account (UC-4).
 
-    Built by the Oracle and PostgreSQL sessions. :mod:`sopuli.provision` plans from what
+    Built by the Oracle, PostgreSQL and MySQL sessions. :mod:`sopuli.provision` plans from what
     :meth:`observe_account` reads, and the steps run through
     :meth:`create_account` and :meth:`apply_action`.
     """

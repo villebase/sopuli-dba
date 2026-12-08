@@ -43,6 +43,8 @@ from sopuli.config.products import account_matcher
 from sopuli.config.selection import select
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
+from sopuli.driver.postgres.errors import DUPLICATE_OBJECT
+from sopuli.driver.postgres.roles import ascii_lower
 from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
 from sopuli.driver.registry import DRIVERS
 from sopuli.exit_codes import ExitCode
@@ -811,14 +813,34 @@ def apply_target(
 _EXISTS, _ABSENT, _UNKNOWN = "exists", "absent", "unknown"
 
 #: Errors after which the session cannot answer a read: the connection or
-#: the session is gone, or the call was cancelled part way.
+#: the session is gone, or the call was cancelled part way. These are
+#: Oracle's. PostgreSQL's driver categorizes a lost or ended session, class
+#: ``08`` and ``57P``, as ``connectivity``, which :func:`_settle` reads first.
+#: A cancelled statement there, ``57014``, leaves a session that can read.
 _SESSION_LOST = frozenset(
     {"ORA-03113", "ORA-03114", "ORA-03135", "ORA-00028", "ORA-01013", "DPY-4011", "DPI-1080"}
 )
 
-#: Oracle's answer to a `CREATE USER` whose name another user or role has
-#: (`driver/oracle/errors.py`).
-NAME_CONFLICT = "ORA-01920"
+#: Each product's answer to a create whose name another account or role has:
+#: ORA-01920 to Oracle's `CREATE USER` (`driver/oracle/errors.py`), and
+#: ``42710``, ``duplicate_object``, to PostgreSQL's `CREATE ROLE`
+#: (`driver/postgres/errors.py`).
+NAME_CONFLICT = {"oracle": "ORA-01920", "postgresql": DUPLICATE_OBJECT}
+
+
+def created_name(account: str, product: str) -> str:
+    """The spelling the create gives ``account`` on ``product``, the name a
+    store that keeps the database's name (``stored_name``) writes under:
+    upper case on Oracle, as an unquoted `CREATE USER` folds it, and lower case
+    on PostgreSQL (#1759), ``A`` to ``Z`` only, with the driver's own
+    :func:`~sopuli.driver.postgres.roles.ascii_lower`. As typed on any other
+    product."""
+    if product == "oracle":
+        return account.upper()
+    if product == "postgresql":
+        return ascii_lower(account)
+    return account
+
 
 #: A create another actor beat to it: the account exists, and not with the
 #: password this run delivered.
@@ -994,14 +1016,21 @@ def _apply_account(
             # the account again (#1749): it exists, so the create took effect;
             # it does not, so the delivered value logs in nowhere; or the
             # session is gone or the read fails, so nobody can tell.
-            # ORA-01920 says another actor created the account between the
-            # read under the lock and this create: it holds a password this
-            # run did not set, so nothing is handed over or recorded.
-            beaten = undelivered and one.personal and getattr(cause, "code", None) == NAME_CONFLICT
+            # The product's name conflict, such as ORA-01920, says another
+            # actor created the account between the read under the lock and
+            # this create: it holds a password this run did not set, so
+            # nothing is handed over or recorded.
+            beaten = (
+                undelivered
+                and one.personal
+                and one.target_type is not None
+                and getattr(cause, "code", None) == NAME_CONFLICT.get(one.target_type)
+            )
             if beaten:
-                # A role of the same name raises ORA-01920 too: where no
-                # account exists, nobody beat the create, and the read below
-                # settles it as one that logs in nowhere.
+                # On Oracle a role of the same name raises ORA-01920 too:
+                # where no account exists, nobody beat the create, and the
+                # read below settles it as one that logs in nowhere. On
+                # PostgreSQL every role of the name is the account (#1759).
                 with contextlib.suppress(Exception):
                     beaten = bool(session.observe_account(account).exists)
             settled = (

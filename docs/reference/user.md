@@ -33,9 +33,9 @@ default tablespace on an account that owns segments, which it reports. It
 never changes an existing account's password and never writes the
 vault's credentials.
 
-On PostgreSQL it creates an application account as a `LOGIN` role, with
+On PostgreSQL it creates an account as a `LOGIN` role, in lower case, with
 no tablespace or profile, and grants each declared role inherited, as it
-has no default roles. A personal account there is not built yet.
+has no default roles.
 
 It connects as the account `run_as:` or `--as` names. On Oracle that needs
 `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for

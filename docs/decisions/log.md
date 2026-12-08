@@ -7222,10 +7222,11 @@ the register.
   account that other accounts hold as a role? With one whose user exists at
   another host? And what does it report as a privilege granted directly to
   the account?
-- **Decision:** The maintainer's, each as recommended. Names are matched as
-  on PostgreSQL ([#1759](#1759)): a declared role by `upper()`, sent in the
+- **Decision:** The maintainer's, each as recommended. Roles are matched as
+  on PostgreSQL (UC-4 §7.2): a declared role by `upper()`, sent in the
   server's spelling, and refused at plan time where it matches two
-  spellings. An account is created as the config writes it, and a create is
+  spellings. Unlike PostgreSQL, where [#1759](#1759) folds a new account to
+  lower case, an account is created as the config writes it, and a create is
   refused where the server has an account whose user part differs only in
   case. A declared account that appears as a role in `mysql.role_edges` is
   refused at plan time, exit 5, naming the accounts that hold it. A create is

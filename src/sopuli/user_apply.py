@@ -52,6 +52,8 @@ from sopuli.personal import admits, bound_by_application, policy_named, rules_ad
 from sopuli.provision import (
     AMBIGUOUS_PROFILE,
     AMBIGUOUS_ROLE,
+    NOINHERIT,
+    NOT_INHERITED,
     Action,
     ActionKind,
     Desired,
@@ -71,7 +73,7 @@ CREATED = "CREATED"
 SKIPPED = "SKIPPED"
 
 #: The planner's findings that refuse the run at plan time.
-_AMBIGUOUS = frozenset({AMBIGUOUS_ROLE, AMBIGUOUS_PROFILE})
+_REFUSED = frozenset({AMBIGUOUS_ROLE, AMBIGUOUS_PROFILE, NOT_INHERITED, NOINHERIT})
 
 #: Turns an exception into a result's ``error``, keeping the vendor code.
 Finder = Callable[[Exception], Error]
@@ -433,9 +435,7 @@ def plan_personal(
         policy = _create_policy(config, rule, account, target)
         limit = session.byte_limit()
         require_feasible(policy, limit=limit, target=target)
-        problems = [
-            f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS
-        ]
+        problems = [f"{here}: {one.code} {one.subject}" for one in findings if one.code in _REFUSED]
         problems += [
             f"{here}: {one}"
             for one in _lacks(session, desired, actions, exists=False, account=account)
@@ -488,7 +488,7 @@ def plan_personal(
     planned = AccountPlan(binding, desired, True, actions, findings, refusal=refusal, personal=True)
     if refusal is not None:
         return planned, []
-    problems = [f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS]
+    problems = [f"{here}: {one.code} {one.subject}" for one in findings if one.code in _REFUSED]
     if len(admitting) > 1:
         problems.append(
             f"{here}: admitted by more than one entry that declares roles ("
@@ -537,7 +537,7 @@ def plan_target(
             continue
         here = f"{target}: {binding.account}"
         problems += [
-            f"{here}: {one.code} {one.subject}" for one in findings if one.code in _AMBIGUOUS
+            f"{here}: {one.code} {one.subject}" for one in findings if one.code in _REFUSED
         ]
         if binding.account.upper() in others:
             problems.append(
@@ -911,7 +911,7 @@ def _apply_account(
                         found = [
                             f"{each.code} {each.subject}"
                             for each in findings
-                            if each.code in _AMBIGUOUS
+                            if each.code in _REFUSED
                         ]
                         found += _lacks(session, one.desired, fresh, exists=True)
                         if found:

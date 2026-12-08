@@ -873,8 +873,10 @@ DBA's run-as account.
   result lists the extra roles kept under add-only, the direct privileges
   found, and an attribute that was reported and not changed. This is run
   schema 1.114, a minor bump, and a sample is checked against the schema
-  (invariant 12). `03-json-output.md` §3 has the state `CREATED`, the five
-  action kinds and `results[].provision_findings`.
+  (invariant 12). Run schema 1.115 adds the three finding codes of §7.2,
+  PostgreSQL's `GRANT_KEPT`, `NOT_INHERITED` and `NOINHERIT`.
+  `03-json-output.md` §3 has the state `CREATED`, the five action kinds and
+  `results[].provision_findings`.
 - **A personal account's create** names the delivery method in
   `results[].delivered` and records the hand-over in `results[].handover`, as
   an unseen reset does (UC-2 §6.3). The text prints the retrieval credential

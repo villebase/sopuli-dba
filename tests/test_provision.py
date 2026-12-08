@@ -390,6 +390,92 @@ def test_duplicate_role_rows_merge_as_default(flip: bool) -> None:
     assert default_roles_after(_desired(), observed) is None
 
 
+def _pg(**kw: object) -> Observed:
+    """An existing PostgreSQL account: no default-role step, ``default`` is
+    inherited, and the held ``pg_*`` roles are the built-in ones."""
+    base: dict[str, object] = {
+        "roles": (RoleGrantState("acme_app_role", True),),
+        "maintained_roles": frozenset(),
+        "default_role_step": False,
+        "spelling_exact": False,
+    }
+    base.update(kw)
+    return _observed(**base)
+
+
+def test_no_default_role_step_without_default_roles() -> None:
+    desired = _desired(roles=frozenset({"ACME_APP_ROLE", "ACME_READ_ROLE"}))
+    assert plan(desired, _pg()) == ((Action(ActionKind.GRANT, "ACME_READ_ROLE", None),), ())
+    assert default_roles_after(desired, _pg()) is None
+
+
+def test_a_declared_role_held_not_inherited_is_a_finding() -> None:
+    observed = _pg(roles=(RoleGrantState("acme_app_role", False),))
+    assert plan(_desired(), observed) == ((), (Finding("NOT_INHERITED", "acme_app_role"),))
+
+
+def test_an_extra_role_not_inherited_is_no_finding() -> None:
+    observed = _pg(roles=(*_pg().roles, RoleGrantState("hand_role", False)))
+    assert plan(_desired(), observed) == ((), (Finding("EXTRA_ROLE", "hand_role"),))
+
+
+def test_noinherit_with_a_declared_role_is_a_finding() -> None:
+    assert plan(_desired(), _pg(noinherit=True)) == ((), (Finding("NOINHERIT", "account"),))
+
+
+def test_noinherit_is_one_finding_not_one_per_held_role() -> None:
+    observed = _pg(roles=(RoleGrantState("acme_app_role", False),), noinherit=True)
+    assert plan(_desired(), observed) == ((), (Finding("NOINHERIT", "account"),))
+
+
+def test_noinherit_with_a_role_still_to_grant_is_a_finding() -> None:
+    desired = _desired(roles=frozenset({"ACME_APP_ROLE", "ACME_READ_ROLE"}))
+    actions, findings = plan(desired, _pg(noinherit=True))
+    assert findings == (Finding("NOINHERIT", "account"),)
+
+
+def test_noinherit_on_a_missing_account_is_no_finding() -> None:
+    observed = _pg(exists=False, roles=(), noinherit=True)
+    assert plan(_desired(), observed) == (
+        (CREATE, Action(ActionKind.GRANT, "ACME_APP_ROLE", None)),
+        (),
+    )
+
+
+def test_exact_keeps_a_grant_another_role_made() -> None:
+    observed = _pg(
+        roles=(
+            *_pg().roles,
+            RoleGrantState("theirs_role", True, others=True),
+            RoleGrantState("hand_role", True),
+        )
+    )
+    assert plan(_desired(exact=True), observed) == (
+        (Action(ActionKind.REVOKE, "hand_role", None),),
+        (Finding("GRANT_KEPT", "theirs_role"),),
+    )
+
+
+def test_add_only_reports_a_grant_another_role_made_as_extra() -> None:
+    observed = _pg(roles=(*_pg().roles, RoleGrantState("theirs_role", True, others=True)))
+    assert plan(_desired(), observed) == ((), (Finding("EXTRA_ROLE", "theirs_role"),))
+
+
+def test_exact_keeps_a_builtin_pg_role_unreported() -> None:
+    observed = _pg(
+        roles=(*_pg().roles, RoleGrantState("pg_read_all_stats", True)),
+        maintained_roles=frozenset({"pg_read_all_stats"}),
+    )
+    assert plan(_desired(exact=True), observed) == ((), ())
+
+
+def test_two_held_spellings_are_ambiguous_without_exact_spelling() -> None:
+    observed = _pg(roles=(*_pg().roles, RoleGrantState("ACME_APP_ROLE", True)))
+    actions, findings = plan(_desired(), observed)
+    assert actions == ()
+    assert findings == (Finding("AMBIGUOUS_ROLE", "ACME_APP_ROLE, acme_app_role"),)
+
+
 def test_observed_requires_profile() -> None:
     names = {f.name for f in dataclasses.fields(Observed) if f.default is dataclasses.MISSING}
     assert "profile" in names

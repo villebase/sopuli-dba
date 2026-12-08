@@ -963,7 +963,7 @@ def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[st
     result = apply(write_config, json_out=True)
 
     loaded = document(result)
-    assert loaded["schema_version"] == "1.115"
+    assert loaded["schema_version"] == "1.116"
     assert loaded["command"] == "user.apply"
     beta = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
     assert beta["provision_findings"] == [
@@ -1374,3 +1374,12 @@ def test_a_dry_run_does_not_count_a_turned_away_account_as_a_change(
     result = apply(write_config, "--target", "appdb-alpha", "--dry-run")
 
     assert "would change 0 of 1 accounts" in click.unstyle(result.output), result.output
+
+
+def test_a_create_user_step_names_its_database() -> None:
+    """SQL Server's step (UC-4 §4, step 2), as the plan and a done step say it."""
+    from sopuli.user_apply import step_detail
+
+    step = Action(ActionKind.CREATE_USER, "acme_hist", None)
+    assert step_detail(step) == "create the login's user in database acme_hist"
+    assert step_detail(step, done=True) == "created the login's user in database acme_hist"

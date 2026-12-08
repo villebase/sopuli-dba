@@ -32,6 +32,7 @@ The parts are these:
 | The MySQL statements and reads | built (#1775) |
 | `user apply` for application accounts on MySQL | built (#1776) |
 | `user apply` for personal accounts on MySQL | built (#1777) |
+| The planner's database users, for SQL Server | built, in run schema 1.116 (#1792) |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -951,8 +952,9 @@ DBA's run-as account.
   found, and an attribute that was reported and not changed. This is run
   schema 1.114, a minor bump, and a sample is checked against the schema
   (invariant 12). Run schema 1.115 adds the three finding codes of §7.2,
-  PostgreSQL's `GRANT_KEPT`, `NOT_INHERITED` and `NOINHERIT`.
-  `03-json-output.md` §3 has the state `CREATED`, the five action kinds and
+  PostgreSQL's `GRANT_KEPT`, `NOT_INHERITED` and `NOINHERIT`. Run schema 1.116
+  adds SQL Server's step, `create_user` (§4).
+  `03-json-output.md` §3 has the state `CREATED`, the six action kinds and
   `results[].provision_findings`.
 - **A personal account's create** names the delivery method in
   `results[].delivered` and records the hand-over in `results[].handover`, as

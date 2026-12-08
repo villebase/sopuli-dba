@@ -6,7 +6,7 @@ for text output that keep it consistent with both.
 `sopuli/output/` produces them, and CI validates the output against the
 published schemas.
 
-Schemas: [`../schemas/sopuli-run-1.115.schema.json`](../schemas/sopuli-run-1.115.schema.json),
+Schemas: [`../schemas/sopuli-run-1.116.schema.json`](../schemas/sopuli-run-1.116.schema.json),
 [`../schemas/sopuli-event-1.25.schema.json`](../schemas/sopuli-event-1.25.schema.json)
 Examples, each from a real run:
 [`../schemas/example-creds-check-drift.json`](../schemas/example-creds-check-drift.json),
@@ -2658,10 +2658,13 @@ rotations in progress must not count these, and `check` correctly finds no
 `vault_rollback`, `password_set`, `rollover_start`, `rollover_finish`,
 `account_unlock`, `account_lock`, `password_expire`, `attribute_set`, `verify`,
 `sql_write`, `external_secret_refresh`, `kubernetes_secret_write`, `create`,
-`grant`, `revoke`, `default_role`, `attribute`
+`grant`, `revoke`, `default_role`, `attribute`, `create_user`
 
 `create`, `grant`, `revoke`, `default_role` and `attribute` (from run schema
-1.114) are `user apply`'s steps (UC-4 §4), in the order it runs them. A unit's
+1.114), and `create_user` (from 1.116), are `user apply`'s steps (UC-4 §4), in
+the order it runs them: `create_user` comes after `create` and before the
+grants, one for each database in SQL Server's `mssql.databases` where the
+login has no user, and its `detail` names the database. A unit's
 `plan.units[].intent` lists the kinds of the steps planned for that account
 once every account is read, and is `none` for an account that matches the
 config or that the guardrails turn away. Each step is also in

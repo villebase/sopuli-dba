@@ -528,6 +528,89 @@ def test_a_converged_account_plans_nothing_where_grants_are_not_default() -> Non
     assert plan(_desired(roles=frozenset({"acme_app_role@%"})), _mysql()) == ((), ())
 
 
+# SQL Server (UC-4 §7.5): a login has a user in each listed database, and a
+# role is keyed by its database. No default roles, as on PostgreSQL.
+
+
+def _mssql(**kw: object) -> Observed:
+    base: dict[str, object] = {
+        "roles": (RoleGrantState("acme.acme_app_role", True),),
+        "maintained_roles": frozenset(),
+        "default_role_step": False,
+        "spelling_exact": False,
+        "users": frozenset({"ACME"}),
+    }
+    base.update(kw)
+    return _observed(**base)
+
+
+def _user(database: str) -> Action:
+    return Action(ActionKind.CREATE_USER, database, None)
+
+
+def test_a_new_login_creates_a_user_in_each_database_before_its_grants() -> None:
+    desired = _desired(
+        roles=frozenset({"acme.acme_app_role", "acme_hist.acme_read_role"}),
+        databases=("acme", "acme_hist"),
+    )
+    assert plan(desired, _mssql(exists=False, roles=(), users=frozenset())) == (
+        (
+            CREATE,
+            _user("acme"),
+            _user("acme_hist"),
+            Action(ActionKind.GRANT, "ACME.ACME_APP_ROLE", None),
+            Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None),
+        ),
+        (),
+    )
+
+
+def test_a_login_that_exists_gets_the_users_it_lacks_and_then_their_roles() -> None:
+    """A run that stopped after the create, or one `CREATE USER` that failed,
+    converges on the next run (UC-4 §6)."""
+    desired = _desired(
+        roles=frozenset({"acme.acme_app_role", "acme_hist.acme_read_role"}),
+        databases=("acme", "acme_hist"),
+    )
+    assert plan(desired, _mssql()) == (
+        (_user("acme_hist"), Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None)),
+        (),
+    )
+
+
+def test_a_user_is_matched_by_its_database_in_any_case() -> None:
+    desired = _desired(roles=frozenset({"acme.acme_app_role"}), databases=("Acme",))
+    assert plan(desired, _mssql()) == ((), ())
+
+
+def test_a_database_listed_twice_gets_one_user() -> None:
+    desired = _desired(roles=frozenset(), databases=("acme_hist", "ACME_HIST"))
+    assert plan(desired, _mssql(roles=()))[0] == (_user("acme_hist"),)
+
+
+def test_a_login_with_no_database_listed_gets_no_user() -> None:
+    assert plan(_desired(roles=frozenset()), _mssql(exists=False, roles=(), users=frozenset())) == (
+        (CREATE,),
+        (),
+    )
+
+
+def test_roles_exact_compares_roles_keyed_by_database() -> None:
+    """A role of the same name in another database is another role."""
+    desired = _desired(roles=frozenset({"acme.acme_app_role"}), exact=True, databases=("acme",))
+    observed = _mssql(
+        roles=(
+            RoleGrantState("acme.acme_app_role", True),
+            RoleGrantState("acme_hist.acme_app_role", True),
+        ),
+        users=frozenset({"ACME", "ACME_HIST"}),
+    )
+    assert plan(desired, observed) == (
+        (Action(ActionKind.REVOKE, "acme_hist.acme_app_role", None),),
+        (),
+    )
+
+
 def test_observed_requires_profile() -> None:
     names = {f.name for f in dataclasses.fields(Observed) if f.default is dataclasses.MISSING}
     assert "profile" in names

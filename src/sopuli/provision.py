@@ -43,6 +43,16 @@ Findings:
   ``NOINHERIT`` attribute, so no declared role is in effect at logon. Its
   subject is ``account``. The command refuses the target at plan time.
 
+On SQL Server an account has a part in each database ``mssql.databases``
+names (UC-4 §7.5). :attr:`Desired.databases` lists them, and
+:attr:`Observed.users` the ones where the login already has a user. The plan
+has a ``create_user`` step for each listed database without one, after the
+create and before the grants, whether the login is new or not, so a run that
+stopped after the create converges on the next (§6). A role there is keyed by
+its database, ``<database>.<role>``, in both :attr:`Desired.roles` and
+:attr:`Observed.roles`, so add-only and ``exact`` compare as on the other
+products.
+
 A product without default roles, PostgreSQL, says so in
 :attr:`Observed.default_role_step`: the plan has no ``default_role`` step and
 no attribute step there. A product where a granted role is not a default role
@@ -184,6 +194,10 @@ class Observed:
     only once ``SET DEFAULT ROLE`` names it, and a new account has none (UC-4
     §7.3). The plan then names the full default set after its grants, also
     for an account it creates."""
+    users: frozenset[str] = frozenset()
+    """On SQL Server, the databases where the login has a database user, by
+    ``upper()``: a user mapped to the login by its SID, whatever its name
+    (UC-4 §7.5). Empty elsewhere, and for a login that does not exist."""
 
 
 @dataclass(frozen=True)
@@ -196,10 +210,14 @@ class Desired:
     default_tablespace: str | None
     temporary_tablespace: str | None
     quotas: tuple[Quota, ...]
+    databases: tuple[str, ...] = ()
+    """On SQL Server, ``mssql.databases``: where the login gets a user, in
+    the config's order. Empty elsewhere."""
 
 
 class ActionKind(StrEnum):
     CREATE = "create"
+    CREATE_USER = "create_user"
     GRANT = "grant"
     REVOKE = "revoke"
     DEFAULT_ROLE = "default_role"
@@ -208,8 +226,8 @@ class ActionKind(StrEnum):
 
 @dataclass(frozen=True)
 class Action:
-    """One step. ``subject`` is a role, ``account`` (create), ``roles``
-    (default_role) or an attribute name such as ``default_tablespace`` or
+    """One step. ``subject`` is a role, ``account`` (create), a database
+    (create_user), ``roles`` (default_role) or an attribute name such as ``default_tablespace`` or
     ``quota.<TABLESPACE>``. ``value`` is an attribute's value and ``None`` for
     every other kind. A ``default_role`` step names the full set in ``roles``,
     one name each, so a role whose name holds a ``,`` stays one name.
@@ -240,12 +258,29 @@ def _same(a: str | None, b: str | None) -> bool:
     return (a or "").upper() == (b or "").upper()
 
 
+def _users(desired: Desired, observed: Observed) -> list[Action]:
+    """A ``create_user`` step for each listed database where the login has no
+    user, in the config's order, each database once."""
+    steps: list[Action] = []
+    seen = set(observed.users)
+    for database in desired.databases:
+        if database.upper() not in seen:
+            seen.add(database.upper())
+            steps.append(Action(ActionKind.CREATE_USER, database, None))
+    return steps
+
+
 def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tuple[Finding, ...]]:
-    """Plan the steps for one account: create, grant, revoke, default_role, attribute."""
+    """Plan the steps for one account: create, create_user, grant, revoke,
+    default_role, attribute."""
     wanted = {r.upper() for r in desired.roles}
     if not observed.exists:
         grants = tuple(Action(ActionKind.GRANT, r, None) for r in sorted(wanted))
-        made = (Action(ActionKind.CREATE, "account", None), *grants)
+        made = (
+            Action(ActionKind.CREATE, "account", None),
+            *_users(desired, replace(observed, users=frozenset())),
+            *grants,
+        )
         if observed.default_role_step and not observed.grants_default and wanted:
             made += (Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=tuple(sorted(wanted))),)
         return made, ()
@@ -254,7 +289,7 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
     maintained = {r.upper() for r in observed.maintained_roles}
     _, kept, revoked = _kept_extras(desired, observed)
     findings = [Finding(AMBIGUOUS_ROLE, ambiguous[k]) for k in sorted(ambiguous)]
-    actions: list[Action] = []
+    actions: list[Action] = _users(desired, observed)
 
     new_grants = sorted(wanted - set(held) - set(ambiguous))
     actions += [Action(ActionKind.GRANT, r, None) for r in new_grants]

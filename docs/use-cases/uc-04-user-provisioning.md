@@ -714,6 +714,36 @@ it: the host part is part of the name. The plugin is always
 MySQL has no profiles, so a policy with `account.profile` is refused by the
 absent `profile_management` capability, exit 5.
 
+**Names and case.** MySQL compares a name's user part exactly, and its host
+part without case. The tool matches as on PostgreSQL. The maintainer decided
+this and the next three rules in [#1773](../decisions/log.md#1773). A
+declared role is matched by `upper()`, and each statement names it in the
+server's spelling. A declared role that matches two roles, such as
+`acme_role@%` and `ACME_ROLE@%`, is refused at plan time, exit 5, and the
+message names both. The account is created as the config writes it. A create
+is refused at plan time, exit 5, where the server has an account whose user
+part differs only in case, so no second account a DBA reads as the same name
+is made.
+
+**An account that other accounts hold.** A role is an account, so a declared
+account may appear as a role in `mysql.role_edges`. Each account that holds it
+would gain what `user apply` grants it, and the config declares none of them
+(invariant 5). So the plan refuses it at plan time, exit 5, and names the
+accounts that hold it.
+
+**The same user at another host.** The server sends a client to the account
+whose host matches it most closely. So creating `acme_app_user@10.%` where
+`acme_app_user@%` exists moves the logins from `10.x` to the new account, and
+those clients start to fail. A create is refused at plan time, exit 5, where
+the user exists at a host that the config does not declare on that target,
+and the message names that account. Where the config declares both, the run
+creates.
+
+**Direct privileges.** The global privileges granted to the account: the
+static ones in `mysql.user` and the dynamic ones in `mysql.global_grants`.
+They are reported, and never changed. Schema and table grants are not read:
+UC-5's `report privileges` lists them.
+
 **In effect at logon.** A granted role is not active at logon unless it is a
 default role. `user apply` makes each declared role a default role with
 `SET DEFAULT ROLE`. The statement replaces the whole default set, so it names
@@ -725,7 +755,10 @@ sets the default roles, so the account stays set up if the variable is
 turned off.
 
 **Never revoked by `roles_exact`.** The roles in `@@global.mandatory_roles`,
-which the server gives every account.
+which the server gives every account. `mysql.role_edges` records no grantor,
+so `roles_exact` revokes every other held role that the config does not list.
+A mandatory role cannot be declared: the driver refuses it, as for a `role:`
+rule (#1225).
 
 **The run-as account** needs `CREATE USER` to create an account, and the right
 to grant or revoke each role the run would grant or revoke: `WITH ADMIN

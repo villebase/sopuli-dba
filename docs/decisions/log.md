@@ -7212,3 +7212,42 @@ the register.
   run-as role a member of other roles to gain a revoke. Refusing such an
   account at plan time: an account a DBA once granted a role to by hand could
   never be provisioned under `roles_exact` on 16.
+
+## #1773
+
+- **Decided:** 2026-12-08, #1773
+- **Question:** four questions for `user apply` on MySQL (UC-4 §7.3). MySQL
+  compares a name's user part exactly, and the config compares names by
+  `upper()`: how are names matched? What does the run do with a declared
+  account that other accounts hold as a role? With one whose user exists at
+  another host? And what does it report as a privilege granted directly to
+  the account?
+- **Decision:** The maintainer's, each as recommended. Names are matched as
+  on PostgreSQL ([#1759](#1759)): a declared role by `upper()`, sent in the
+  server's spelling, and refused at plan time where it matches two
+  spellings. An account is created as the config writes it, and a create is
+  refused where the server has an account whose user part differs only in
+  case. A declared account that appears as a role in `mysql.role_edges` is
+  refused at plan time, exit 5, naming the accounts that hold it. A create is
+  refused at plan time, exit 5, where the user exists at a host the config
+  does not declare on that target, naming that account; where the config
+  declares both, the run creates. The direct privileges are the global ones:
+  the static privileges in `mysql.user` and the dynamic ones in
+  `mysql.global_grants`. None is ever changed.
+- **Why:** `upper()` is the rule the config and the planner already use, and
+  it never creates a second account that a DBA reads as the same name, with a
+  second password. Granting to an account that others hold as a role passes
+  the role to every holder, which the config does not declare (invariant 5).
+  The server sends a client to the account with the most specific host, so a
+  new `acme_app_user@10.%` takes over the logins that `acme_app_user@%`
+  served, and they start to fail in a place the run cannot see. Global
+  privileges are account-wide, as a system privilege is on Oracle. Schema and
+  table grants are per object, and UC-5's `report privileges` lists them.
+- **Rejected:** exact matching everywhere: a role that differs in case would
+  count as missing, and two accounts that differ in case could both exist.
+  Granting to a role holder: it changes accounts the config does not declare.
+  Warning and creating at another host, or creating silently: the warning
+  comes after the clients are already moved. Reading schema and table grants:
+  a catalog read on every run for what UC-5 already reports. Reporting
+  nothing: an account with a global privilege granted by hand would pass as
+  set up with no word of it.

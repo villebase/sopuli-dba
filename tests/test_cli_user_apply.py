@@ -156,6 +156,8 @@ class ProvisionSession(FakeSession):
         self.role_names: frozenset[str] = frozenset()
         self.applied: list[Action] = []
         self.observed: list[str] = []
+        #: Each ``account`` the plan's check was given: an existing one's name.
+        self.checked_accounts: list[str | None] = []
 
     def scope(self) -> Scope:
         return Scope(
@@ -177,7 +179,9 @@ class ProvisionSession(FakeSession):
         tablespaces: frozenset[str],
         revokes: frozenset[str] = frozenset(),
         create: str | None = None,
+        account: str | None = None,
     ) -> tuple[str, ...]:
+        self.checked_accounts.append(account)
         if create is not None and create.upper() in self.role_names:
             return (*self.lacks, f"account {create.upper()}: a role of that name exists")
         return self.lacks
@@ -530,16 +534,146 @@ applications:""",
 )
 
 
-def test_refuses_postgresql_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
+MYSQL = (
+    POSTGRES.replace("pg-gamma.example.com:5432", "my-gamma.example.com:3306")
+    .replace("    type: postgresql\n", "    type: mysql\n")
+    .replace("    postgres: { database: acme }\n", "")
+    .replace("product: postgresql", "product: mysql")
+    .replace("name: pg-gamma", "name: my-gamma")
+    .replace("[acme_report_user]", "['acme_report_user@%']")
+)
+
+
+def test_refuses_a_mysql_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
     """A selected target of a product `user apply` is not built on refuses the
     whole run, exit 5, before anything connects (UC-4 §4)."""
     seed(estate, "appdb-alpha", current=CURRENT)
 
-    result = apply(write_config, config=POSTGRES, json_out=True)
+    result = apply(write_config, config=MYSQL, json_out=True)
 
     assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
     assert document(result)["error"]["code"] == "SOPULI-20006"
     assert estate["opened"] == []
+
+
+#: The PostgreSQL entry declares roles, so `user apply` acts on it (#1763).
+POSTGRES_ROLES = POSTGRES.replace(
+    "    accounts: [acme_report_user]\n",
+    "    accounts: [acme_report_user]\n    roles: [acme_read_role]\n",
+)
+
+
+def test_a_postgresql_create_names_createrole(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §7.2: `user apply` runs on PostgreSQL, and a run-as role that
+    cannot create an account is refused at plan time naming `CREATEROLE`
+    once, as the driver's check words it, and not Oracle's `CREATE USER`."""
+    for target in ("appdb-alpha", "appdb-beta", "pg-gamma"):
+        seed(estate, target, current=CURRENT)
+    # What the PostgreSQL driver's check gives for a create and a grant
+    # without CREATEROLE (`driver/postgres/provisioning.py`).
+    session = ProvisionSession("pg-gamma", lacks=("the run-as role: no CREATEROLE (UC-4 §7.2)",))
+    session.capabilities = frozenset({ROLE_ADMIN})
+    estate["sessions"]["pg-gamma"] = session
+
+    result = apply(write_config, "--target", "pg-gamma", config=POSTGRES_ROLES)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    said = message(result)
+    assert said.count("CREATEROLE") == 1
+    assert "pg-gamma: acme_report_user: the run-as role: no CREATEROLE" in said
+    assert "CREATE USER" not in said
+
+
+def test_a_profile_on_postgresql_is_refused_for_an_existing_account(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A cluster has no profiles, so a policy's `account.profile` refuses the
+    run at plan time, exit 5, even for an account that exists, where the plan
+    has no profile step (UC-4 §7.2)."""
+    seed(estate, "pg-gamma", current=CURRENT)
+    session = ProvisionSession(
+        "pg-gamma", accounts={"acme_report_user": converged(roles=(), profile=None)}
+    )
+    session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+    estate["sessions"]["pg-gamma"] = session
+    config = POSTGRES_ROLES.replace(
+        "    roles: [acme_read_role]\n", "    roles: [acme_read_role]\n    policy: app-standard\n"
+    )
+
+    result = apply(write_config, "--target", "pg-gamma", config=config)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    said = message(result)
+    assert "pg-gamma: acme_report_user: profile acme_app_prof: the product has no profiles" in said
+    assert said.count("acme_app_prof") == 1
+    assert session.applied == []
+
+
+class ClusterSession(ProvisionSession):
+    """A session that names the cluster it reached, as PostgreSQL's does."""
+
+    identity_caveat: str | None = None
+    identity_kind = "PostgreSQL cluster"
+    identity_key = "system_identifier"
+    identity_hint = "declare each cluster once"
+
+    def cluster_identity(self) -> str | None:
+        return "7000000000000000001"
+
+
+#: A second target, `pg-delta`, on the cluster `pg-gamma` reaches.
+TWO_ON_ONE_CLUSTER = POSTGRES_ROLES.replace(
+    "applications:",
+    """  - name: pg-delta
+    type: postgresql
+    dsn: pg-delta.example.com:5432
+    postgres: { database: acme }
+    labels: { product: postgresql }
+    admin: { username: sopuli_svc, auth: { method: env } }
+applications:""",
+    1,
+)
+
+
+def test_two_targets_on_one_cluster_are_refused(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A role belongs to the whole cluster, so two targets on one are refused,
+    `SOPULI-20008`, before any account is read or changed (UC-4 §7.2)."""
+    for target in ("pg-gamma", "pg-delta"):
+        seed(estate, target, current=CURRENT)
+        estate["sessions"][target] = ClusterSession(target)
+
+    result = apply(
+        write_config,
+        "--target",
+        "pg-gamma",
+        "--target",
+        "pg-delta",
+        config=TWO_ON_ONE_CLUSTER,
+        json_out=True,
+    )
+
+    assert document(result)["error"]["code"] == "SOPULI-20008", result.output
+    assert changed_on(estate, ["pg-gamma", "pg-delta"]) == []
+    assert all(not estate["sessions"][t].observed for t in ("pg-gamma", "pg-delta"))
+
+
+def test_an_existing_account_is_checked_by_its_name(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """The check is told an existing account's name, which PostgreSQL's driver
+    needs to refuse a group role of that name (UC-4 §7.2)."""
+    seed(estate, "pg-gamma", current=CURRENT)
+    session = ProvisionSession("pg-gamma", accounts={"acme_report_user": converged(roles=())})
+    estate["sessions"]["pg-gamma"] = session
+
+    result = apply(write_config, "--target", "pg-gamma", config=POSTGRES_ROLES)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert session.checked_accounts == ["acme_report_user"]
 
 
 # ---------------------------------------------------- converging, previewing ---

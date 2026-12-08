@@ -491,3 +491,19 @@ as the tool account. It connects as the run-as role, which the config names in
   fingerprint, and `pg_auth_members`, which every role may read.
 - ADR-001 is unchanged. The tool account still holds `CREATEROLE` and the
   `ADMIN OPTION` of §2.1, and §3 still lists what it must never hold.
+
+## 9. UC-4 adds no grant to the tool account
+
+The tool account's grants in §2.1 do not change. UC-4 creates an application
+account and grants it its declared roles as the run-as role, never as the tool
+account (`../use-cases/uc-04-user-provisioning.md` §7.2).
+
+- The run-as role has `CREATEROLE`, is not a superuser, and holds `ADMIN
+  OPTION` on each role it grants or revokes. On 13 to 15 the server asks only
+  for `CREATEROLE`, and the tool checks `ADMIN OPTION` at plan time; from 16
+  the server checks both.
+- A superuser run-as role is refused before any account is read, with
+  `SOPULI-20007`, as the tool account is (§1).
+- The statements are `CREATE ROLE "<name>" LOGIN PASSWORD 'SCRAM-SHA-256$…'`,
+  with the verifier computed on the client (§6), and `GRANT … WITH INHERIT
+  TRUE` from 16. From 16 the run-as role revokes only a membership it granted.

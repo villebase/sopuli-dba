@@ -51,6 +51,7 @@ from sopuli.config.model import (
 )
 from sopuli.config.password_keys import PasswordKey, declared_password_key
 from sopuli.config.products import (
+    APPLICATION_ROLES,
     mysql_account,
     mysql_host_token,
     named,
@@ -543,7 +544,13 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
         for position, override in patches:
             if override.roles is not None:
                 roles_key, roles_at = "roles", at.key("overrides").index(position).key("roles")
-        refuse_roles(expanded, key=roles_key, who=named(application), at=roles_at)
+        refuse_roles(
+            expanded,
+            key=roles_key,
+            who=named(application),
+            at=roles_at,
+            built=APPLICATION_ROLES,
+        )
         ref, where = _ref_for(application, patches, at=at)
         vault = _effective(application.vault, patches, key="vault")
         policy = _effective(application.policy, patches, key="policy")

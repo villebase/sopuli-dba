@@ -280,7 +280,15 @@ def test_a_run_as_role_without_createrole_is_named_once_for_a_grant() -> None:
     )
 
 
-def test_nothing_to_grant_or_revoke_needs_no_createrole() -> None:
+def test_a_run_as_role_without_createrole_is_named_once_for_a_create_and_a_grant() -> None:
+    answers = {DECLARED_ROLE_QUERY: [_declared("acme_app_role")]}
+
+    assert _missing(
+        answers, create="acme_app_user", roles=frozenset({"acme_app_role"}), createrole=False
+    ) == ("the run-as role: no CREATEROLE (UC-4 §7.2)",)
+
+
+def test_nothing_to_create_grant_or_revoke_needs_no_createrole() -> None:
     assert _missing({}, createrole=False) == ()
 
 
@@ -323,9 +331,8 @@ def test_a_name_the_server_would_cut_short_is_named_at_plan_time() -> None:
     assert _missing({}, create="acme_app_user") == ()
 
 
-def test_a_profile_and_a_tablespace_are_named() -> None:
+def test_a_tablespace_is_named_and_a_profile_is_left_to_the_verb() -> None:
     assert _missing({}, profile="acme_profile", tablespaces=frozenset({"acme_data"})) == (
-        "profile acme_profile: a PostgreSQL cluster has no profiles",
         "tablespace acme_data: user apply sets none on PostgreSQL",
     )
 

@@ -4263,6 +4263,129 @@ all 1 in sync
 Each run exits 0. A role, profile or tablespace that the target lacks refuses
 the whole run before anything changes, exit 5.
 
+### On PostgreSQL
+
+`user apply` creates application accounts on the stack's PostgreSQL too
+(§*A PostgreSQL cluster*). The run-as role has `CREATEROLE`, is not a
+superuser, and holds each role it grants with `ADMIN OPTION`. As the
+superuser:
+
+```sql
+SET password_encryption = 'scram-sha-256';
+CREATE ROLE acme_read_role NOLOGIN;
+CREATE ROLE dba_pg LOGIN CREATEROLE PASSWORD '<PASSWORD>';
+GRANT acme_read_role TO dba_pg WITH ADMIN OPTION;
+```
+
+Export that password as `DBA_PG_PASSWORD`, and save this as
+`user-apply-pg.yaml`. A cluster has no tablespaces or profiles for
+`user apply` to set, so the entry declares its roles only:
+
+```yaml
+version: 1
+
+defaults:
+  policy: standard
+  vault: vault-dev
+  run_as:
+    username: dba_pg
+    auth: { method: env, password_env: DBA_PG_PASSWORD }
+
+vaults:
+  vault-dev:
+    type: hashicorp
+    addr: http://127.0.0.1:8200
+    mount: kv
+    kv_version: 2
+    auth: { method: token }
+
+targets:
+  - name: pg-dev
+    type: postgresql
+    environment: dev
+    vault: vault-dev
+    dsn: "127.0.0.1:5432"
+    admin: { username: sopuli_admin, auth: { method: env } }
+    postgres: { sslmode: disable }
+
+policies:
+  standard:
+    password:
+      length: 24
+      charset: alnum_safe
+      first_char: alpha
+      require: { upper: 1, lower: 1, digit: 1, special: 1 }
+
+applications:
+  - name: acme-reports
+    accounts: [acme_report_user]
+    secret_template: "vault-dev:acme/{env}/{application}#DB_CREDENTIALS/{account}"
+    roles: [acme_read_role]
+```
+
+Seed `current` with `creds generate --promote`, as above. The dry run:
+
+```
+$ sopuli --config user-apply-pg.yaml user apply --dry-run
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT           TARGET  INTENT         SECRET
+acme_report_user  pg-dev  create, grant  vault-dev:acme/dev/acme-reports
+
+ACCOUNT           TARGET  STEP
+acme_report_user  pg-dev  create the account with the vault's `current`
+acme_report_user  pg-dev  grant ACME_READ_ROLE
+
+ACCOUNT           TARGET  STATE            DETAIL
+acme_report_user  pg-dev  ACCOUNT_MISSING  create the account with the vault's `current`; grant ACME_READ_ROLE
+
+would change 1 of 1 accounts
+```
+
+A role name is matched by `upper()`, so the step names it upper-cased. The
+statements use the spelling `pg_roles` gives, and the account is created in
+lower case. The real run:
+
+```
+$ sopuli --config user-apply-pg.yaml user apply
+...
+ACCOUNT           TARGET  STATE    DETAIL
+acme_report_user  pg-dev  CREATED  created the account with the vault's `current`; granted ACME_READ_ROLE
+
+1 of 1 accounts changed
+
+1 note:
+  pg-dev: a password was sent over a connection that is not encrypted: set `postgres.sslmode` to verify-full, and give the server a certificate (`ssl = on`)
+```
+
+The note means the SCRAM verifier crossed in clear, not the password: the
+driver computes the verifier on the client. The role is granted with
+`INHERIT TRUE`, so it is in effect at logon:
+
+```
+$ docker exec sopuli-test-postgres-1 psql -U postgres -At -c "select r.rolname, m.inherit_option, g.rolname from pg_auth_members m join pg_roles r on r.oid = m.member join pg_roles g on g.oid = m.grantor where m.roleid = 'acme_read_role'::regrole"
+dba_pg|t|postgres
+acme_report_user|t|dba_pg
+```
+
+A second run changes nothing, and `creds check` logs in with the vault's
+password:
+
+```
+$ sopuli --config user-apply-pg.yaml user apply
+...
+ACCOUNT           TARGET  STATE    DETAIL
+acme_report_user  pg-dev  IN_SYNC  nothing to change
+
+nothing changed
+$ sopuli --config user-apply-pg.yaml creds check
+...
+all 1 in sync
+```
+
+Each run exits 0, and prints the `sslmode: disable` warning of §*A PostgreSQL
+cluster*.
+
 ### A personal account
 
 A personal account gets a new password, delivered by the unseen method in

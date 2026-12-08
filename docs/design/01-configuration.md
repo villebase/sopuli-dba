@@ -4519,8 +4519,10 @@ notices until a rotation.
   `temporary_tablespace` or `quota` on an entry that binds to a target of any
   product but Oracle → error, for the same reason: the key would load and do
   nothing
-- `roles` or `roles_exact` on an entry that binds a target of any product but
-  Oracle → error, since `user apply` is built on Oracle only. An override with
+- `roles` or `roles_exact` on an application entry that binds a target of any
+  product but Oracle and PostgreSQL, or on a `personal_accounts:` entry that
+  binds a target of any product but Oracle → error, since `user apply` is built
+  for that entry nowhere else. An override with
   `roles: []` → error, since `roles_exact` would revoke every role. A null or
   empty tablespace name in `oracle.quota` → error
 - `roles_exact: true` with no `roles:`, or an empty list → error, since it would

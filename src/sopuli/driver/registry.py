@@ -277,8 +277,10 @@ DRIVERS: dict[str, DatabaseDriver] = {
         # unless another declared target connects to them (#1501). UC-3: `sql
         # run`, a read declared as a cursor in a read-only transaction and a
         # write as a prepared statement (#1693), as a run-as role that is not
-        # the service role or a member of it (#1700).
-        commands=CONNECTING_COMMANDS | {"sql.run"},
+        # the service role or a member of it (#1700). UC-4: `user apply` for
+        # application accounts, as a run-as role with CREATEROLE (#1763). A
+        # personal rule's `roles` are refused at config load until #1764.
+        commands=CONNECTING_COMMANDS | {"sql.run", "user.apply"},
     ),
     # The module that imports PyMySQL, for the reason the Oracle entry names
     # `session`. `pymysql` is the module the `mysql` extra installs (#1202,

@@ -149,9 +149,11 @@ def held_roles(cursor: Cursor, account: Principal) -> list[str]:
 
 
 def default_role(cursor: Cursor, account: Principal) -> str:
-    """The account's stored default role, or ``""``."""
-    rows = _rows(cursor, DEFAULT_ROLE, (account.user, account.host))
-    return rows[0][0] if rows and rows[0][0] not in ("", "None") else ""
+    """The account's stored default role, or ``""``. Read raw, so a SQL
+    ``NULL`` is no role and a role named ``None`` is that role."""
+    cursor.execute(DEFAULT_ROLE, (account.user, account.host))
+    row = cursor.fetchone()
+    return "" if row is None or row[0] is None else text(row[0])
 
 
 def direct_privileges(cursor: Cursor, account: Principal) -> tuple[str, ...]:

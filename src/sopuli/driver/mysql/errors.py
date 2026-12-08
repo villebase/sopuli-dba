@@ -122,19 +122,13 @@ MYSQL_RULES: dict[int, Rule] = {
     SPECIFIC_ACCESS_DENIED: Rule(
         "authorization",
         hint=(
-            "the session's account lacks a privilege the statement needs: the tool "
-            "account, or for `user apply` the run-as account. Changing an account that "
-            "holds SYSTEM_USER needs SYSTEM_USER, which neither must hold. A GRANT of a "
-            "role needs WITH ADMIN OPTION on it or ROLE_ADMIN, and the server gives this "
-            "answer too for a role that does not exist"
+            "the tool account lacks a privilege the statement needs. Changing an account "
+            "that holds SYSTEM_USER needs SYSTEM_USER, which the tool account must not hold"
         ),
     ),
     ROLE_NOT_GRANTED: Rule(
         "database",
-        hint=(
-            "SET DEFAULT ROLE named a role the account does not hold: it was revoked "
-            "after the plan read the account. Run `user apply` again"
-        ),
+        hint="the statement named a role the account does not hold",
     ),
     # `database`, not `internal`, though the fault is sopuli's (#1647): the
     # server answered, refusing the form of a hash the client computed. The

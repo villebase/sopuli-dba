@@ -150,6 +150,20 @@ RUN_AS_GRANT_HINT = (
     "02-mysql-privileges.md section 9 lists the grants it needs"
 )
 
+#: The hints a role statement of `user apply` gets in place of the shared
+#: ones, which other commands meet too (``14_user_apply_probe.py``, UA3, UA4).
+_USER_APPLY_HINTS = {
+    "1227": (
+        "the run-as account lacks the right to the role: WITH ADMIN OPTION on it, or "
+        "ROLE_ADMIN. The server gives this answer too for a role that does not exist, "
+        "and for an account that holds SYSTEM_USER, which the run-as account must not hold"
+    ),
+    "3530": (
+        "SET DEFAULT ROLE named a role the account does not hold: it was revoked after "
+        "the plan read the account. Run `user apply` again"
+    ),
+}
+
 #: The hint for a `profile:` rule on a MySQL server, the registry's, so
 #: `account list`'s refusal with no connection says the same (#1598).
 NO_PROFILES = no_profiles_hint("mysql")
@@ -1028,7 +1042,9 @@ class MysqlSession(StatementRunning, ClosesConnection):
         if action.kind not in (ActionKind.GRANT, ActionKind.REVOKE, ActionKind.DEFAULT_ROLE):
             raise ValueError(f"no MySQL statement for the action {action}")
         require_read_write(self.scope(), target=self.target.name)
-        found = self._read(lambda cursor: provisioning.find_account(cursor, account))
+        found = self._read_grants(
+            lambda cursor: provisioning.find_account(cursor, account), hint=RUN_AS_GRANT_HINT
+        )
         if found is None:
             raise DriverError(
                 f'account "{account}" does not exist on target "{self.target.name}"',
@@ -1036,7 +1052,9 @@ class MysqlSession(StatementRunning, ClosesConnection):
             )
         if action.kind is ActionKind.REVOKE:
             role = Principal(*split(action.subject))
-            if not self._read(lambda cursor: provisioning.holds(cursor, found, role)):
+            if not self._read_grants(
+                lambda cursor: provisioning.holds(cursor, found, role), hint=RUN_AS_GRANT_HINT
+            ):
                 return False
             statement = provisioning.revoke_role(role, found)
         elif action.kind is ActionKind.GRANT:
@@ -1045,15 +1063,30 @@ class MysqlSession(StatementRunning, ClosesConnection):
             roles = default_roles_after(desired, self.observe_account(account))
             if roles is None:
                 return False
-            spelled = [self._spelled(role) for role in roles]
+            # A declared role comes back upper-cased, so it is looked up by
+            # upper(); a kept role comes back as the account holds it, and is
+            # named so, since another role may differ from it only in case.
+            declared = {role.upper() for role in desired.roles}
+            spelled = [
+                self._spelled(role) if role in declared else Principal(*split(role))
+                for role in roles
+            ]
             statement = provisioning.set_default_roles(spelled, found)
-        self._read(lambda cursor: cursor.execute(statement))
+        try:
+            self._read(lambda cursor: cursor.execute(statement))
+        except DriverError as error:
+            hint = _USER_APPLY_HINTS.get(error.code or "")
+            if hint is not None:
+                error.hint = hint
+            raise
         return True
 
     def _spelled(self, role: str) -> Principal:
         """The one role ``role`` matches by ``upper()``, as the server spells
         it. The plan checked this; a role dropped or added since raises."""
-        matches = self._read(lambda cursor: provisioning.find_role(cursor, role))
+        matches = self._read_grants(
+            lambda cursor: provisioning.find_role(cursor, role), hint=RUN_AS_GRANT_HINT
+        )
         if len(matches) == 1:
             return matches[0]
         what = "does not exist" if not matches else "now matches more than one role"

@@ -353,9 +353,8 @@ def _admin_option(cursor: Cursor, role: Principal, me: Principal) -> bool:
 
 def holds(cursor: Cursor, account: Principal, role: Principal) -> bool:
     """Whether ``account`` holds ``role`` by a direct grant, both as the
-    server spells them. Read before a revoke and after a grant: the server
-    answers a grant of a role already held, and a revoke of one not held,
-    with success (``14_user_apply_probe.py``, UA4)."""
+    server spells them. Read before a revoke: the server answers a revoke of
+    a role not held with success (``14_user_apply_probe.py``, UA4)."""
     cursor.execute(admin.ROLE_EDGES, (account.user, account.host))
     return role.key() in {p.key() for p in _named(cursor.fetchall())}
 

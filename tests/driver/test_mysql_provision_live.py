@@ -312,6 +312,49 @@ def test_exact_revokes_a_hand_granted_role_and_a_second_revoke_sends_nothing(
     assert estate.session.apply_action(app, revoke, _desired(exact=True)) is False
 
 
+def test_a_kept_default_role_is_named_as_held_beside_a_role_differing_in_case(
+    estate: Estate,
+) -> None:
+    """#1781: a kept role is named as the account holds it, not looked up by
+    upper(), which would find its twin too and fail after the grant went."""
+    n = estate.names
+    app = f"{n['app']}@%"
+    kept, twin = f"{n['r2']}_k", f"{n['r2'].upper()}_K"
+    estate.admin(
+        f"create role `{kept}`@`%`, `{twin}`@`%`",
+        f"create user `{n['app']}`@`%` identified by 'Acme-pw1'",
+        f"grant `{kept}`@`%` to `{n['app']}`@`%`",
+        f"set default role `{kept}`@`%` to `{n['app']}`@`%`",
+    )
+    try:
+        desired = _desired(f"{n['r1']}@%")
+        assert _run(estate, app, desired, Secret("Acme-Kept-pw1")) == [True, True]
+        seen = estate.session.observe_account(app)
+    finally:
+        estate.admin(f"drop role `{kept}`@`%`, `{twin}`@`%`")
+    assert seen.roles == (
+        RoleGrantState(f"{n['r1']}@%", True),
+        RoleGrantState(f"{kept}@%", True),
+    )
+
+
+def test_a_grant_without_the_right_to_the_role_names_the_run_as_account(
+    estate: Estate,
+) -> None:
+    """The run-as account holds r2 without WITH ADMIN OPTION: 1227, with
+    user apply's hint rather than the tool account's."""
+    n = estate.names
+    app = f"{n['app']}@%"
+    estate.admin(f"create user `{n['app']}`@`%` identified by 'Acme-pw1'")
+    desired = _desired(f"{n['r2']}@%")
+    actions, _ = plan(desired, estate.session.observe_account(app))
+    grant = next(a for a in actions if a.kind is ActionKind.GRANT)
+    with pytest.raises(DriverError) as caught:
+        estate.session.apply_action(app, grant, desired)
+    assert caught.value.code == "1227"
+    assert "run-as account lacks the right to the role" in str(caught.value.hint)
+
+
 def test_a_create_reaches_no_log_with_the_password_and_logs_in(estate: Estate) -> None:
     """Invariant 15 for the create. With the general log on, written to a
     table, and the long statement history on, the run-as account creates the

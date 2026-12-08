@@ -684,3 +684,23 @@ account.
   `APPLICABLE_ROLES` (`13_statement_run_probe.py`, #1714). For a write it reads
   `INFORMATION_SCHEMA.TABLES` and `ENGINES`, which list the tables it has a
   privilege on, to refuse a write to one without transactions (UC-3 §4).
+
+## 9. UC-4 adds no grant to the tool account
+
+The tool account's grants in §2.1 do not change. UC-4 creates an account and
+grants it its declared roles as the run-as account, never as the tool account
+(`../use-cases/uc-04-user-provisioning.md` §7.3).
+
+- The run-as account needs `CREATE USER`, and `WITH ADMIN OPTION` on each role
+  it grants or revokes, or `ROLE_ADMIN`. A grant or a revoke without that right
+  is refused, `1227`. `CREATE USER` is enough for `SET DEFAULT ROLE` on another
+  account: an account with only `WITH ADMIN OPTION` grants the role and is
+  refused the default, `1227` (`14_user_apply_probe.py`, UA3, on 8.0.46, 8.4.13
+  and 9.7.4).
+- The create is `CREATE USER … IDENTIFIED WITH caching_sha2_password AS 0x…`,
+  with the hash computed on the client, as for a change (§6). The server keeps
+  it as it keeps the `ALTER USER`: the hash, never the password (UA1).
+- The server answers a grant of a role that does not exist with `1227`, as it
+  answers a role the account may not grant. A grant of a role already held,
+  and a revoke of one not held, succeed and change nothing. So the answer to a
+  statement does not say what changed: a run reads the roles again (UA3, UA4).

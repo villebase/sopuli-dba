@@ -1451,15 +1451,35 @@ before it relies on them.
   to create an account, grant it a role, and set its default role?**
   Not run. Open: whether `SET DEFAULT ROLE … FOR` another account needs more
   than `CREATE USER`.
-- `unverified` `uc4-mssql-create-text` — **What does SQL Server keep of
+- `verified` `uc4-mssql-create-text` (#1791) — **What does SQL Server keep of
   `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`?**
-  Not run for the create. The server takes the statement (HV3), and for
-  `ALTER LOGIN … HASHED` a server audit's `BATCH_COMPLETED_GROUP` keeps the
-  last half of the value's hex digits (`design/02-mssql-privileges.md` §6.1).
-- `unverified` `uc4-mssql-run-as-grants` — **What does a run-as login need to
-  create a login, a user in each database, and a role membership there?**
-  Not run. Open: the permissions in each database, and how a session that
-  lands in `master` creates a user in another database.
+  The same as of `ALTER LOGIN … HASHED`: the value, never the password.
+  Extended Events and the default trace keep the create with no text. The
+  audit's `CR` record masks the value whole, and `BATCH_COMPLETED_GROUP`
+  keeps its last 70 of 140 hex digits, also for a create that fails. A login
+  with only `ALTER ANY LOGIN` sends it, with `, CHECK_POLICY = OFF`, and the
+  password logs in. The same login then turns `CHECK_POLICY` and
+  `CHECK_EXPIRATION` on, and the password still logs in. A login that exists
+  is refused, `15025`.
+  Measured on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9.
+  `sql/mssql/18_user_apply_probe.py` measures it.
+- `verified` `uc4-mssql-run-as-grants` (#1791) — **What does a run-as login
+  need to create a login, a user in each database, and a role membership
+  there?**
+  `ALTER ANY LOGIN` for the login. In each database, a user, and `ALTER ANY
+  USER` for `CREATE USER … FOR LOGIN`; without the user, `USE` is refused,
+  `916`, and without the grant the create, `15247`. A user-defined role
+  needs `ALTER` on the role or `ALTER ANY ROLE`. **A fixed role, such as
+  `db_datareader`, needs membership of `db_owner`**: `ALTER ANY ROLE`,
+  `db_securityadmin` and `db_accessadmin` are refused it. The session lands
+  in `master` and reaches another database with `USE` as a batch of its own;
+  the next batches run there. A role membership the login may not change and
+  a role that does not exist are both refused, `15151`. A user name that
+  exists is refused, `15023`, and a second user for the same login, `15063`.
+  Adding a member already in a role, and dropping one not in it, succeed and
+  change nothing, so a run reads the roles again.
+  Measured on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9.
+  `sql/mssql/18_user_apply_probe.py` measures it.
 
 ### Vault
 

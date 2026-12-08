@@ -10,8 +10,8 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle and PostgreSQL, for application and personal accounts, and on MySQL for
-application accounts. It is not built on any other product.** On MariaDB and
+Oracle, PostgreSQL and MySQL, for application and personal accounts. It is
+not built on any other product.** On MariaDB and
 SQL Server UC-4 is specified only, and has no build issue. The umbrella issue
 is #1742.
 The parts are these:
@@ -31,7 +31,7 @@ The parts are these:
 | `user apply` for personal accounts on PostgreSQL | built (#1764) |
 | The MySQL statements and reads | built (#1775) |
 | `user apply` for application accounts on MySQL | built (#1776) |
-| `user apply` for personal accounts on MySQL | #1777 |
+| `user apply` for personal accounts on MySQL | built (#1777) |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -125,10 +125,9 @@ The existing entries gain keys. There is no third kind of account.
 The example below declares one application account and two personal accounts.
 The Oracle keys are built (#1744). PostgreSQL has no keys of its own in this
 version (§7.2), nor does MySQL (§7.3), and the other products' keys are not
-built. `roles` and `roles_exact` load on an application entry that binds
-Oracle, PostgreSQL or MySQL targets (#1763, #1776), and on a
-`personal_accounts:` entry that binds Oracle or PostgreSQL targets (#1764),
-until each other product's build lifts that: an entry that binds another
+built. `roles` and `roles_exact` load on an application entry or a
+`personal_accounts:` entry that binds Oracle, PostgreSQL or MySQL targets
+(#1763, #1764, #1776, #1777), until each other product's build lifts that: an entry that binds another
 product's target is refused when the file loads, exit 9. On MySQL a role is
 an account, so it names its host, as `acme_read_role@%`. A bare name is
 refused when the file loads, exit 9, as a `role:` rule's is (#1225). An
@@ -456,7 +455,7 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle or `42710` on PostgreSQL, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
+| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, `42710` on PostgreSQL or `1396` on MySQL, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
 | the create, after the delivery, and a read of the account finds it missing | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
 | the create, after the delivery, and a read of the account finds it | the account, with its owner holding its password: the create took effect. The token is handed over and the record written | grants the roles, and does not touch the password |
 | the create, after the delivery, and the account cannot be read: the session is gone, the read fails, or the run was interrupted once the statement was out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
@@ -499,8 +498,8 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1 and §7.2 are built, for application and personal accounts, and §7.3
-for application accounts. Everything else below is specified and not built.
+§7.1, §7.2 and §7.3 are built, for application and personal accounts.
+Everything else below is specified and not built.
 What a product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.
@@ -732,7 +731,10 @@ server's spelling. A declared role that matches two roles, such as
 `acme_role@%` and `ACME_ROLE@%`, is refused at plan time, exit 5, and the
 message names both. So is an account that holds two roles whose names differ
 only in case, as on Oracle (§7.1) and PostgreSQL. The account is created as
-the config writes it, not folded as on PostgreSQL. A create is refused at plan
+the config writes it, not folded as on PostgreSQL, so a personal account's
+`vault_path` delivery writes under that spelling, `user@host` (UC-2 §6.6). A
+create of an account that exists is refused with `1396` (UA4), which §6 reads
+as another actor's create where a read then finds the account. A create is refused at plan
 time, exit 5, where the server has an account, at any host, whose user part
 differs from the declared one only in case, and the message names that
 account. So no second account a DBA reads as the same name is made. A

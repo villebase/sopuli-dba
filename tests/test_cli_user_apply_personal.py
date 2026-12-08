@@ -1196,3 +1196,116 @@ def test_a_store_that_keeps_the_database_name_gets_the_created_spelling(
 def test_created_name_folds_as_the_product_does(product: str, spelled: str) -> None:
     """PostgreSQL folds `A` to `Z` only, as the driver creates the role."""
     assert user_apply.created_name("Dev_Älpha", product) == spelled
+
+
+# ----------------------------------------------------------- MySQL, #1777 ---
+
+MY_ACCOUNT = "dev_alpha@%"
+
+#: The target is a MySQL server, under the same name, so the fixtures serve
+#: it. Each account and role names its host (UC-4 §7.3).
+MYSQL = (
+    JOURNALLED.replace(
+        "    type: oracle\n    environment: dev\n    dsn: db-alpha.example.com:1521/ALPHA\n",
+        "    type: mysql\n    environment: dev\n    dsn: db-alpha.example.com:3306\n",
+    )
+    .replace("[dev_alpha, dev_beta]", "['dev_alpha@%', 'dev_beta@%']")
+    .replace("[acme_read_role]", "['acme_read_role@%']")
+    .replace("role: acme_hand_role", "role: 'acme_hand_role@%'")
+)
+
+
+def my_record_at(account: str = MY_ACCOUNT) -> str:
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    return record_path(records, target=TARGET, account=account, product="mysql")
+
+
+def test_a_mysql_personal_account_is_created(write_config: WriteConfig, personal: Any) -> None:
+    """UC-4 §5.2 on MySQL: deliver, create, grant, record, in that order."""
+    assert "type: mysql" in MYSQL
+
+    result = apply(write_config, "--account", MY_ACCOUNT, config=MYSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"], row["delivered"]) == ("CREATED", True, "vault_wrapped")
+    assert personal["events"] == ["deliver", "create", "grant"]
+    assert personal["journal"].read(my_record_at()) is not None
+
+
+def test_a_mysql_role_rule_grants_to_an_existing_member(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A `role:` rule admits an existing account that holds its role, and
+    `user apply` grants it the rule's roles. Nothing is drawn or delivered."""
+    member = "dev_gamma@%"
+    personal["session"].accounts[member.upper()] = converged(roles=())
+    personal["session"].roles_of[member.upper()] = ("acme_hand_role@%",)
+
+    result = apply(write_config, "--account", member, config=MYSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    assert personal["events"] == ["grant", "default_role"]
+    assert personal["backend"].delivered == []
+
+
+def test_a_mysql_create_another_actor_beat_hands_nothing_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """`1396` is MySQL's answer to a `CREATE USER` whose account exists
+    (#1774): with a read that finds the account, another actor created it
+    after the read under the lock (UC-4 §6)."""
+    beaten = DriverError("1396 (HY000): Operation CREATE USER failed for 'dev_alpha'@'%'")
+    beaten.code = "1396"
+    beaten.password_sent = True
+    personal["session"].create_error = beaten
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", MY_ACCOUNT, config=MYSQL)
+
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "delivered" not in row
+    assert "1396" in row["error"]["message"]
+    assert "does not hold its password" in row["error"]["hint"]
+    assert TOKEN not in result.output
+    assert personal["journal"].read(my_record_at()) is None
+
+
+@pytest.mark.parametrize("code", ["ORA-01920", "42710"])
+def test_another_products_code_is_not_mysqls_name_conflict(
+    write_config: WriteConfig, personal: Any, code: str
+) -> None:
+    """Each product's own code: on MySQL another product's code says nothing
+    about another actor, so a create that took effect is settled by the read."""
+    other = DriverError(f"{code}: not this product's code", code=code)
+    other.password_sent = True
+    personal["session"].create_error = other
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", MY_ACCOUNT, config=MYSQL)
+
+    (row,) = rows(result)
+    assert row["delivered"] == "vault_wrapped"
+    assert "does not hold its password" not in row["error"]["hint"]
+    assert personal["journal"].read(my_record_at()) is not None
+
+
+def test_a_mysql_store_that_keeps_the_database_name_gets_user_at_host(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """`vault_path` writes under the name the server stores, the config's
+    spelling `user@host` (UC-2 §6.6)."""
+    personal["backend"].stored_name = True
+
+    result = apply(
+        write_config,
+        "--account",
+        "Dev_Alpha@%",
+        config=MYSQL.replace("'dev_alpha@%'", "'Dev_Alpha@%'"),
+    )
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert [account for account, _ in personal["backend"].delivered] == ["Dev_Alpha@%"]

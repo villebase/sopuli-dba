@@ -43,6 +43,7 @@ from sopuli.config.products import account_matcher
 from sopuli.config.selection import select
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
+from sopuli.driver.mysql_family.errors import CANNOT_USER
 from sopuli.driver.postgres.errors import DUPLICATE_OBJECT
 from sopuli.driver.postgres.roles import ascii_lower
 from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
@@ -850,6 +851,8 @@ _EXISTS, _ABSENT, _UNKNOWN = "exists", "absent", "unknown"
 #: Oracle's. PostgreSQL's driver categorizes a lost or ended session, class
 #: ``08`` and ``57P``, as ``connectivity``, which :func:`_settle` reads first.
 #: A cancelled statement there, ``57014``, leaves a session that can read.
+#: MySQL's driver categorizes a server gone or a connection lost, ``2006``
+#: and ``2013``, as ``connectivity`` too (`driver/mysql_family/errors.py`).
 _SESSION_LOST = frozenset(
     {"ORA-03113", "ORA-03114", "ORA-03135", "ORA-00028", "ORA-01013", "DPY-4011", "DPI-1080"}
 )
@@ -857,8 +860,13 @@ _SESSION_LOST = frozenset(
 #: Each product's answer to a create whose name another account or role has:
 #: ORA-01920 to Oracle's `CREATE USER` (`driver/oracle/errors.py`), and
 #: ``42710``, ``duplicate_object``, to PostgreSQL's `CREATE ROLE`
-#: (`driver/postgres/errors.py`).
-NAME_CONFLICT = {"oracle": "ORA-01920", "postgresql": DUPLICATE_OBJECT}
+#: (`driver/postgres/errors.py`), and ``1396`` to MySQL's `CREATE USER`
+#: (`driver/mysql_family/errors.py`, measured in #1774).
+NAME_CONFLICT = {
+    "oracle": "ORA-01920",
+    "postgresql": DUPLICATE_OBJECT,
+    "mysql": str(CANNOT_USER),
+}
 
 
 def created_name(account: str, product: str) -> str:
@@ -867,7 +875,8 @@ def created_name(account: str, product: str) -> str:
     upper case on Oracle, as an unquoted `CREATE USER` folds it, and lower case
     on PostgreSQL (#1759), ``A`` to ``Z`` only, with the driver's own
     :func:`~sopuli.driver.postgres.roles.ascii_lower`. As typed on any other
-    product."""
+    product: on MySQL the create names the account as the config writes it,
+    ``user@host``, and the server stores that spelling (#1773)."""
     if product == "oracle":
         return account.upper()
     if product == "postgresql":
@@ -1064,6 +1073,9 @@ def _apply_account(
                 # where no account exists, nobody beat the create, and the
                 # read below settles it as one that logs in nowhere. On
                 # PostgreSQL every role of the name is the account (#1759).
+                # On MySQL a role is an account, and the read finds it; a
+                # `1396` where no account exists is settled by the read
+                # below too.
                 with contextlib.suppress(Exception):
                     beaten = bool(session.observe_account(account).exists)
             settled = (

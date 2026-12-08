@@ -4645,6 +4645,62 @@ The role is created in lower case, so the owner logs in as `dev_alpha` with
 the unwrapped password, from `psql` or any client. `account list` shows the
 record, and a second run is `IN_SYNC`, as on Oracle.
 
+On MySQL, save `user-apply-personal-mysql.yaml`: it is `user-apply-mysql.yaml`
+with a personal entry, `delivery:` and `reset_records:` in place of the
+application. Each account and role names its host:
+
+```yaml
+personal_accounts:
+  - accounts: [dev_alpha@%, dev_beta@%]
+    roles: [acme_read_role@%]
+```
+
+The run-as account `dba_my`, set up for `user apply` on MySQL above, creates
+the account:
+
+```
+$ sopuli --config user-apply-personal-mysql.yaml user apply --account 'dev_alpha@%'
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT      TARGET     INTENT                       SECRET
+dev_alpha@%  mysql-dev  create, grant, default_role  -
+
+ACCOUNT      TARGET     STEP
+dev_alpha@%  mysql-dev  create the account with a new password, delivered by `vault_wrapped`
+dev_alpha@%  mysql-dev  grant ACME_READ_ROLE@%
+dev_alpha@%  mysql-dev  set the default roles to ACME_READ_ROLE@%
+
+ACCOUNT      TARGET     STATE    DETAIL
+dev_alpha@%  mysql-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted ACME_READ_ROLE@%; set the default roles to ACME_READ_ROLE@%
+
+1 of 1 accounts changed
+
+hand this to dev_alpha@% for mysql-dev; it unwraps once:
+
+    <TOKEN>
+
+It stops working at 2026-12-08T18:20:49.673902Z, and the first unwrap is the
+last. Do not unwrap it to check -- that spends the person's one read, and
+them finding it spent is the only warning either of you gets.
+```
+
+The owner logs in as `dev_alpha` with the unwrapped password, and
+`acme_read_role` is active at logon, as a default role. `account list` shows
+the record:
+
+```
+$ sopuli --config user-apply-personal-mysql.yaml account list
+ACCOUNT      TARGET     DECLARED BY  STATUS           DB_PW_CHANGED  RESET_AT
+dev_alpha@%  mysql-dev  names        OPEN             2026-12-08     2026-12-08T18:05:49.723494Z
+dev_beta@%   mysql-dev  names        ACCOUNT_MISSING  -              -
+
+2 declared accounts, 2 on the selected targets (1 not present)
+```
+
+A second run is `IN_SYNC`, as on Oracle. Each run prints the `ssl_mode:
+REQUIRED` warning of §*A MySQL server*, and `account list` its note on a
+block after failed logins.
+
 ---
 
 ## 10. Refusals worth seeing once

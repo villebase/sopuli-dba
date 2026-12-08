@@ -560,8 +560,9 @@ def refuse_oracle_attributes(
 #: application accounts there (UC-4 §1, #1748, #1763, #1776).
 APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL})
 
-#: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764).
-PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL})
+#: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764,
+#: #1777).
+PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL})
 
 
 def refuse_roles(
@@ -845,7 +846,8 @@ def check_personal_mysql_accounts(config: Config) -> None:
     an account, and ``CREATE ROLE dev_role`` makes ``dev_role@%`` (decision 4 of
     #1225). A MariaDB role has no host: it is stored with an empty one, and
     ``mysql.roles_mapping`` names it without one
-    (``sql/mariadb/05_identity_grants_probe.py``, TG7). So a MariaDB ``role:``
+    (``sql/mariadb/05_identity_grants_probe.py``, TG7). Each of a rule's
+    ``roles`` names its host on MySQL, for the same reason. A MariaDB ``role:``
     is the name alone, compared exactly (:func:`same_mariadb_role`), and one
     written with a host is refused: it would match no role, and the run would
     report only that there is no such role. A ``profile:`` names no account, and
@@ -864,6 +866,16 @@ def check_personal_mysql_accounts(config: Config) -> None:
                     declared_by="a personal account rule's `role:`",
                     at=at.key("role"),
                     example=typed_user(rule.role, default="dev_role"),
+                )
+            # A MySQL role is an account, so each of `roles` names its host
+            # too (UC-4 §7.3). On MariaDB the keys do not load at all.
+            for position, role in enumerate(rule.roles if expanded.target.type == MYSQL else ()):
+                refuse_a_bare_mysql_account(
+                    expanded,
+                    role,
+                    declared_by="a personal account rule's `roles`",
+                    at=at.key("roles").index(position),
+                    example=typed_user(role, default="dev_read_role"),
                 )
             for position, account in enumerate(rule.accounts):
                 refuse_a_bare_mysql_account(

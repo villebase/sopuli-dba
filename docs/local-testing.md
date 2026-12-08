@@ -4488,9 +4488,10 @@ nothing changed
 `delivery.method: manual` is refused for a create, exit 9: a new account's
 first password is never shown to the DBA.
 
-On PostgreSQL the same entry goes in `user-apply-pg.yaml` in place of the
-application, with the same `delivery:` and `reset_records:`. The run-as role
-of §*On PostgreSQL* creates the account:
+On PostgreSQL, save `user-apply-personal-pg.yaml`: it is `user-apply-pg.yaml`
+with the same personal entry, `delivery:` and `reset_records:` in place of the
+application. The run-as role `dba_pg`, set up for `user apply` on PostgreSQL
+above, creates the account:
 
 ```
 $ sopuli --config user-apply-personal-pg.yaml user apply --account dev_alpha

@@ -321,7 +321,7 @@ def reserved_names(setting: str | None) -> frozenset[str]:
                 end += 1
             if end == at:
                 break
-            name, at = _ascii_lower(text[at:end]), end
+            name, at = ascii_lower(text[at:end]), end
         at = _skip_spaces(text, at)
         if at < len(text) and text[at] != ",":
             break
@@ -370,7 +370,9 @@ def _quoted(text: str, at: int) -> tuple[str | None, int]:
         return "".join(parts), close + 1
 
 
-def _ascii_lower(name: str) -> str:
+def ascii_lower(name: str) -> str:
+    """``name`` with ``A`` to ``Z`` in lower case, and nothing else, as the
+    server folds an unquoted identifier in a multibyte encoding such as UTF-8."""
     return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
 
 

@@ -43,6 +43,8 @@ from sopuli.config.products import account_matcher
 from sopuli.config.selection import select
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
+from sopuli.driver.postgres.errors import DUPLICATE_OBJECT
+from sopuli.driver.postgres.roles import ascii_lower
 from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
 from sopuli.driver.registry import DRIVERS
 from sopuli.exit_codes import ExitCode
@@ -823,25 +825,22 @@ _SESSION_LOST = frozenset(
 #: ORA-01920 to Oracle's `CREATE USER` (`driver/oracle/errors.py`), and
 #: ``42710``, ``duplicate_object``, to PostgreSQL's `CREATE ROLE`
 #: (`driver/postgres/errors.py`).
-NAME_CONFLICT = {"oracle": "ORA-01920", "postgresql": "42710"}
+NAME_CONFLICT = {"oracle": "ORA-01920", "postgresql": DUPLICATE_OBJECT}
 
 
 def created_name(account: str, product: str) -> str:
     """The spelling the create gives ``account`` on ``product``, the name a
     store that keeps the database's name (``stored_name``) writes under:
     upper case on Oracle, as an unquoted `CREATE USER` folds it, and lower case
-    on PostgreSQL (#1759), ``A`` to ``Z`` only, as the driver creates it. As
-    typed on any other product."""
+    on PostgreSQL (#1759), ``A`` to ``Z`` only, with the driver's own
+    :func:`~sopuli.driver.postgres.roles.ascii_lower`. As typed on any other
+    product."""
     if product == "oracle":
         return account.upper()
     if product == "postgresql":
-        return account.translate(_ASCII_LOWER)
+        return ascii_lower(account)
     return account
 
-
-#: ``A`` to ``Z`` to lower case, and nothing else, as PostgreSQL folds an
-#: unquoted identifier in a multibyte encoding.
-_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 #: A create another actor beat to it: the account exists, and not with the
 #: password this run delivered.

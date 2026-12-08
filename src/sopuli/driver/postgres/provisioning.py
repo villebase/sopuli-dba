@@ -43,8 +43,8 @@ from sopuli.driver.postgres.roles import (
     FIRST_NORMAL_OID,
     GUARDED_ROLES,
     ROLE_NAME_QUERY,
-    _ascii_lower,
     _one_match,
+    ascii_lower,
 )
 from sopuli.driver.protocol import Cursor, DriverError
 from sopuli.exit_codes import ExitCode
@@ -356,7 +356,7 @@ def new_role_name(account: str) -> str:
     A name longer than :data:`NAME_BYTES` is refused: the server would cut it
     short, and no later verb would find the account by its declared name.
     """
-    name = _ascii_lower(account)
+    name = ascii_lower(account)
     if len(name.encode("utf-8")) > NAME_BYTES:
         raise NameTooLongError(
             f'"{account}" is longer than {NAME_BYTES} bytes, the longest role name '

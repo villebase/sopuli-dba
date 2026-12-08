@@ -7252,3 +7252,74 @@ the register.
   a catalog read on every run for what UC-5 already reports. Reporting
   nothing: an account with a global privilege granted by hand would pass as
   set up with no word of it.
+
+## #1790
+
+- **Decided:** 2026-12-08, #1790
+- **Question:** eight questions for `user apply` on SQL Server (UC-4 §7.5),
+  and a ninth that #1791's measurement raised. How are names matched, when
+  the server's collation decides how logins compare? What becomes of a new
+  login's `CHECK_POLICY` and `CHECK_EXPIRATION`, since a `HASHED` value is
+  sent with the policy off? Is `mssql.databases` required? Which existing
+  database user counts as the login's? What are a new login's default
+  database and schema? What is a direct privilege? What happens in an
+  Availability Group database? Which database roles does guardrail check 4
+  refuse? And may a fixed role such as `db_datareader` be declared, when
+  only a member of `db_owner` can add to it?
+- **Decision:** The maintainer's, each as recommended.
+  - Names are matched as on PostgreSQL and MySQL: by `upper()`, sent in the
+    server's spelling, and a declared role that matches two spellings is
+    refused at plan time, exit 5. A login is created as the config writes
+    it.
+  - `CHECK_POLICY` and `CHECK_EXPIRATION` are a declared attribute, by
+    default policy on and expiration off. They are set after the create and
+    compared on every declared login, except while UC-1's `policy_flags`
+    record is held for that login.
+  - `mssql.databases` is required where `roles` is set; without it a login
+    gets no database user. A listed database that is not `ONLINE`, is
+    read-only or is a readable secondary refuses the target at plan time,
+    exit 5.
+  - A database user mapped to the login by SID counts, whatever its name. A
+    user of the login's name with another SID refuses that database at plan
+    time, exit 5, naming it.
+  - `DEFAULT_DATABASE` is the first database in `mssql.databases`, set on
+    create only. The user's default schema is `dbo`. Neither is compared
+    afterwards.
+  - The direct privileges are the permissions granted to the user in each
+    listed database, except `CONNECT`. None is ever changed.
+  - A `create user` in a database in an Availability Group is refused at
+    plan time, exit 5. A create that matches the login's SID across the
+    replicas is its own issue.
+  - Guardrail check 4 refuses `db_owner`, `db_securityadmin`,
+    `db_accessadmin`, and any role that holds `CONTROL`, `ALTER ANY USER`,
+    `ALTER ANY ROLE` or `IMPERSONATE` in its database, directly or through
+    another role.
+  - A fixed role that check 4 does not refuse, such as `db_datareader`, may
+    be declared. Where the run-as login is not a member of `db_owner` in
+    that database, the plan refuses the target, exit 5, and the message
+    names `db_owner`.
+- **Why:** `upper()` is the rule the config and the planner already use on
+  every product. A login whose policy is off never locks out, so the flags
+  are compared like any attribute, and a run that stops after the create
+  converges on the next; a rotation turns the policy off on purpose while
+  its `policy_flags` record is held (UC-1). A login with no database user
+  holds no role, so the databases matter only where roles are declared, and
+  a change in a database that cannot take one would fail during the run
+  (invariant 4). A user matched by name only could hold roles the login
+  never reaches. The default database costs nothing beyond the create. A
+  database permission is the nearest thing to Oracle's
+  system privilege, and `CONNECT` is every user's. Each replica gives a new
+  login its own SID, so after a failover a user created on the primary maps
+  to no login: a refusal is better than a create that breaks then. Each role
+  check 4 refuses lets its holder manage other users in the database. Only
+  `db_owner` adds to a fixed role (#1791, RA8), and the account's own role
+  is not one check 4 refuses.
+- **Rejected:** following each collation: two rules for one config. Setting
+  the flags once and never reading them, or leaving the policy off: a run
+  that stops in between leaves a login that never locks out, and no run sees
+  it. `mssql.databases` always required: it would declare a database for a
+  login that needs none. Matching a user by name only. The server's own
+  defaults, `master` and `dbo`, and config keys for both. Reporting nothing
+  as a direct privilege. Creating in an Availability Group database
+  and documenting the remapping after a failover. Refusing `db_owner` only.
+  Refusing every fixed role: `db_datareader` is the usual read-only grant.

@@ -885,6 +885,59 @@ guardrail 9 refuses a login with administrative grants as a managed account
 policy with `account.profile` is refused by the absent `profile_management`
 capability, exit 5.
 
+The maintainer decided this and the rules up to *In effect at logon* in
+[#1790](../decisions/log.md#1790). `mssql.databases` is required where
+`roles` is set. Without it, a login gets no database user. A listed
+database that is not `ONLINE`, is read-only or is a readable secondary
+refuses the target at plan time, exit 5.
+
+**Names and case.** The server's collation decides how logins compare, and
+each database's collation how its users and roles compare. The tool matches
+as on PostgreSQL and MySQL (§7.2, §7.3). A declared role is matched by
+`upper()`, and each statement names it in the server's spelling. A declared
+role that matches two roles, possible only under a case-sensitive collation,
+is refused at plan time, exit 5, and the message names both. The login is
+created as the config writes it.
+
+**The policy flags.** `CHECK_POLICY` and `CHECK_EXPIRATION` are a declared
+attribute, by default policy on and expiration off, as `CREATE LOGIN` sets
+them. The run sets them after the create, and compares them on every
+declared login, as any attribute (§4). While UC-1's `policy_flags` record is
+held for a login, the plan leaves its flags alone: a rotation turned the
+policy off on purpose. A run that stops after the create converges on the
+next.
+
+**An existing database user.** A user mapped to the login by SID counts as
+the login's user, whatever its name. A user of the login's name with another
+SID, orphaned or another login's, refuses that database at plan time, exit
+5, and the message names it.
+
+**Default database and schema.** The create sets `DEFAULT_DATABASE` to the
+first database in `mssql.databases`, and each `create user` makes `dbo` the
+user's default schema. Neither is compared afterwards.
+
+**Direct privileges.** The permissions granted to the user in each listed
+database, except `CONNECT`. They are reported, and never changed.
+Server-level permissions are guardrail 9's (`../design/02-mssql-privileges.md`
+§5).
+
+**Availability Groups.** Each replica gives a new login its own SID, so after
+a failover a database user created on the primary maps to no login. A
+`create user` in a database that is in an Availability Group is refused at
+plan time, exit 5. A create that matches the SID on every replica is its own
+issue.
+
+**The roles guardrail check 4 refuses.** `db_owner`, `db_securityadmin`,
+`db_accessadmin`, and any role that holds `CONTROL`, `ALTER ANY USER`,
+`ALTER ANY ROLE` or `IMPERSONATE` in its database, held directly or through
+another role. Each lets its holder manage other users in the database.
+
+**A fixed role.** Another fixed role, such as `db_datareader`, may be
+declared. Only a member of `db_owner` can add to a fixed role or drop from
+one (`18_user_apply_probe.py`, RA8). So where the run-as login is not a
+member of `db_owner` in that database, the plan refuses the target, exit 5,
+and the message names `db_owner`.
+
 **In effect at logon.** A database role's membership is in effect as soon as
 it is granted. There is no default-role step.
 

@@ -1389,17 +1389,31 @@ before it relies on them.
   create, binding the account's name only. Measured on the tier-1 release only;
   gate 2's probe still issues `ALTER USER` alone, so `ddl-text-versions` is
   about that statement.
-- `unverified` `uc4-pg-create-text` — **Does `CREATE ROLE … LOGIN PASSWORD
-  'SCRAM-SHA-256$…'` leave only the verifier in the server log,
+- `verified` `uc4-pg-create-text` (#1760) — **Does `CREATE ROLE … LOGIN
+  PASSWORD 'SCRAM-SHA-256$…'` leave only the verifier in the server log,
   `pg_stat_statements` and `pg_stat_activity`?**
-  Not run. `pg-password-text` measured `ALTER ROLE … PASSWORD` only.
-- `unverified` `uc4-pg-run-as-grants` — **What does a run-as role need to
-  create a login role, grant it a role, and revoke a membership another role
-  granted?**
-  Not run. `CREATEROLE` creates a role, and from 16 a grant needs `ADMIN
-  OPTION` on the role granted (`design/02-postgres-privileges.md` §1). Open:
-  whether that is all, on 13 to 18, and what `REVOKE` needs for a membership
-  that another role granted.
+  Yes. The three keep the create as they keep `ALTER ROLE … PASSWORD`
+  (`pg-password-text`): the log with `log_statement = all`, and the text of a
+  create that fails under the default `log_statement = none`;
+  `pg_stat_statements` always; `pg_stat_activity` for an idle session. Each
+  holds the verifier in full, and none holds the password. Measured on 13.23,
+  14.25, 15.20, 16.16, 17.12 and 18.7.
+  `sql/postgres/13_user_apply_probe.sql` measures it.
+- `verified` `uc4-pg-run-as-grants` (#1760) — **What does a run-as role need
+  to create a login role, grant it a role, and revoke a membership another
+  role granted?**
+  `CREATEROLE` creates a login role on every release measured, and a name
+  another role has is refused with `42710`. On 13 to 15, `CREATEROLE` alone
+  grants and revokes any role that is not a superuser, whoever granted the
+  membership. From 16, a grant needs `ADMIN OPTION` on the role, `42501`
+  otherwise. A revoke removes only a membership the run-as role granted
+  itself. A `REVOKE` of one that another role granted is accepted with
+  `WARNING 01000` and removes nothing. `REVOKE … GRANTED BY` that role is
+  refused, `42501`, and accepted once the run-as role is a member of that role
+  and so has its privileges. So the answer to a revoke is not its status: a
+  run must read the membership again.
+  Measured on 13.23, 14.25, 15.20, 16.16, 17.12 and 18.7.
+  `sql/postgres/13_user_apply_probe.sql` measures it.
 - `unverified` `uc4-mysql-create-text` — **What does MySQL keep of `CREATE
   USER … IDENTIFIED WITH caching_sha2_password AS 0x…`?**
   Not run. The probes measured `ALTER USER` with a hash, and a `CREATE USER`

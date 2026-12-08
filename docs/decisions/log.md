@@ -7175,3 +7175,40 @@ the register.
   an account nothing asked the run to set up. Reporting nothing for those
   targets: the operator would not see that the predicate was read there and
   admitted nothing.
+
+## #1759
+
+- **Decided:** 2026-12-07, #1759
+- **Question:** three questions for `user apply` on PostgreSQL (UC-4 §7.2).
+  In which spelling is a new account created? What does the run report as a
+  privilege granted directly to the account, as Oracle reports a system
+  privilege? And from 16, where the run-as role cannot revoke a membership
+  another role granted, what does `roles_exact` do with one?
+- **Decision:** The maintainer's, each as recommended. A new account is
+  created in lower case, the spelling an unquoted `CREATE ROLE` gives. The
+  role attributes `CREATEDB`, `CREATEROLE`, `REPLICATION` and `BYPASSRLS` are
+  the direct privileges, and none is ever changed. Guardrail check 4 already
+  turns away an account with `CREATEROLE`, `REPLICATION` or `BYPASSRLS`, so
+  `CREATEDB` is the one reported. Object grants are not read. Under
+  `roles_exact`, a membership another role granted, on 16 and later, is kept,
+  reported and counted as kept, as Oracle's `roles_exact` keeps a common grant
+  it cannot revoke from a PDB. A role that another role granted as well as the
+  run-as role is kept whole.
+- **Why:** lower case is what every later verb and a DBA typing the name
+  unquoted in `psql` reach, as Oracle creates the upper case that its unquoted
+  names give. The attributes are cluster-wide, as a system privilege is
+  database-wide, and `pg_roles` gives them in the read the run already makes;
+  object grants are per database, and UC-5's `report privileges` lists them.
+  On 16 and later a plain `REVOKE` of another role's grant is accepted with a
+  warning and removes nothing, and `REVOKE … GRANTED BY` works only where the
+  run-as role is a member of the grantor (#1760). The grantor is often the
+  bootstrap superuser, which the run-as role can never be a member of.
+- **Rejected:** the config's spelling as written: `Acme_App_User` would make a
+  role that `psql` reaches only quoted. Reading object grants in the
+  connected database: UC-5's catalog read on every run, and still blind to
+  the cluster's other databases. Reporting nothing: an account with
+  `CREATEDB` would pass as set up with no word of it. Revoking with
+  `GRANTED BY` where the run-as role may: it would push a DBA to make the
+  run-as role a member of other roles to gain a revoke. Refusing such an
+  account at plan time: an account a DBA once granted a role to by hand could
+  never be provisioned under `roles_exact` on 16.

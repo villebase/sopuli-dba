@@ -54,7 +54,9 @@ needs `CREATE USER`, `ADMIN OPTION` on each role it grants or revokes, and
 `UPDATE` on the `mysql` schema, without which `SET DEFAULT ROLE … FOR`
 another account is refused, `1044` (`19_user_apply_probe.py`, UA3, UA6;
 UC-4 §7.4, [#1786](../decisions/log.md#1786)). The tool account never needs
-them. The run-as account also needs §2.1's reads and its optional column
+them.
+
+The run-as account also needs the reads of §2.1 and its optional column
 grant `SELECT (default_role)`, since the plan reads each account's roles and
 default role as it.
 

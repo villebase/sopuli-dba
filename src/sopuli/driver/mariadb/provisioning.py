@@ -9,7 +9,8 @@ Three jobs, the reads given a cursor so they run in tier 0 against a fake one:
   refuses a target with anything missing at plan time, exit 5 (invariant 4);
 * :func:`grant_role`, :func:`revoke_role` and :func:`set_default_role` build
   the role statements the session sends. The create, which carries a value,
-  is :func:`~sopuli.driver.mariadb.password.create_user`.
+  is built in :mod:`sopuli.driver.mariadb.password`, beside the other
+  statements that carry a value.
 
 **Names** follow #1785. The account is found as the config writes it: the
 user exactly, the host without case. A MariaDB role has no host, so a declared
@@ -402,9 +403,9 @@ def _plugin_active(cursor: Cursor, plugin: str) -> bool:
 
 # --------------------------------------------------------- the statements ---
 # An account is named `user`@`host` and a role `role`, between backquotes:
-# GRANT takes no bind values. The create is
-# :func:`~sopuli.driver.mariadb.password.create_user`, beside the other
-# statements that carry a value.
+# GRANT takes no bind values. The create is built in
+# :mod:`sopuli.driver.mariadb.password`, beside the other statements that
+# carry a value.
 
 
 def _role_sql(role: str) -> str:

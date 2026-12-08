@@ -704,8 +704,11 @@ CREATE USER `acme_app`@`10.%` IDENTIFIED WITH caching_sha2_password AS 0x…
 ```
 
 MySQL keeps a statement that fails to parse in `performance_schema`'s history
-as sent, and a hex literal always parses. What the server keeps of this create
-statement is not measured (unverified: uc4-mysql-create-text).
+as sent, and a hex literal always parses. The server keeps this create as it
+keeps the `ALTER USER`. The general log keeps the hash in hex. The slow log,
+the statement history, the digest's sample and the binary log keep it as a
+string. None of them keeps the password, on 8.0.46, 8.4.13 and 9.7.4
+(`sql/mysql/14_user_apply_probe.py`, UA1).
 
 **The attributes.** The name is `user@host`, as the config already declares
 it: the host part is part of the name. The plugin is always
@@ -729,9 +732,12 @@ which the server gives every account.
 
 **The run-as account** needs `CREATE USER` to create an account, and the right
 to grant or revoke each role the run would grant or revoke: `WITH ADMIN
-OPTION` on the role, or `ROLE_ADMIN`.
-Which privilege `SET DEFAULT ROLE` needs for another account is not measured
-(unverified: uc4-mysql-run-as-grants).
+OPTION` on the role, or `ROLE_ADMIN`. `SET DEFAULT ROLE` for another account
+needs `CREATE USER`, which the run-as account already holds. Without the right
+to a role, a grant or a revoke of it is refused with `1227`. A grant of a role
+that does not exist gets the same answer, so the plan reads both before the
+run. A grant of a role already held, and a revoke of one not held, succeed and
+change nothing (UA3, UA4).
 
 ### 7.4 MariaDB
 

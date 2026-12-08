@@ -1414,15 +1414,29 @@ before it relies on them.
   run must read the membership again.
   Measured on 13.23, 14.25, 15.20, 16.16, 17.12 and 18.7.
   `sql/postgres/13_user_apply_probe.sql` measures it.
-- `unverified` `uc4-mysql-create-text` — **What does MySQL keep of `CREATE
-  USER … IDENTIFIED WITH caching_sha2_password AS 0x…`?**
-  Not run. The probes measured `ALTER USER` with a hash, and a `CREATE USER`
-  that root sent with a password.
-- `unverified` `uc4-mysql-run-as-grants` — **What does a run-as account need
-  to create an account, grant it a role, and set its default roles?**
-  Not run. Open: whether `SET DEFAULT ROLE` for another account needs more
-  than `CREATE USER`, and whether `WITH ADMIN OPTION` on a role is enough to
-  grant it without `ROLE_ADMIN`.
+- `verified` `uc4-mysql-create-text` (#1774) — **What does MySQL keep of
+  `CREATE USER … IDENTIFIED WITH caching_sha2_password AS 0x…`?**
+  The hash, never the password. The general log keeps it in hex, as sent. The
+  slow log, `events_statements_history_long`, the digest's sample and the
+  binary log keep it as a string. A create that fails to parse, `1064`, is
+  kept only in the statement history, as sent, with its hash in hex. An
+  account with `CREATE USER` alone sends it, and the password logs in.
+  Measured on 8.0.46, 8.4.13 and 9.7.4.
+  `sql/mysql/14_user_apply_probe.py` measures it.
+- `verified` `uc4-mysql-run-as-grants` (#1774) — **What does a run-as account
+  need to create an account, grant it a role, and set its default roles?**
+  `CREATE USER`, and `WITH ADMIN OPTION` on each role it grants or revokes,
+  or `ROLE_ADMIN`. `SET DEFAULT ROLE` for another account needs `CREATE USER`:
+  an account with only `WITH ADMIN OPTION` grants the role and is refused the
+  default, `1227`. A grant or a revoke of a role the account does not
+  administer is refused, `1227`, and so is a grant of a role that does not
+  exist. `SET DEFAULT ROLE` naming a role the account does not hold is
+  refused, `3530`. A grant of a role already held, and a revoke of one not
+  held, succeed and change nothing, so a run reads the roles again.
+  `CREATE USER` of a name that exists is refused, `1396`. One whose user part
+  differs only in case succeeds, as a second account.
+  Measured on 8.0.46, 8.4.13 and 9.7.4.
+  `sql/mysql/14_user_apply_probe.py` measures it.
 - `unverified` `uc4-mariadb-create-text` — **What does MariaDB keep of
   `CREATE USER … IDENTIFIED VIA <plugin> USING '<value>'`?**
   Not run. `sql/mariadb/01_password_text_probe.py` measured `CREATE USER …

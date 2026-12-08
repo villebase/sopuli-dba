@@ -7301,6 +7301,14 @@ the register.
     be declared. Where the run-as login is not a member of `db_owner` in
     that database, the plan refuses the target, exit 5, and the message
     names `db_owner`.
+  - The same day, four questions the review of the docs raised, each as
+    recommended. UC-2's record of a login's flags holds them as UC-1's
+    `policy_flags` does. A login with `MUST_CHANGE` pending keeps its flags,
+    and the run reports it and does not refuse it. Check 4 counts effective
+    permissions, implied ones included, so `ALTER` and `CONTROL` on the
+    database and `ALTER ANY APPLICATION ROLE` are refused too. A database
+    whose replica is not the primary, readable or not, or that is not
+    `MULTI_USER`, refuses the target at plan time, exit 5.
 - **Why:** `upper()` is the rule the config and the planner already use on
   every product. A login whose policy is off never locks out, so the flags
   are compared like any attribute, and a create that carries them leaves no

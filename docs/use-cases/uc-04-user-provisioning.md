@@ -889,8 +889,9 @@ capability, exit 5.
 The maintainer decided this and the rules up to *In effect at logon* in
 [#1790](../decisions/log.md#1790). `mssql.databases` is required where
 `roles` is set. Without it, a login gets no database user. A listed
-database that is not `ONLINE`, is read-only or is a readable secondary
-refuses the target at plan time, exit 5.
+database that is not `ONLINE`, is read-only, is not `MULTI_USER`, or whose
+replica is not the primary, readable or not, refuses the target at plan
+time, exit 5.
 
 **Names and case.** The server's collation decides how logins compare, and
 each database's collation how its users and roles compare. The tool matches
@@ -909,9 +910,12 @@ login never has the policy off. On a login that exists they are compared on
 every run, as any attribute (§4), and a difference is an `attribute` step.
 That holds for a login whose entry sets neither flag: its flags are compared
 with the defaults, so a login a DBA gave `CHECK_EXPIRATION = ON` by hand is
-turned back to off unless the config declares it on. While UC-1's
-`policy_flags` record is held for a login, the plan leaves its flags alone:
-a rotation turned the policy off on purpose.
+turned back to off unless the config declares it on. The plan leaves a
+login's flags alone while UC-1's `policy_flags` record, or UC-2's record of
+the flags, is held for it: a rotation or a reset turned the policy off on
+purpose, and will set the flags back itself. It leaves them alone, too, on a
+login with `MUST_CHANGE` pending after UC-2's seen reset, and reports it
+without refusing it.
 
 **An existing database user.** A user mapped to the login by SID counts as
 the login's user, whatever its name. A user of the login's name with another
@@ -937,8 +941,11 @@ issue.
 
 **The roles guardrail check 4 refuses.** `db_owner`, `db_securityadmin`,
 `db_accessadmin`, and any role that holds `CONTROL`, `ALTER ANY USER`,
-`ALTER ANY ROLE` or `IMPERSONATE` in its database, held directly or through
-another role. Each lets its holder manage other users in the database.
+`ALTER ANY ROLE`, `ALTER ANY APPLICATION ROLE` or `IMPERSONATE` in its
+database, held directly or through another role. The check counts effective
+permissions, implied ones included, so a role that holds `ALTER` or
+`CONTROL` on the database is refused too. Each lets its holder manage other
+users in the database.
 
 **A fixed role.** Another fixed role, such as `db_datareader`, may be
 declared. Only a member of `db_owner` can add to a fixed role or drop from

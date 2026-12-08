@@ -181,12 +181,17 @@ table, which says it is a libpq.
 
 | Release | Product, and where it ran |
 |---|---|
-| `13.23` | The `postgres:13` image, `test/compose.yaml` profile `postgres-matrix`, as pulled on 2026-10-25 |
+| `13.23` | The `postgres:13` image, `test/compose.yaml` profile `postgres-matrix`, as pulled on 2026-10-25, and again on 2026-12-07 with the same release |
 | `14.24` | The `postgres:14` image, the same profile, as pulled on 2026-10-25 |
+| `14.25` | The `postgres:14` image, the same profile, as pulled on 2026-12-07 |
 | `15.19` | The `postgres:15` image, the same profile, as pulled on 2026-10-25 |
+| `15.20` | The `postgres:15` image, the same profile, as pulled on 2026-12-07 |
 | `16.15` | The `postgres:16` image, the same profile, as pulled on 2026-10-25. Also the `postgres:16-alpine` image of the `postgres` service, as pulled on 2026-10-27, behind PgBouncer 1.26.0 (profile `pgbouncer`) |
+| `16.16` | The `postgres:16` image, the same profile, as pulled on 2026-12-07 |
 | `17.11` | The `postgres:17` image, the same profile, as pulled on 2026-10-25 |
+| `17.12` | The `postgres:17` image, the same profile, as pulled on 2026-12-07 |
 | `18.6` | The `postgres:18` image, the same profile, as pulled on 2026-10-25. Also the number of the libpq that the `postgres:18` image's psql and psycopg 3.3.6's Linux wheels bundle. A header writes the client as "libpq 18.6" |
+| `18.7` | The `postgres:18` image, the same profile, as pulled on 2026-12-07 |
 | `18.4` | libpq only: the one psycopg 3.3.6's Windows wheel bundles. No server ran it |
 | `17.6` | The `supabase/postgres:17.6.1.095` image, Supabase's database, `test/compose.yaml` profile `supabase`, as pulled on 2026-10-28. Also the number of the libpq that psycopg 3.2.13's Linux wheel bundles. A header writes the client as "libpq 17.6" |
 | `16.3` | libpq only: the one psycopg 3.1.20's Linux wheel bundles |
@@ -278,6 +283,12 @@ Supabase image ran on its own, not as a hosted project.
 | `12_statement_run_probe.py` | `16.15` | 2026-11-25 | #1691 | As on 15.19, on the matrix image and on the tier-1 `postgres:16-alpine` image |
 | `12_statement_run_probe.py` | `17.11` | 2026-11-25 | #1691 | As on 15.19 |
 | `12_statement_run_probe.py` | `18.6` | 2026-11-25 | #1691 | As on 15.19 |
+| `13_user_apply_probe.sql` | `13.23` | 2026-12-07 | #1760 | The log, `pg_stat_statements` and `pg_stat_activity` keep `CREATE ROLE … LOGIN PASSWORD` with the verifier in full, as `ALTER ROLE`, and the log keeps a failed create under the default `log_statement`. A `CREATEROLE` run-as role creates a login role, `42710` where the name is taken, and grants and revokes any role that is not a superuser, whoever granted it |
+| `13_user_apply_probe.sql` | `14.25` | 2026-12-07 | #1760 | As on 13.23 |
+| `13_user_apply_probe.sql` | `15.20` | 2026-12-07 | #1760 | As on 13.23 |
+| `13_user_apply_probe.sql` | `16.16` | 2026-12-07 | #1760 | The create's text as on 13.23. The run-as role grants only a role it holds `WITH ADMIN OPTION`, `42501` otherwise, and `WITH INHERIT TRUE` leaves `inherit_option` true. It revokes only a membership it granted itself: a `REVOKE` of one another role granted is accepted with `WARNING 01000` and removes nothing. `GRANTED BY` that role is refused, `42501`, and accepted once the run-as role is a member of that role |
+| `13_user_apply_probe.sql` | `17.12` | 2026-12-07 | #1760 | As on 16.16 |
+| `13_user_apply_probe.sql` | `18.7` | 2026-12-07 | #1760 | As on 16.16 |
 
 ## MySQL releases
 

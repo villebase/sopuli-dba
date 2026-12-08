@@ -693,8 +693,8 @@ grants it its declared roles as the run-as account, never as the tool account
 
 - The run-as account needs `CREATE USER`, and `WITH ADMIN OPTION` on each role
   it grants or revokes, or `ROLE_ADMIN`. A grant or a revoke without that right
-  is refused, `1227`. `SET DEFAULT ROLE` for another account needs `CREATE
-  USER`: an account with only `WITH ADMIN OPTION` grants the role and is
+  is refused, `1227`. `CREATE USER` is enough for `SET DEFAULT ROLE` on another
+  account: an account with only `WITH ADMIN OPTION` grants the role and is
   refused the default, `1227` (`14_user_apply_probe.py`, UA3, on 8.0.46, 8.4.13
   and 9.7.4).
 - The create is `CREATE USER … IDENTIFIED WITH caching_sha2_password AS 0x…`,

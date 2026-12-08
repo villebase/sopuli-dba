@@ -1426,9 +1426,9 @@ before it relies on them.
 - `verified` `uc4-mysql-run-as-grants` (#1774) — **What does a run-as account
   need to create an account, grant it a role, and set its default roles?**
   `CREATE USER`, and `WITH ADMIN OPTION` on each role it grants or revokes,
-  or `ROLE_ADMIN`. `SET DEFAULT ROLE` for another account needs `CREATE USER`:
-  an account with only `WITH ADMIN OPTION` grants the role and is refused the
-  default, `1227`. A grant or a revoke of a role the account does not
+  or `ROLE_ADMIN`. `CREATE USER` is enough for `SET DEFAULT ROLE` on another
+  account: an account with only `WITH ADMIN OPTION` grants the role and is
+  refused the default, `1227`. A grant or a revoke of a role the account does not
   administer is refused, `1227`, and so is a grant of a role that does not
   exist. `SET DEFAULT ROLE` naming a role the account does not hold is
   refused, `3530`. A grant of a role already held, and a revoke of one not

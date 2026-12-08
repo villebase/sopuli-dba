@@ -732,11 +732,11 @@ which the server gives every account.
 
 **The run-as account** needs `CREATE USER` to create an account, and the right
 to grant or revoke each role the run would grant or revoke: `WITH ADMIN
-OPTION` on the role, or `ROLE_ADMIN`. `SET DEFAULT ROLE` for another account
-needs `CREATE USER`, which the run-as account already holds. Without the right
-to a role, a grant or a revoke of it is refused with `1227`. A grant of a role
-that does not exist gets the same answer, so the plan reads both before the
-run. A grant of a role already held, and a revoke of one not held, succeed and
+OPTION` on the role, or `ROLE_ADMIN`. `CREATE USER`, which the run-as account
+already holds, is enough for `SET DEFAULT ROLE` on another account, and an
+account without it is refused. Without the right to a role, a grant or a
+revoke of it is refused with `1227`. A grant of a role that does not exist
+gets the same answer. A grant of a role already held, and a revoke of one not held, succeed and
 change nothing (UA3, UA4).
 
 ### 7.4 MariaDB

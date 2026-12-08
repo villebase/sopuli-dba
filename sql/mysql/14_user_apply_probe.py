@@ -42,11 +42,9 @@ fails.
 
 STATUS: run on 8.0.46, 8.4.13 and 9.7.4, the mysql:8.0, mysql:8.4 and
 mysql:9 images of test/compose.yaml profile mysql-matrix, on 2026-12-08
-(#1774), with Python 3.13.12 on Windows 11 AMD64. Four times. The first two
-read GROUP_CONCAT's default 1024 bytes and earlier runs' rows, so their UA1
-history and digest columns differed; with group_concat_max_len raised and
-both tables truncated first, the last two gave the same result as each other
-and as the first.
+(#1774), with Python 3.13.12 on Windows 11 AMD64. Twice, with the same
+result. The probe raises group_concat_max_len, because GROUP_CONCAT cuts its
+result at 1024 bytes by default, and a long history row would be cut.
 
 RESULTS -- the same on every release
 
@@ -96,6 +94,10 @@ THROWAWAY SERVERS ONLY. It creates the accounts and roles above and drops
 them at the end. It turns on the general log, the slow log and the statement
 history consumer, and sets long_query_time to 0, and puts each back, also
 after a failed step. Before it starts, it drops what an interrupted run left.
+It empties events_statements_history_long and the digest summary before UA1,
+so a sample from an earlier run is not read. It does not remove what UA1
+wrote: the rows that hold the test hashes stay in mysql.general_log,
+mysql.slow_log and the binary log.
 """
 
 from __future__ import annotations

@@ -583,6 +583,12 @@ def test_a_user_is_matched_by_its_database_in_any_case() -> None:
     assert plan(desired, _mssql()) == ((), ())
 
 
+def test_a_user_read_in_another_spelling_still_counts() -> None:
+    """The comparison does not rely on the read having upper-cased the names."""
+    desired = _desired(roles=frozenset({"acme.acme_app_role"}), databases=("ACME",))
+    assert plan(desired, _mssql(users=frozenset({"acme"}))) == ((), ())
+
+
 def test_a_database_listed_twice_gets_one_user() -> None:
     desired = _desired(roles=frozenset(), databases=("acme_hist", "ACME_HIST"))
     assert plan(desired, _mssql(roles=()))[0] == (_user("acme_hist"),)

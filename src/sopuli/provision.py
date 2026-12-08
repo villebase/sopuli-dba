@@ -51,7 +51,10 @@ create and before the grants, whether the login is new or not, so a run that
 stopped after the create converges on the next (§6). A role there is keyed by
 its database, ``<database>.<role>``, in both :attr:`Desired.roles` and
 :attr:`Observed.roles`, so add-only and ``exact`` compare as on the other
-products.
+products. The caller builds each key from a database ``mssql.databases``
+lists and reads roles only there, so a key's database is always a listed one,
+and the first ``.`` ends it: a database name with a ``.`` is refused when the
+config loads (#1794).
 
 A product without default roles, PostgreSQL, says so in
 :attr:`Observed.default_role_step`: the plan has no ``default_role`` step and
@@ -262,7 +265,7 @@ def _users(desired: Desired, observed: Observed) -> list[Action]:
     """A ``create_user`` step for each listed database where the login has no
     user, in the config's order, each database once."""
     steps: list[Action] = []
-    seen = set(observed.users)
+    seen = {database.upper() for database in observed.users}
     for database in desired.databases:
         if database.upper() not in seen:
             seen.add(database.upper())

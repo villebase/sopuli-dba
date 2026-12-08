@@ -1,0 +1,226 @@
+"""What `user apply` reads and checks on the tier-1 `mysql` service (#1775).
+
+Tier 1. What only a server can answer: that a run-as account with §2.1's reads
+and ``SELECT`` on ``mysql.default_roles`` reads an account, its roles and
+which are default; that ``upper()`` on ``mysql.user.User`` finds a name that
+differs only in case; and that each plan-time refusal of UC-4 §7.3 fires on
+the rows the server really has. The run-as account holds ``CREATE USER``,
+``acme_*_r1`` ``WITH ADMIN OPTION`` and not ``acme_*_r2``.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from contextlib import suppress
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from sopuli.config.model import ExpandedTarget, Target, TargetMysql
+from sopuli.driver.protocol import (
+    ACCOUNT_ALTERATION,
+    ACCOUNT_CREATION,
+    ROLE_ADMIN,
+    Credential,
+    DriverError,
+)
+from sopuli.exit_codes import ExitCode
+from sopuli.provision import RoleGrantState
+from sopuli.secrets import Secret
+
+pymysql = pytest.importorskip("pymysql")
+session_module = pytest.importorskip("sopuli.driver.mysql.session")
+provisioning = pytest.importorskip("sopuli.driver.mysql.provisioning")
+
+
+@dataclass
+class Estate:
+    session: Any
+    names: dict[str, str]
+    live: Any
+
+    def admin(self, *statements: str) -> None:
+        """Statements as root, with no bind values, so a `%` is literal."""
+        with self.live.connect() as admin, admin.cursor() as cursor:
+            for statement in statements:
+                cursor.execute(statement)
+
+    def check(self, **kw: Any) -> tuple[str, ...]:
+        args: dict[str, Any] = {"profile": None, "tablespaces": frozenset()}
+        args.update(kw)
+        roles = args.pop("roles", frozenset())
+        return tuple(self.session.check_provisionable(frozenset(roles), **args))
+
+
+def _connect(live: Any, user: str, password: str) -> Any:
+    target = ExpandedTarget(
+        target=Target(
+            name="tier1-mysql",
+            type="mysql",
+            dsn=live.dsn,
+            mysql=TargetMysql(ssl_mode="REQUIRED"),
+        )
+    )
+    return session_module.MysqlDriver(correlation_id="tier1").connect(
+        target, Credential(username=user, secret=Secret(password))
+    )
+
+
+@pytest.fixture
+def estate(live_mysql: Any) -> Iterator[Estate]:
+    suffix = uuid.uuid4().hex[:8]
+    names = {
+        "runas": f"sopuli_runas_{suffix}",
+        "r1": f"acme_{suffix}_r1",
+        "r2": f"acme_{suffix}_r2",
+        "app": f"acme_{suffix}_app",
+        "other": f"acme_{suffix}_other",
+    }
+    password = uuid.uuid4().hex
+    with live_mysql.connect() as admin, admin.cursor() as cursor:
+        cursor.execute("create user %s@'%%' identified by %s", (names["runas"], password))
+        cursor.execute("create role %s@'%%', %s@'%%'", (names["r1"], names["r2"]))
+        cursor.execute("grant %s@'%%' to %s@'%%' with admin option", (names["r1"], names["runas"]))
+    live_mysql.grant_section_2(names["runas"])
+    with live_mysql.connect() as admin, admin.cursor() as cursor:
+        cursor.execute("grant select on mysql.default_roles to %s@'%%'", (names["runas"],))
+    session = _connect(live_mysql, names["runas"], password)
+    try:
+        yield Estate(session=session, names=names, live=live_mysql)
+    finally:
+        session.close()
+        with live_mysql.connect() as admin, admin.cursor() as cursor:
+            cursor.execute("select User, Host from mysql.user where User like %s", (f"%{suffix}%",))
+            for user, host in cursor.fetchall():
+                with suppress(pymysql.Error):
+                    cursor.execute("drop user %s@%s", (user, host))
+
+
+def test_the_run_as_account_can_create_and_alter_and_lacks_role_admin(estate: Estate) -> None:
+    scope = estate.session.scope()
+    assert scope.supports(ACCOUNT_CREATION)
+    assert scope.supports(ACCOUNT_ALTERATION)
+    assert not scope.supports(ROLE_ADMIN)
+
+
+def test_a_missing_account_is_planned_with_its_default_roles_after_the_grants(
+    estate: Estate,
+) -> None:
+    names = estate.names
+    app = f"{names['app']}@%"
+
+    seen = estate.session.observe_account(app)
+
+    assert seen.exists is False
+    assert seen.grants_default is False
+    assert estate.check(roles={f"{names['r1']}@%"}, create=app) == ()
+
+
+def test_an_account_reads_its_roles_which_are_default_and_its_global_privileges(
+    estate: Estate,
+) -> None:
+    n = estate.names
+    estate.admin(
+        f"create user `{n['app']}`@`%` identified by 'Acme-pw1'",
+        f"grant `{n['r1']}`@`%`, `{n['r2']}`@`%` to `{n['app']}`@`%`",
+        f"set default role `{n['r1']}`@`%` to `{n['app']}`@`%`",
+        f"grant process, backup_admin on *.* to `{n['app']}`@`%`",
+    )
+
+    seen = estate.session.observe_account(f"{n['app']}@%")
+
+    assert seen.exists is True
+    assert seen.roles == (
+        RoleGrantState(f"{n['r1']}@%", True),
+        RoleGrantState(f"{n['r2']}@%", False),
+    )
+    assert seen.direct_privileges == ("BACKUP_ADMIN", "PROCESS")
+
+
+def test_a_role_the_run_as_account_does_not_administer_is_named(estate: Estate) -> None:
+    r2 = f"{estate.names['r2']}@%"
+    assert estate.check(roles={r2}) == (
+        f"role {r2}: no WITH ADMIN OPTION, and the run-as account has no ROLE_ADMIN",
+    )
+    assert estate.check(revokes={r2}) == (
+        f"role {r2}: no WITH ADMIN OPTION, and the run-as account has no ROLE_ADMIN",
+    )
+
+
+def test_a_declared_role_matches_by_upper_and_a_role_at_another_host_is_missing(
+    estate: Estate,
+) -> None:
+    r1 = estate.names["r1"]
+    assert estate.check(roles={f"{r1.upper()}@%"}) == ()
+    assert estate.check(roles={f"{r1}@localhost"}) == (f"role {r1}@localhost",)
+
+
+def test_a_role_that_matches_two_roles_is_refused(estate: Estate) -> None:
+    r1 = estate.names["r1"]
+    estate.admin(f"create role `{r1.upper()}`@`%`")
+    assert estate.check(roles={f"{r1}@%"}) == (
+        f"role {r1}@%: matches more than one role: {r1.upper()}@%, {r1}@%",
+    )
+
+
+def test_a_create_is_refused_where_a_user_part_differs_only_in_case(estate: Estate) -> None:
+    app = estate.names["app"]
+    estate.admin(f"create user `{app.upper()}`@`192.0.2.5` identified by 'Acme-pw1'")
+    found = estate.check(create=f"{app}@%")
+    assert found == (
+        f"account {app}@%: the server has {app.upper()}@192.0.2.5, whose user part differs "
+        "only in case; user apply does not create a second account a DBA reads as the same "
+        "name",
+    )
+
+
+def test_a_create_at_a_closer_host_is_refused_unless_both_are_declared(estate: Estate) -> None:
+    app = estate.names["app"]
+    estate.admin(f"create user `{app}`@`%` identified by 'Acme-pw1'")
+    assert len(estate.check(create=f"{app}@10.%")) == 1
+    declared = frozenset({f"{app}@%", f"{app}@10.%"})
+    assert estate.check(create=f"{app}@10.%", declared=declared) == ()
+
+
+def test_an_account_another_account_holds_is_refused(estate: Estate) -> None:
+    n = estate.names
+    estate.admin(
+        f"create user `{n['app']}`@`%` identified by 'Acme-pw1'",
+        f"create user `{n['other']}`@`%` identified by 'Acme-pw1'",
+        f"grant `{n['app']}`@`%` to `{n['other']}`@`%`",
+    )
+    assert estate.check(account=f"{n['app']}@%") == (
+        f"account {n['app']}@%: held as a role by {n['other']}@%, which would gain every "
+        "role user apply grants it",
+    )
+
+
+def test_a_declared_mandatory_role_is_a_config_error(estate: Estate) -> None:
+    r1 = estate.names["r1"]
+    with estate.live.connect() as admin, admin.cursor() as cursor:
+        cursor.execute("select @@global.mandatory_roles")
+        (saved,) = cursor.fetchone()
+    estate.admin(f"set global mandatory_roles = '`{r1}`@`%`'")
+    try:
+        with pytest.raises(provisioning.MandatoryRoleDeclaredError) as caught:
+            estate.check(roles={f"{r1}@%"})
+    finally:
+        with estate.live.connect() as admin, admin.cursor() as cursor:
+            cursor.execute("set global mandatory_roles = %s", (saved or "",))
+    assert caught.value.exit_code == ExitCode.CONFIG_INVALID
+
+
+def test_a_run_as_account_that_cannot_read_default_roles_is_told_which_grants(
+    estate: Estate,
+) -> None:
+    n = estate.names
+    estate.admin(
+        f"create user `{n['app']}`@`%` identified by 'Acme-pw1'",
+        f"revoke select on mysql.default_roles from `{n['runas']}`@`%`",
+    )
+    with pytest.raises(DriverError) as caught:
+        estate.session.observe_account(f"{n['app']}@%")
+    assert caught.value.code == "1142"
+    assert "section 9" in str(caught.value.hint)

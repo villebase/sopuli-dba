@@ -738,14 +738,16 @@ class OracleSession(ClosesConnection):
         revokes: frozenset[str] = frozenset(),
         create: str | None = None,
         account: str | None = None,
+        declared: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         """What this target lacks for the run
         (:func:`~sopuli.driver.oracle.provisioning.missing`). ``GRANT ANY
         ROLE``, the ``role_admin`` capability, stands in for ``ADMIN OPTION``
         on each role. ``create`` is the account the run would create, which a
         role of the same name refuses. ``account`` is ignored: an existing
-        Oracle user is never a role."""
-        del account
+        Oracle user is never a role. ``declared`` is ignored: an Oracle name
+        has no host part."""
+        del account, declared
         role_admin = self.scope().supports(ROLE_ADMIN)
         with traced_cursor(self.connection) as cursor:
             return missing_for_provisioning(

@@ -44,8 +44,9 @@ from sopuli.config.model import ExpandedTarget, Runtime
 from sopuli.config.products import same_mysql_account
 from sopuli.driver.grants import SYSTEM, GrantSurvey
 from sopuli.driver.lockout import margin_reason, skipped_detail
-from sopuli.driver.mysql import account_state, roles, verification
+from sopuli.driver.mysql import account_state, provisioning, roles, verification
 from sopuli.driver.mysql import accounts as accounts_module
+from sopuli.driver.mysql import grants as grants_module
 from sopuli.driver.mysql import password as password_module
 from sopuli.driver.mysql import privilege_survey as privilege_module
 from sopuli.driver.mysql import survey as survey_module
@@ -70,6 +71,8 @@ from sopuli.driver.mysql_family.errors import (
 )
 from sopuli.driver.mysql_family.statement_run import StatementRunning
 from sopuli.driver.protocol import (
+    ACCOUNT_ALTERATION,
+    ACCOUNT_CREATION,
     ACCOUNT_LOCK,
     ACCOUNT_UNLOCK,
     EXPIRE_ON_RESET,
@@ -86,6 +89,7 @@ from sopuli.driver.protocol import (
     PASSWORD_ROLLOVER,
     PASSWORD_SET,
     PROFILE_MANAGEMENT,
+    ROLE_ADMIN,
     ROLE_LOOKUP,
     ROLLOVER_FINISH,
     SKIPPED,
@@ -119,6 +123,7 @@ from sopuli.driver.registry import no_profiles_hint
 from sopuli.driver.survey import SurveyedAccount
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
+from sopuli.provision import Observed
 from sopuli.secrets import Secret
 from sopuli.sql.statement import Dialect
 
@@ -132,6 +137,14 @@ MISSING_GRANT_HINT = (
     "needs to read an account and the privileges guardrail 9 checks. "
     "`sopuli doctor --check-privileges` lists the missing ones, and the statements "
     "that grant them"
+)
+
+#: `user apply` reads as the run-as account (UC-4 §7.3), which then needs the
+#: reads 02-mysql-privileges.md §9 lists.
+RUN_AS_GRANT_HINT = (
+    "user apply reads mysql.user, mysql.role_edges, mysql.default_roles and the "
+    "grant tables as the run-as account, which lacks SELECT on one of them. "
+    "02-mysql-privileges.md section 9 lists the grants it needs"
 )
 
 #: The hint for a `profile:` rule on a MySQL server, the registry's, so
@@ -263,14 +276,28 @@ class MysqlSession(StatementRunning, ClosesConnection):
         ``expire_on_reset``: the seen reset sends ``PASSWORD EXPIRE`` with the
         new hash, then ``DISCARD OLD PASSWORD``, so it comes with
         ``expire_password`` (#1554, Q8).
+
+        ``account_creation`` and ``account_alteration`` where the session
+        holds ``CREATE USER``, and ``role_admin`` where it holds
+        ``ROLE_ADMIN``, read from ``SHOW GRANTS``, which counts a direct grant
+        and one through an active role: a statement the session sends has
+        those rights and no others. ``CREATE USER`` is enough to create an
+        account and to set another account's default roles
+        (``14_user_apply_probe.py``, UA3), which `user apply` needs (UC-4 §7.3).
         """
+        held = self._read(_session_privileges)
+        rights = {ACCOUNT_CREATION, ACCOUNT_ALTERATION} if "CREATE USER" in held else set()
+        if "ROLE_ADMIN" in held:
+            rights.add(ROLE_ADMIN)
         try:
             self._rounds = self._read(_digest_rounds)
         except DriverError as error:
             if error.code != str(UNKNOWN_SYSTEM_VARIABLE):
                 raise
-            return frozenset({ROLE_LOOKUP})
-        return frozenset({EXPIRE_PASSWORD, EXPIRE_ON_RESET, PASSWORD_ROLLOVER, ROLE_LOOKUP})
+            return frozenset({ROLE_LOOKUP, *rights})
+        return frozenset(
+            {EXPIRE_PASSWORD, EXPIRE_ON_RESET, PASSWORD_ROLLOVER, ROLE_LOOKUP, *rights}
+        )
 
     def _fault(self, what: str) -> NoReturn:
         raise InternalFaultError.unreachable_call(
@@ -898,14 +925,58 @@ class MysqlSession(StatementRunning, ClosesConnection):
             return ()
         return self._read_grants(lambda cursor: roles.members_of(cursor, spelled))
 
-    def _read_grants(self, reader: Callable[[Any], T]) -> T:
-        """:meth:`_read`, with the hint about §2.1's grants on a refused read."""
+    def _read_grants(self, reader: Callable[[Any], T], *, hint: str = MISSING_GRANT_HINT) -> T:
+        """:meth:`_read`, with ``hint`` on a refused read: by default the one
+        about §2.1's grants."""
         try:
             return self._read(reader)
         except DriverError as error:
             if error.code in REFUSED_READ:
-                error.hint = MISSING_GRANT_HINT
+                error.hint = hint
             raise
+
+    # ------------------------------------------------ UC-4's Provisioner ---
+
+    def observe_account(self, account: str) -> Observed:
+        """``account`` as `user apply` plans from it
+        (:func:`~sopuli.driver.mysql.provisioning.observe`)."""
+        return self._read_grants(
+            lambda cursor: provisioning.observe(cursor, account), hint=RUN_AS_GRANT_HINT
+        )
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
+        account: str | None = None,
+        declared: frozenset[str] = frozenset(),
+    ) -> tuple[str, ...]:
+        """What this server lacks for the run
+        (:func:`~sopuli.driver.mysql.provisioning.missing`). ``CREATE USER``
+        and ``ROLE_ADMIN`` come from the scope's capabilities. ``profile`` is
+        ignored: the verb names a profile for every account, since MySQL has
+        none."""
+        del profile
+        scope = self.scope()
+        return self._read_grants(
+            lambda cursor: provisioning.missing(
+                cursor,
+                roles=roles,
+                revokes=revokes,
+                tablespaces=tablespaces,
+                create_user=scope.supports(ACCOUNT_CREATION),
+                role_admin=scope.supports(ROLE_ADMIN),
+                target=self.target.name,
+                create=create,
+                account=account,
+                declared=declared,
+            ),
+            hint=RUN_AS_GRANT_HINT,
+        )
 
     def verify_password(
         self,
@@ -1238,6 +1309,13 @@ def _server_uuid(cursor: Any) -> str:
 
 #: The server's clock, in the session's time zone, which is UTC
 #: (:data:`~sopuli.driver.mysql_family.connection.UTC_SESSION`).
+def _session_privileges(cursor: Any) -> frozenset[str]:
+    """The global privileges the session can use now: ``SHOW GRANTS`` with no
+    ``USING`` expands only the active roles (``07_own_grants_probe.py``)."""
+    cursor.execute(grants_module.OWN_GRANTS)
+    return grants_module.parse_all(str(row[0]) for row in cursor.fetchall()).global_names()
+
+
 SERVER_NOW = "select now()"
 
 

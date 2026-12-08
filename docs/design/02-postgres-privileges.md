@@ -503,7 +503,8 @@ account (`../use-cases/uc-04-user-provisioning.md` §7.2).
   for `CREATEROLE`, and the tool checks `ADMIN OPTION` at plan time; from 16
   the server checks both.
 - A superuser run-as role is refused before any account is read, with
-  `SOPULI-20007`, as the tool account is (§1).
+  `SOPULI-20007`, as the tool account is (§1). Its hint names `run_as:` and
+  `--as`, which choose the run-as role, and not the target's `admin:`.
 - The statements are `CREATE ROLE "<name>" LOGIN PASSWORD 'SCRAM-SHA-256$…'`,
   with the verifier computed on the client (§6), and `GRANT … WITH INHERIT
   TRUE` from 16. From 16 the run-as role revokes only a membership it granted.

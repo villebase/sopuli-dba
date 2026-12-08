@@ -238,6 +238,7 @@ from sopuli.driver.oracle.wallet import survey as wallet_survey
 from sopuli.driver.protocol import (
     ACCOUNT_LOCK_STATE,
     ACCOUNT_UNLOCK,
+    ADMIN_REFUSED,
     ATTRIBUTE_SET,
     DEFAULT_MARGIN,
     EXPIRE_PASSWORD,
@@ -7622,6 +7623,25 @@ def _user_apply_intent(
     return ["create", "grant", *(["revoke"] if exact else []), "default_role", "attribute"]
 
 
+def _run_as_refused_hint(product: str) -> str:
+    """`SOPULI-20007`'s hint where `user apply`'s session refused it (#1770).
+
+    The driver's own hint names the target's `admin:`, the account the tool
+    uses for its own work. `user apply` connects as the run-as account
+    instead, which `run_as:` or `--as` names, so the fix is there.
+    """
+    if product == "postgresql":
+        return (
+            "`user apply` connects as the run-as account, not the target's admin: name a "
+            "role with CREATEROLE that is not a superuser in the target's `run_as:`, or "
+            "with `--as`; 02-postgres-privileges.md section 9 has what it needs"
+        )
+    return (
+        "`user apply` connects as the run-as account, not the target's admin: name "
+        "another account in the target's `run_as:`, or with `--as`"
+    )
+
+
 def _plan_user_apply(
     connections: Sequence[sql_run.Connection],
     config: Config,
@@ -7664,7 +7684,12 @@ def _plan_user_apply(
     # on a cluster another reached (SOPULI-20008), as in the other commands.
     for one in connections:
         if one.session is not None:
-            _claim(one.session, one.target.name, run, in_text=True)
+            try:
+                _claim(one.session, one.target.name, run, in_text=True)
+            except DriverError as error:
+                if error.code == ADMIN_REFUSED:
+                    error.hint = _run_as_refused_hint(one.target.target.type)
+                raise
     declared = _declared_accounts(run)
     plans: dict[str, user_apply.TargetPlan] = {}
     for one in connections:

@@ -24,6 +24,7 @@ from conftest import WriteConfig
 from sopuli import cli as sopuli_cli
 from sopuli.cli import cli
 from sopuli.config.model import Quota
+from sopuli.driver.postgres.scope import SuperuserError
 from sopuli.driver.protocol import (
     ACCOUNT_ALTERATION,
     ACCOUNT_CREATION,
@@ -635,6 +636,35 @@ TWO_ON_ONE_CLUSTER = POSTGRES_ROLES.replace(
 applications:""",
     1,
 )
+
+
+class SuperuserSession(ProvisionSession):
+    """A PostgreSQL session whose run-as role is a superuser: its scope is
+    refused, as the driver's is (`driver/postgres/scope.py`)."""
+
+    def scope(self) -> Scope:
+        raise SuperuserError("pg-gamma", "postgres")
+
+
+def test_a_superuser_run_as_is_refused_naming_run_as(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """`SOPULI-20007`, exit 9, before any account is read. The hint names
+    `run_as:` and `--as`, which choose the account `user apply` connects as,
+    and not the target's admin (#1770)."""
+    seed(estate, "pg-gamma", current=CURRENT)
+    session = SuperuserSession("pg-gamma")
+    estate["sessions"]["pg-gamma"] = session
+
+    result = apply(write_config, "--target", "pg-gamma", config=POSTGRES_ROLES, json_out=True)
+
+    assert exit_of(result) == ExitCode.CONFIG_INVALID, result.output
+    error = document(result)["error"]
+    assert error["code"] == "SOPULI-20007"
+    assert "`run_as:`" in error["hint"]
+    assert "`--as`" in error["hint"]
+    assert "point the target's admin" not in error["hint"]
+    assert not session.observed
 
 
 def test_two_targets_on_one_cluster_are_refused(

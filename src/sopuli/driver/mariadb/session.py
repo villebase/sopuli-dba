@@ -1084,7 +1084,7 @@ class MariadbSession(StatementRunning, ClosesConnection):
         the read; where the account no longer holds it, the target state is
         reached already, and the step reports ``False`` with no statement: the
         server refuses a revoke of a role not held, ``1962``. A revoke of the
-        account's default role also sends ``SET DEFAULT ROLE NONE``, since the
+        account's default role sends ``SET DEFAULT ROLE NONE`` first, since the
         server keeps a revoked default, and a later grant would make it active
         again (``19_user_apply_probe.py``, UA3, UA4). A ``default_role`` step
         re-reads the account, and names its one role in the server's spelling.
@@ -1104,10 +1104,14 @@ class MariadbSession(StatementRunning, ClosesConnection):
             held = self._run_as(lambda cursor: provisioning.held_roles(cursor, found))
             if role not in held:
                 return False
-            statements.append(provisioning.revoke_role(role, found))
+            # The default is cleared first: a revoke that commits before a
+            # failed clear would leave a stored default no later run sees,
+            # since the role is then not held. A clear before a failed revoke
+            # leaves the role held and not default, which the next run plans.
             stored = self._run_as(lambda cursor: provisioning.default_role(cursor, found))
             if stored == role:
                 statements.append(provisioning.set_default_role(None, found))
+            statements.append(provisioning.revoke_role(role, found))
         elif action.kind is ActionKind.GRANT:
             statements.append(provisioning.grant_role(self._spelled(action.subject), found))
         else:
@@ -1129,6 +1133,9 @@ class MariadbSession(StatementRunning, ClosesConnection):
                 self._execute(statement)
             except DriverError as error:
                 hint = _USER_APPLY_HINTS.get(error.code or "")
+                # 1044's hint is about SET DEFAULT ROLE alone.
+                if error.code == "1044" and not statement.startswith("SET DEFAULT ROLE"):
+                    hint = None
                 if hint is not None:
                     error.hint = hint
                 raise

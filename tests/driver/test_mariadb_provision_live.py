@@ -99,8 +99,9 @@ def estate(live_mariadb: Any) -> Iterator[Estate]:
         estate.session.close()
         with live_mariadb.connect() as admin, admin.cursor() as cursor:
             cursor.execute(
-                "select User, Host, is_role from mysql.user where User like %s",
-                (f"%{suffix}%",),
+                # User is compared exactly, and some names are upper-cased.
+                "select User, Host, is_role from mysql.user where lower(User) like %s",
+                (f"%{suffix.lower()}%",),
             )
             for user, host, is_role in cursor.fetchall():
                 with suppress(pymysql.Error):

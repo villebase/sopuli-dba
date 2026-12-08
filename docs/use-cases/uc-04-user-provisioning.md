@@ -731,8 +731,10 @@ server's spelling. A declared role that matches two roles, such as
 `acme_role@%` and `ACME_ROLE@%`, is refused at plan time, exit 5, and the
 message names both. So is an account that holds two roles whose names differ
 only in case, as on Oracle (§7.1) and PostgreSQL. The account is created as
-the config writes it, not folded as on PostgreSQL, so a personal account's
-`vault_path` delivery writes under that spelling, `user@host` (UC-2 §6.6). A
+the config writes it, not folded as on PostgreSQL. The server stores the host
+part in lower case (measured on 8.4.13), so a personal account's `vault_path`
+delivery writes under `user@host` with the user as written and the host in
+lower case, the name a later reset reads (UC-2 §6.6). A
 create of an account that exists is refused with `1396` (UA4), which §6 reads
 as another actor's create where a read then finds the account. A create is refused at plan
 time, exit 5, where the server has an account, at any host, whose user part

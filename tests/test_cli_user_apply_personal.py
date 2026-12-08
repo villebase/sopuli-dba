@@ -1309,3 +1309,12 @@ def test_a_mysql_store_that_keeps_the_database_name_gets_user_at_host(
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
     assert [account for account, _ in personal["backend"].delivered] == ["Dev_Alpha@%"]
+
+
+def test_created_name_folds_a_mysql_host_only() -> None:
+    """MySQL keeps the user part as typed and stores the host in lower case
+    (measured on 8.4.13), the name a later reset reads."""
+    assert (
+        user_apply.created_name("Dev_Alpha@MyHost.Example.COM", "mysql")
+        == "Dev_Alpha@myhost.example.com"
+    )

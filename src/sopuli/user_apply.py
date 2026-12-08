@@ -39,7 +39,7 @@ from sopuli.config.model import (
     PersonalAccountRule,
     declared_roles,
 )
-from sopuli.config.products import account_matcher
+from sopuli.config.products import account_matcher, fold_mysql_host, mysql_account
 from sopuli.config.selection import select
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
@@ -874,13 +874,18 @@ def created_name(account: str, product: str) -> str:
     store that keeps the database's name (``stored_name``) writes under:
     upper case on Oracle, as an unquoted `CREATE USER` folds it, and lower case
     on PostgreSQL (#1759), ``A`` to ``Z`` only, with the driver's own
-    :func:`~sopuli.driver.postgres.roles.ascii_lower`. As typed on any other
-    product: on MySQL the create names the account as the config writes it,
-    ``user@host``, and the server stores that spelling (#1773)."""
+    :func:`~sopuli.driver.postgres.roles.ascii_lower`. On MySQL the user part
+    as typed (#1773) and the host in lower case, as the server stores it
+    (measured on 8.4.13: ``MyHost.Example.COM`` is kept as
+    ``myhost.example.com``), which is the name a later reset reads. As typed on
+    any other product."""
     if product == "oracle":
         return account.upper()
     if product == "postgresql":
         return ascii_lower(account)
+    if product == "mysql" and (split := mysql_account(account)) is not None:
+        user, host = split
+        return f"{user}@{fold_mysql_host(host)}"
     return account
 
 

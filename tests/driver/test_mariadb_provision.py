@@ -7,10 +7,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import pymysql
 import pytest
 
 from sopuli.driver.mariadb import admin
-from sopuli.driver.mariadb.errors import RULES
+from sopuli.driver.mariadb.errors import RULES, from_error
 from sopuli.driver.mariadb.password import create_user
 from sopuli.driver.mariadb.provisioning import (
     ADMIN_OPTION,
@@ -19,6 +20,7 @@ from sopuli.driver.mariadb.provisioning import (
     SAME_NAME,
     SAME_USER,
     RunAsRights,
+    default_role,
     grant_role,
     missing,
     observe,
@@ -423,3 +425,19 @@ def test_the_user_apply_codes_are_mapped_by_number(code: int, category: str) -> 
     """1698 carries SQLSTATE 28000, and is still a missing right, not a
     failed login (UA3)."""
     assert RULES[code].category == category
+
+
+def test_1698_while_connecting_is_a_failed_login() -> None:
+    """A unix_socket account reached by another OS user answers 1698 at
+    login: that is a failed login, as 1045 is, exit 6."""
+    failure = pymysql.err.OperationalError(1698, "Access denied for user 'acme'@'localhost'")
+    assert from_error(failure, connecting=True).category == "authentication"
+    assert from_error(failure).category == "authorization"
+
+
+@pytest.mark.parametrize(("stored", "expected"), [(None, ""), ("", ""), ("None", "None")])
+def test_the_default_role_is_read_raw(stored: Any, expected: str) -> None:
+    """A SQL NULL is no default role; a role named None is that role."""
+    account = Principal("acme_app_user", "%")
+    cursor = _Cursor({(DEFAULT_ROLE, ("acme_app_user", "%")): [(stored,)]})
+    assert default_role(cursor, account) == expected

@@ -78,6 +78,10 @@ MARIADB_RULES = {
 #: Every number the MariaDB driver names: the shared ones and its own.
 RULES = {**family.RULES, **MARIADB_RULES}
 
+#: :data:`RULES` while a session is being opened, where ``1698`` is a failed
+#: login: the rule of ``1045``, ``ACCESS_DENIED``.
+CONNECT_RULES = {**RULES, ROLE_ACCESS_DENIED: family.RULES[family.ACCESS_DENIED]}
+
 CERTIFICATE_HINT = (
     "the server certificate did not pass the check `mariadb.ssl_mode` asks for: set "
     "`mariadb.ssl_ca` to the CA file that issued it, and connect by the name it carries"
@@ -88,7 +92,13 @@ def from_error(
     exc: Any, *, connecting: bool = False, scrub: Callable[[str], str] = family.unchanged
 ) -> Diagnosis:
     """Classify a PyMySQL exception from a MariaDB server under :data:`RULES`,
-    with :data:`CERTIFICATE_HINT`."""
+    with :data:`CERTIFICATE_HINT`.
+
+    ``1698`` means two things. On an open session it is a role the session
+    lacks the right to (UA3), as :data:`RULES` has it. While connecting it is
+    a failed login, such as a ``unix_socket`` account reached by another OS
+    user, so it is classified as ``1045`` is."""
+    rules = CONNECT_RULES if connecting else RULES
     return family.from_error(
-        exc, rules=RULES, certificate_hint=CERTIFICATE_HINT, connecting=connecting, scrub=scrub
+        exc, rules=rules, certificate_hint=CERTIFICATE_HINT, connecting=connecting, scrub=scrub
     )

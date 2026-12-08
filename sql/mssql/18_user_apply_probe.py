@@ -8,6 +8,10 @@ This measures:
 
   CT   the create, sent by a run-as login that holds only ALTER ANY LOGIN,
        through the driver's own session:
+       CT0  `CREATE LOGIN [y] WITH PASSWORD = 0x... HASHED`, with no
+            CHECK_POLICY, and again with `, CHECK_POLICY = ON`: the answer,
+            the login's flags, and whether its password logs in. sa drops
+            the login after each
        CT1  `CREATE LOGIN [x] WITH PASSWORD = 0x... HASHED, CHECK_POLICY = OFF`,
             a value for a password the probe draws, of the version the
             session reads
@@ -29,19 +33,24 @@ This measures:
        after `******`. Any other run of 8 or more of a value's or the
        password's characters adds `[PART OF <what>]` to the row
   RA   a database user and a role membership in databases other than the
-       session's, master. Two databases, db1 and db2, each with a role
+       one the session starts in: the run-as login's default database,
+       master. Two databases, db1 and db2, each with a role
        sopuli_probe_role. For each case sa gives the run-as login a user in
        each database with the rights the case names, and a new session of
        the run-as login sends the case's batches, each a batch of its own.
-       After the case, sa reads which database roles the new login's user
-       holds in db1, and drops that user in both databases:
+       To measure a drop, sa first makes the new login's user a member of
+       sopuli_probe_role and db_datareader, and the run-as login then drops
+       it from each. After the case, sa reads which database roles the new
+       login's user holds in db1, and drops that user in both databases:
        RA1  no user in db1
        RA2  a user with no grant
        RA3  ALTER ANY USER
        RA4  ALTER ANY USER and ALTER ON ROLE::sopuli_probe_role
        RA5  ALTER ANY USER and ALTER ANY ROLE
-       RA6  member of db_accessadmin and db_securityadmin
-       RA7  member of db_owner
+       RA6  member of db_accessadmin
+       RA7  member of db_securityadmin; sa creates the new login's user if
+            the case could not
+       RA8  member of db_owner
 
 A statement that is refused shows the server's number, which the ODBC
 driver puts in parentheses after its message.
@@ -54,11 +63,16 @@ It MEASURES and decides nothing.
 STATUS: run on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9, the
 mcr.microsoft.com/mssql/server 2019-latest, 2022-latest and 2025-latest images
 of test/compose.yaml profile mssql-matrix, with Python 3.13.12, pyodbc 5.5.0
-and ODBC Driver 18 on Windows 11 AMD64, on 2026-12-08 (#1791). Three times,
-the same result every time; exit 0 the last two, once RESULTS held it.
+and ODBC Driver 18 on Windows 11 AMD64, on 2026-12-08 (#1791). With CT0,
+RA6 to RA8 and the drops, four times, the same result every time; exit 0
+the last two, once RESULTS held it.
 
 RESULTS -- the same on every release
 
+  CT0  **a HASHED create is taken without CHECK_POLICY, and with
+       `CHECK_POLICY = ON`.** Either way the login has CHECK_POLICY on and
+       CHECK_EXPIRATION off, and its password logs in. The refusal of
+       HASHED with the policy on, 33020, is ALTER LOGIN's only
   CT1  the run-as login, with only ALTER ANY LOGIN, creates the login with
        its value
   CT2  the password logs in
@@ -94,19 +108,25 @@ RESULTS -- the same on every release
   RA3  **ALTER ANY USER creates the user.** A second create of that name is
        refused, 15023, and a user of another name for the same login,
        15063. `ALTER ROLE ... ADD MEMBER` is refused, **15151, for a role
-       the login may not change and for a role that does not exist alike**.
+       the login may not change and for a role that does not exist alike**,
+       and so is a DROP MEMBER from either role.
        `USE` as a batch of its own moves the session, and the next batches
        run there; `USE [db2]; CREATE USER ...` in one batch creates the
        user in db2 and leaves the session there; `USE [master]` brings it
        back
   RA4  ALTER ON ROLE::sopuli_probe_role adds to and drops from that role.
        Adding a member already in it, and dropping one not in it, are
-       taken and change nothing. db_datareader is refused, 15151
-  RA5  ALTER ANY ROLE adds to the user-defined role; **db_datareader and
-       db_owner are refused, 15151**
-  RA6  db_accessadmin and db_securityadmin create the user and add to the
-       user-defined role; db_datareader and db_owner are refused, 15151
-  RA7  **only db_owner adds to a fixed role**, db_datareader
+       taken and change nothing. db_datareader is refused, 15151, for an
+       add and a drop
+  RA5  ALTER ANY ROLE adds to and drops from the user-defined role;
+       **db_datareader and db_owner are refused, 15151**, and so is a drop
+       from db_datareader
+  RA6  db_accessadmin alone creates the user, and changes no role: each
+       add and drop is refused, 15151
+  RA7  db_securityadmin alone cannot create the user, 15247. It adds to and
+       drops from the user-defined role; db_datareader and db_owner are
+       refused, 15151, for an add and a drop
+  RA8  **only db_owner adds to and drops from a fixed role**, db_datareader
 
 HOW TO RUN, against the matrix (test/README.md), from the repo root, with
 the package's src on the path and pyodbc with ODBC Driver 18 installed:
@@ -155,6 +175,7 @@ ch = hc.ch
 
 NEW = "sopuli_probe_new"
 NEW2 = "sopuli_probe_new2"
+NEW3 = "sopuli_probe_new3"
 DB1 = "sopuli_probe_db1"
 DB2 = "sopuli_probe_db2"
 DATABASES = (DB1, DB2)
@@ -191,16 +212,22 @@ def drop_databases() -> str:
 
 
 def cleanup(service: str) -> None:
-    ch.sa(service, drop_databases() + ";\n" + ch.drop_login(NEW) + ";\n" + ch.drop_login(NEW2))
+    ch.sa(
+        service,
+        drop_databases() + ";\n" + ";\n".join(ch.drop_login(name) for name in (NEW, NEW2, NEW3)),
+    )
 
 
-def flags(service: str) -> str:
-    return ch.sa(
+def flags(service: str, name: str = NEW) -> str:
+    """The login's CHECK_POLICY and CHECK_EXPIRATION, and its default database,
+    or `-` for no login."""
+    out = ch.sa(
         service,
         "SELECT CAST(is_policy_checked AS varchar(1)) + ',' + "
         "CAST(is_expiration_checked AS varchar(1)) + ',' + default_database_name "
-        f"FROM sys.sql_logins WHERE name = '{NEW}'",
+        f"FROM sys.sql_logins WHERE name = '{name}'",
     )
+    return out or "-"
 
 
 def created(service: str) -> dict[str, str | list[str]]:
@@ -216,12 +243,21 @@ def created(service: str) -> dict[str, str | list[str]]:
             "SELECT CONVERT(varchar(27), SYSUTCDATETIME(), 121) + '|' "
             "+ CONVERT(varchar(23), SYSDATETIME(), 121)",
         ).split("|")
-        secret = password()
-        shown.literals.append(("password", secret, "\x00", "\x00"))
-        values = [
-            hex_literal(password_value(Secret(secret if i == 1 else password()), version))
-            for i in (1, 2, 3)
-        ]
+        passwords = [password() for _ in range(5)]
+        secret = passwords[0]
+        for i, each in enumerate(passwords):
+            shown.literals.append((f"password {i + 1}", each, "\x00", "\x00"))
+        values = [hex_literal(password_value(Secret(each), version)) for each in passwords]
+        for label, i, policy in (
+            ("CT0 create without CHECK_POLICY", 3, ""),
+            ("CT0 create with CHECK_POLICY = ON", 4, ", CHECK_POLICY = ON"),
+        ):
+            sent = f"CREATE LOGIN [{NEW3}] WITH PASSWORD = {values[i]} HASHED{policy}"
+            shown.value(f"value {i + 1}", sent)
+            got[label] = attempt(session, sent)
+            got[f"{label}: flags"] = flags(service, NEW3)
+            got[f"{label}: login"] = ch.login(service, passwords[i], NEW3)
+            ch.sa(service, ch.drop_login(NEW3))
         create = f"CREATE LOGIN [{NEW}] WITH PASSWORD = {values[0]} HASHED, CHECK_POLICY = OFF"
         shown.value("value 1", create)
         got["CT1 create"] = attempt(session, create)
@@ -279,6 +315,17 @@ def created(service: str) -> dict[str, str | list[str]]:
 _CREATE_USER = f"CREATE USER [{NEW}] FOR LOGIN [{NEW}]"
 _ADD = "ALTER ROLE [{}] ADD MEMBER [" + NEW + "]"
 _DROP = "ALTER ROLE [{}] DROP MEMBER [" + NEW + "]"
+#: A step whose text starts with `sa:` is sent by sa in db1, and its result
+#: is not recorded: it sets up the next steps.
+_SA = "sa:"
+_SA_ADD_BOTH = _SA + _ADD.format(ROLE) + "; " + _ADD.format("db_datareader")
+_SA_USER = _SA + f"IF USER_ID('{NEW}') IS NULL " + _CREATE_USER
+#: sa makes the user a member of both roles, and the run-as login drops it.
+_DROPS = (
+    ("sa adds to the role and db_datareader", _SA_ADD_BOTH),
+    ("drop from the role", _DROP.format(ROLE)),
+    ("drop from db_datareader", _DROP.format("db_datareader")),
+)
 CASES: tuple[tuple[str, str | None, tuple[tuple[str, str], ...]], ...] = (
     ("RA1 no user", None, (("use db1", f"USE [{DB1}]"), ("database", "SELECT DB_NAME()"))),
     (
@@ -303,6 +350,9 @@ CASES: tuple[tuple[str, str | None, tuple[tuple[str, str], ...]], ...] = (
             ),
             ("add to the role", _ADD.format(ROLE)),
             ("add to a role that does not exist", _ADD.format("sopuli_probe_none")),
+            ("sa adds to the role and db_datareader", _SA_ADD_BOTH),
+            ("drop from the role", _DROP.format(ROLE)),
+            ("drop from db_datareader", _DROP.format("db_datareader")),
             ("database", "SELECT DB_NAME()"),
             ("use db2 and create user, one batch", f"USE [{DB2}]; {_CREATE_USER}"),
             ("database after it", "SELECT DB_NAME()"),
@@ -323,6 +373,8 @@ CASES: tuple[tuple[str, str | None, tuple[tuple[str, str], ...]], ...] = (
             ("add to the role once more", _ADD.format(ROLE)),
             ("add to db_datareader", _ADD.format("db_datareader")),
             ("add to a role that does not exist", _ADD.format("sopuli_probe_none")),
+            ("sa adds to the role and db_datareader", _SA_ADD_BOTH),
+            ("drop from db_datareader", _DROP.format("db_datareader")),
         ),
     ),
     (
@@ -334,28 +386,43 @@ CASES: tuple[tuple[str, str | None, tuple[tuple[str, str], ...]], ...] = (
             ("add to the role", _ADD.format(ROLE)),
             ("add to db_datareader", _ADD.format("db_datareader")),
             ("add to db_owner", _ADD.format("db_owner")),
+            *_DROPS,
         ),
     ),
     (
-        "RA6 db_accessadmin, db_securityadmin",
-        "ALTER ROLE [db_accessadmin] ADD MEMBER [{tool}]; "
-        "ALTER ROLE [db_securityadmin] ADD MEMBER [{tool}]",
+        "RA6 db_accessadmin",
+        "ALTER ROLE [db_accessadmin] ADD MEMBER [{tool}]",
         (
             ("use db1", f"USE [{DB1}]"),
             ("create user", _CREATE_USER),
             ("add to the role", _ADD.format(ROLE)),
             ("add to db_datareader", _ADD.format("db_datareader")),
-            ("add to db_owner", _ADD.format("db_owner")),
+            *_DROPS,
         ),
     ),
     (
-        "RA7 db_owner",
+        "RA7 db_securityadmin",
+        "ALTER ROLE [db_securityadmin] ADD MEMBER [{tool}]",
+        (
+            ("use db1", f"USE [{DB1}]"),
+            ("create user", _CREATE_USER),
+            ("sa creates the user if it is missing", _SA_USER),
+            ("add to the role", _ADD.format(ROLE)),
+            ("add to db_datareader", _ADD.format("db_datareader")),
+            ("add to db_owner", _ADD.format("db_owner")),
+            *_DROPS,
+        ),
+    ),
+    (
+        "RA8 db_owner",
         "ALTER ROLE [db_owner] ADD MEMBER [{tool}]",
         (
             ("use db1", f"USE [{DB1}]"),
             ("create user", _CREATE_USER),
             ("add to the role", _ADD.format(ROLE)),
             ("add to db_datareader", _ADD.format("db_datareader")),
+            ("drop from the role", _DROP.format(ROLE)),
+            ("drop from db_datareader", _DROP.format("db_datareader")),
         ),
     ),
 )
@@ -392,7 +459,7 @@ def held(service: str) -> str:
 
 
 def granted(service: str) -> dict[str, str]:
-    """RA1 to RA7."""
+    """RA1 to RA8."""
     ch.sa(service, f"CREATE DATABASE [{DB2}]")
     for db in DATABASES:
         ch.sa(service, f"CREATE ROLE [{ROLE}]", database=db)
@@ -402,7 +469,10 @@ def granted(service: str) -> dict[str, str]:
         session = hc.connect(service)
         try:
             for label, sql in steps:
-                got[f"{case}: {label}"] = attempt(session, sql)
+                if sql.startswith(_SA):
+                    ch.sa(service, sql.removeprefix(_SA), database=DB1)
+                else:
+                    got[f"{case}: {label}"] = attempt(session, sql)
         finally:
             session.close()
         got[f"{case}: roles held in db1"] = held(service)
@@ -469,11 +539,18 @@ _AUDIT = [
     _BCM.format(1) + _POLICY,
     _BCM.format(1) + f"CREATE LOGIN [{NEW2}] WITH PASSWORD = "
     f"0x******<value 3: last 70 of 140> {_HASHED}{_IN_DB1}",
+    _BCM.format(1) + f"CREATE LOGIN [{NEW3}] WITH PASSWORD = "
+    "0x******<value 4: last 70 of 140> HASHED",
+    _BCM.format(1) + f"CREATE LOGIN [{NEW3}] WITH PASSWORD = "
+    "0x******<value 5: last 70 of 140> HASHED, CHECK_POLICY = ON",
     _BCM.format(1) + f"CREATE LOGIN [{NEW}] WITH PASSWORD = "
     f"0x******<value 1: last 70 of 140> {_HASHED}",
     _BCM.format(1) + _CONTROL,
     _CR.format("-", NEW),
     _CR.format(NEW2, NEW2) + _IN_DB1,
+    f"CR succeeded=1 object={NEW3}: CREATE LOGIN [{NEW3}] WITH PASSWORD = 0x****** HASHED",
+    f"CR succeeded=1 object={NEW3}: CREATE LOGIN [{NEW3}] WITH PASSWORD = 0x****** HASHED, "
+    "CHECK_POLICY = ON",
     _CR.format(NEW, NEW),
     f"PWEX succeeded=1 object={NEW}: {_EXPIRATION}",
     f"PWEX succeeded=1 object={NEW}: {_POLICY}",
@@ -482,6 +559,7 @@ _AUDIT = [
 _TRACE = [
     f"Audit Addlogin Event success=1: (no text) {NEW}",
     f"Audit Addlogin Event success=1: (no text) {NEW2}",
+    f"Audit Addlogin Event success=1: (no text) {NEW3}",
     f"Audit Login Change Property Event success=1: {_EXPIRATION}",
     f"Audit Login Change Property Event success=1: {_POLICY}",
 ]
@@ -490,9 +568,14 @@ _RA2 = "RA2 no grant"
 _RA3 = "RA3 ALTER ANY USER"
 _RA4 = "RA4 ALTER ANY USER, ALTER ON ROLE"
 _RA5 = "RA5 ALTER ANY USER, ALTER ANY ROLE"
-_RA6 = "RA6 db_accessadmin, db_securityadmin"
-_RA7 = "RA7 db_owner"
+_RA6 = "RA6 db_accessadmin"
+_RA7 = "RA7 db_securityadmin"
+_RA8 = "RA8 db_owner"
+_CT0 = ("CT0 create without CHECK_POLICY", "CT0 create with CHECK_POLICY = ON")
 _SAME: dict[str, str | list[str]] = {
+    **dict.fromkeys(_CT0, "ok"),
+    **{f"{label}: flags": "1,0,master" for label in _CT0},
+    **{f"{label}: login": "ok" for label in _CT0},
     "CT1 create": "ok",
     "CT2 login": "ok",
     "CT3 create again": "15025",
@@ -520,6 +603,8 @@ _SAME: dict[str, str | list[str]] = {
     f"{_RA3}: create a second user for the login": "15063",
     f"{_RA3}: add to the role": "15151",
     f"{_RA3}: add to a role that does not exist": "15151",
+    f"{_RA3}: drop from the role": "15151",
+    f"{_RA3}: drop from db_datareader": "15151",
     f"{_RA3}: database": DB1,
     f"{_RA3}: use db2 and create user, one batch": "ok",
     f"{_RA3}: database after it": DB2,
@@ -534,26 +619,39 @@ _SAME: dict[str, str | list[str]] = {
     f"{_RA4}: add to the role once more": "ok",
     f"{_RA4}: add to db_datareader": "15151",
     f"{_RA4}: add to a role that does not exist": "15151",
+    f"{_RA4}: drop from db_datareader": "15151",
     f"{_RA5}: use db1": "ok",
     f"{_RA5}: create user": "ok",
     f"{_RA5}: add to the role": "ok",
     f"{_RA5}: add to db_datareader": "15151",
     f"{_RA5}: add to db_owner": "15151",
+    f"{_RA5}: drop from the role": "ok",
+    f"{_RA5}: drop from db_datareader": "15151",
     f"{_RA6}: use db1": "ok",
     f"{_RA6}: create user": "ok",
-    f"{_RA6}: add to the role": "ok",
+    f"{_RA6}: add to the role": "15151",
     f"{_RA6}: add to db_datareader": "15151",
-    f"{_RA6}: add to db_owner": "15151",
+    f"{_RA6}: drop from the role": "15151",
+    f"{_RA6}: drop from db_datareader": "15151",
     f"{_RA7}: use db1": "ok",
-    f"{_RA7}: create user": "ok",
+    f"{_RA7}: create user": "15247",
     f"{_RA7}: add to the role": "ok",
-    f"{_RA7}: add to db_datareader": "ok",
-    **{f"{case}: roles held in db1": "-" for case in (_RA1, _RA2, _RA3)},
-    **{f"{case}: roles held in db1": ROLE for case in (_RA4, _RA5, _RA6)},
-    f"{_RA7}: roles held in db1": f"db_datareader,{ROLE}",
+    f"{_RA7}: add to db_datareader": "15151",
+    f"{_RA7}: add to db_owner": "15151",
+    f"{_RA7}: drop from the role": "ok",
+    f"{_RA7}: drop from db_datareader": "15151",
+    f"{_RA8}: use db1": "ok",
+    f"{_RA8}: create user": "ok",
+    f"{_RA8}: add to the role": "ok",
+    f"{_RA8}: add to db_datareader": "ok",
+    f"{_RA8}: drop from the role": "ok",
+    f"{_RA8}: drop from db_datareader": "ok",
+    **{f"{case}: roles held in db1": "-" for case in (_RA1, _RA2, _RA8)},
+    **{f"{case}: roles held in db1": f"db_datareader,{ROLE}" for case in (_RA3, _RA4, _RA6)},
+    **{f"{case}: roles held in db1": "db_datareader" for case in (_RA5, _RA7)},
     **{
         f"{case}: users of the login in db2": "1" if case == _RA3 else "0"
-        for case in (_RA1, _RA2, _RA3, _RA4, _RA5, _RA6, _RA7)
+        for case in (_RA1, _RA2, _RA3, _RA4, _RA5, _RA6, _RA7, _RA8)
     },
 }
 #: What each major release gives, by step: the same on every one.

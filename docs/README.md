@@ -1457,10 +1457,12 @@ before it relies on them.
   Extended Events and the default trace keep the create with no text. The
   audit's `CR` record masks the value whole, and `BATCH_COMPLETED_GROUP`
   keeps its last 70 of 140 hex digits, also for a create that fails. A login
-  with only `ALTER ANY LOGIN` sends it, with `, CHECK_POLICY = OFF`, and the
-  password logs in. The same login then turns `CHECK_POLICY` and
-  `CHECK_EXPIRATION` on, and the password still logs in. A login that exists
-  is refused, `15025`.
+  with only `ALTER ANY LOGIN` sends it, and the password logs in. The create
+  is taken with `CHECK_POLICY` on, by default or by name, and with it off;
+  the refusal `33020` is `ALTER LOGIN`'s only. A login created with the
+  policy off can have `CHECK_POLICY` and `CHECK_EXPIRATION` turned on by the
+  same login, and the password still logs in. A login that exists is
+  refused, `15025`.
   Measured on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9.
   `sql/mssql/18_user_apply_probe.py` measures it.
 - `verified` `uc4-mssql-run-as-grants` (#1791) — **What does a run-as login
@@ -1468,13 +1470,15 @@ before it relies on them.
   there?**
   `ALTER ANY LOGIN` for the login. In each database, a user, and `ALTER ANY
   USER` for `CREATE USER … FOR LOGIN`; without the user, `USE` is refused,
-  `916`, and without the grant the create, `15247`. A user-defined role
-  needs `ALTER` on the role or `ALTER ANY ROLE`. **A fixed role, such as
-  `db_datareader`, needs membership of `db_owner`**: `ALTER ANY ROLE`,
-  `db_securityadmin` and `db_accessadmin` are refused it. The session lands
-  in `master` and reaches another database with `USE` as a batch of its own;
-  the next batches run there. A role membership the login may not change and
-  a role that does not exist are both refused, `15151`. A user name that
+  `916`, and without the grant the create, `15247`. `db_accessadmin` alone
+  creates the user and changes no role. A user-defined role, to add a member
+  or drop one, needs `ALTER` on the role, `ALTER ANY ROLE` or
+  `db_securityadmin`, which alone does not create the user. **A fixed role,
+  such as `db_datareader`, needs membership of `db_owner`**: every other
+  right measured is refused it. The session starts in the login's default
+  database, `master` for the probe's, and reaches another with `USE` as a
+  batch of its own; the next batches run there. A role membership the login
+  may not change and a role that does not exist are both refused, `15151`. A user name that
   exists is refused, `15023`, and a second user for the same login, `15063`.
   Adding a member already in a role, and dropping one not in it, succeed and
   change nothing, so a run reads the roles again.

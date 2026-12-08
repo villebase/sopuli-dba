@@ -455,11 +455,11 @@ The probe prints each part it found as `<…>`, not as the server wrote it.
 The other audit records, Extended Events and the default trace replace the
 value and the password whole.
 
-UC-4's create, `CREATE LOGIN … WITH PASSWORD = 0x… HASHED, CHECK_POLICY =
-OFF`, is kept the same way. `BCM` keeps the value's last 70 hex digits, also
+UC-4's create, `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`, with or without
+`CHECK_POLICY`, is kept the same way. `BCM` keeps the value's last 70 hex digits, also
 for a create that fails, such as one for a login that exists, `15025`. The
 audit's `CR` record and the other places keep the value masked whole, or no
-text (`18_user_apply_probe.py`, CT1 and CT3, on 15.0.4510.2, 16.0.4325.4 and
+text (`18_user_apply_probe.py`, CT0, CT1 and CT3, on 15.0.4510.2, 16.0.4325.4 and
 17.0.5065.9, #1791):
 
 ```text
@@ -859,28 +859,34 @@ memberships there, as the run-as login, never as the tool login
 16.0.4325.4 and 17.0.5065.9 (`18_user_apply_probe.py`, #1791):
 
 - **The login.** `ALTER ANY LOGIN` creates it with `CREATE LOGIN … WITH
-  PASSWORD = 0x… HASHED, CHECK_POLICY = OFF`, the value computed on the
-  client (§6.1), and then turns `CHECK_POLICY` and `CHECK_EXPIRATION` on
-  (CT1, CT4, CT5). A login that exists is refused, `15025` (CT3).
+  PASSWORD = 0x… HASHED`, the value computed on the client (§6.1) (CT1).
+  **Unlike `ALTER LOGIN`, the create takes a value with `CHECK_POLICY` on**,
+  by default or by name, and the login then has the policy on and
+  expiration off (CT0). After a create with `CHECK_POLICY = OFF`, the same
+  login turns `CHECK_POLICY` and `CHECK_EXPIRATION` on (CT4, CT5). A login
+  that exists is refused, `15025` (CT3).
 - **The database user.** The run-as login needs a user in each database, and
   `ALTER ANY USER` there: `CREATE USER [acme_app] FOR LOGIN [acme_app]`.
   Without a user in the database, `USE` is refused, `916`; with a user and no
   grant, the create is refused, `15247`. A user name that exists is refused,
   `15023`, and a second user for a login that has one, `15063` (RA1 to RA3).
-  `db_accessadmin` gives the same right.
-- **The role membership.** `ALTER ROLE [r] ADD MEMBER [acme_app]` needs
-  `ALTER` on that role, or `ALTER ANY ROLE`, or membership of
-  `db_securityadmin`. **A fixed database role, such as `db_datareader`, is
-  refused to each of these, `15151`; only a member of `db_owner` adds to
-  it** (RA4 to RA7). `DROP MEMBER` needs the same.
+  Membership of `db_accessadmin` alone also creates the user, and changes no
+  role (RA6).
+- **The role membership.** `ALTER ROLE [r] ADD MEMBER [acme_app]`, and `DROP
+  MEMBER`, need `ALTER` on that role, or `ALTER ANY ROLE`, or membership of
+  `db_securityadmin`, which alone does not create the user, `15247` (RA4,
+  RA5, RA7). **A fixed database role, such as `db_datareader`, is refused to
+  each of these, `15151`, for an add and a drop; only a member of `db_owner`
+  changes it** (RA8).
 - **One answer for two causes.** `15151` refuses a role the login may not
   change and a role that does not exist alike. Adding a member already in a
   role, and dropping one not in it, succeed and change nothing. So the answer
   to a statement does not say what changed: a run reads the roles again
   (RA3, RA4).
-- **Reaching a database.** The session lands in `master`. `USE [db]` as a
-  batch of its own moves it, and the next batches run in that database; `USE
-  [master]` brings it back. `USE` and `CREATE USER` in one batch also work,
+- **Reaching a database.** The session starts in the run-as login's default
+  database, `master` for the probe's. `USE [db]` as a batch of its own moves
+  it, and the next batches run in that database; `USE [master]` moves it to
+  `master`. `USE` and `CREATE USER` in one batch also work,
   and leave the session in the database (RA3).
 
 These statements give a run-as login `acme_dba` the rights in a database

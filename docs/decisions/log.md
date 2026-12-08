@@ -7271,8 +7271,14 @@ the register.
   host the config does not declare on that target, naming that account. An
   existing account whose plugin differs from `mariadb.plugin` is reported,
   and its plugin is not changed. An existing account that check 9 refuses is
-  `SKIPPED`, with the finding. The direct privileges are the global ones, in
-  `mysql.global_priv`, and none is ever changed.
+  `SKIPPED`, with the finding, and is not counted as set up. The direct
+  privileges are the global ones, read as check 9 reads them, and none is
+  ever changed. The issue named `mysql.global_priv` as their source; the
+  review of #1797 found that it holds every account's stored password value,
+  and `doctor` reports a read of it as over-granted
+  (`02-mariadb-privileges.md` §2.2), so the
+  `*_priv` columns of the `mysql.user` view and `sopuli.global_privileges`
+  are read instead.
 - **Why:** The rules for names and hosts are MySQL's, for MySQL's reasons:
   the server matches a host the same way, and a second account that differs
   only in case is a second password for one name. A plugin change sets a new

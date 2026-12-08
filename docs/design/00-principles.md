@@ -155,12 +155,15 @@ capability set, and commands degrade or refuse explicitly rather than silently.
 | `expire_on_reset` | Set a new password that must be changed at the next login, which UC-2's seen reset needs | yes |
 | `account_lock_state` | Read and set lock state | yes |
 | `role_lookup` | Which roles exist can be read, so a `role:` predicate naming no role is told apart from one matching nobody (UC-2 §2) | `SELECT ON SYS.DBA_ROLES`, in `02-oracle-privileges.md` §2's grant set. PostgreSQL: always, from `pg_roles`. MySQL: always, from `mysql.user` and `mysql.role_edges`, in `02-mysql-privileges.md` §2.1's grant set. MariaDB: always, from the `mysql.user` view and `mysql.roles_mapping`, in `02-mariadb-privileges.md` §2.1's grant set. SQL Server: with `VIEW ANY DEFINITION`, from `sys.server_principals` and `sys.server_role_members`; not in the scope, because it is read with the catalog guardrail 9 reads, and refused when the rule is resolved (`02-mssql-privileges.md` §6.3) |
-| `account_creation` | The session may create an account, which UC-4's `user apply` needs for a missing one | `CREATE USER` in `SESSION_PRIVS`, held directly or through a role. The run-as account's, never the service account's (`02-oracle-privileges.md` §10) |
+| `account_creation` | The session may create an account, which UC-4's `user apply` needs for a missing one | `CREATE USER` in `SESSION_PRIVS`, held directly or through a role. The run-as account's, never the service account's (`02-oracle-privileges.md` §10). PostgreSQL: `CREATEROLE` on `current_user` (UC-4 §7.2) |
 | `role_admin` | The session may grant and revoke any role. Without it, `user apply` needs `ADMIN OPTION` on each role it grants or revokes, read per role at plan time (UC-4 §7.1) | `GRANT ANY ROLE` in `SESSION_PRIVS` |
 | `account_alteration` | The session may change another account, which UC-4's `user apply` needs for an existing account's default roles and attributes | `ALTER USER` in `SESSION_PRIVS`, held directly or through a role. The run-as account's (`02-oracle-privileges.md` §10) |
 | `password_value` | The server takes the password value the driver computes on the client (invariant 15) | not reported. MariaDB only: reported unless a password validation plugin is active and `strict_password_validation` is `ON`, which refuses every value (#1310) |
 
-A PostgreSQL session reports `role_lookup` and none of the others. A MySQL
+A PostgreSQL session reports `role_lookup`, and `account_creation` where
+`current_user` has `CREATEROLE`, and none of the others. It never reports
+`role_admin`: `user apply` reads `ADMIN OPTION` on each role it grants or
+revokes, on every release (UC-4 §7.2). A MySQL
 session reports `role_lookup`, and `password_rollover`, `expire_password` and
 `expire_on_reset` where the server has `caching_sha2_password_digest_rounds`,
 and none of the others. On MySQL the tool opens the window itself, with

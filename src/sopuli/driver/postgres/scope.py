@@ -10,10 +10,15 @@ command acts as one. ``02-postgres-privileges.md`` §1 has the reason. This is
 the PostgreSQL form of the Oracle rule that the tool never connects ``AS
 SYSDBA``.
 
-**One capability is reported, ``role_lookup``.** ``pg_roles`` is open to every
-role, so the tool account can always tell a role that does not exist from one
-that nobody holds. Each other capability in P1's table names something this
-build of the PostgreSQL driver does not do, and connecting proves none of them.
+**Two capabilities are reported.** ``role_lookup`` always: ``pg_roles`` is open
+to every role, so the tool account can always tell a role that does not exist
+from one that nobody holds. ``account_creation`` where ``current_user`` has
+``CREATEROLE``, which is what `user apply` needs to create a login role (UC-4
+§7.2). ``role_admin`` is never reported: from 16 the server asks for ``ADMIN
+OPTION`` on each role a non-superuser grants, and on 13 to 15 the tool asks for
+it too, so it is read per role at plan time. Each other capability in P1's
+table names something this build of the PostgreSQL driver does not do, and
+connecting proves none of them.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from typing import Any
 
 from sopuli.driver import protocol
 from sopuli.driver.protocol import (
+    ACCOUNT_CREATION,
     ADMIN_REFUSED,
     CLUSTER,
     ENCRYPTION_NONE,
@@ -42,14 +48,16 @@ READ_WRITE = "READ WRITE"
 READ_ONLY = "READ ONLY"
 IN_RECOVERY = "IN RECOVERY"
 
-#: The last three columns are the role that logged in (``session_user``),
-#: whether it or ``current_user`` is a superuser, and the first superuser role
-#: either is a member of, through any chain of grants. Both are asked because a
-#: role's ``SET role`` default makes ``current_user`` another role at login,
-#: and ``RESET ROLE`` takes the session back. A member can ``SET ROLE`` to a
-#: superuser role, or holds its privileges, so it is refused as a superuser is.
-#: ``MEMBER`` counts a grant whatever its options, which refuses more rather
-#: than less.
+#: After the release and the two read-only facts: the role that logged in
+#: (``session_user``), whether it or ``current_user`` is a superuser, and the
+#: first superuser role either is a member of, through any chain of grants.
+#: Both are asked because a role's ``SET role`` default makes ``current_user``
+#: another role at login, and ``RESET ROLE`` takes the session back. A member
+#: can ``SET ROLE`` to a superuser role, or holds its privileges, so it is
+#: refused as a superuser is. ``MEMBER`` counts a grant whatever its options,
+#: which refuses more rather than less. The last column is whether
+#: ``current_user``, the role that issues the statements, has ``CREATEROLE``:
+#: the ``account_creation`` capability.
 SESSION_FACTS = (
     "select current_setting('server_version'), pg_is_in_recovery(), "
     "current_setting('default_transaction_read_only'), session_user, "
@@ -58,7 +66,8 @@ SESSION_FACTS = (
     "(select min(r.rolname) from pg_roles r where r.rolsuper "
     "and r.rolname not in (session_user, current_user) "
     "and (pg_has_role(session_user, r.oid, 'MEMBER') "
-    "or pg_has_role(current_user, r.oid, 'MEMBER')))"
+    "or pg_has_role(current_user, r.oid, 'MEMBER'))), "
+    "coalesce((select rolcreaterole from pg_roles where rolname = current_user), false)"
 )
 
 #: The session's own row. ``pg_stat_ssl`` shows every role its own backend.
@@ -130,7 +139,15 @@ def observe(cursor: Cursor, *, target: str) -> Scope:
     also ``db_release``: the number is already the full release.
     """
     cursor.execute(SESSION_FACTS)
-    version, in_recovery, read_only, user, superuser, superuser_role = cursor.fetchone()
+    (
+        version,
+        in_recovery,
+        read_only,
+        user,
+        superuser,
+        superuser_role,
+        createrole,
+    ) = cursor.fetchone()
     if superuser:
         raise SuperuserError(target, str(user))
     if superuser_role is not None:
@@ -152,7 +169,7 @@ def observe(cursor: Cursor, *, target: str) -> Scope:
         db_release=release,
         open_mode=open_mode,
         read_write=open_mode == READ_WRITE,
-        capabilities=frozenset({ROLE_LOOKUP}),
+        capabilities=frozenset({ROLE_LOOKUP, *((ACCOUNT_CREATION,) if createrole else ())}),
         encryption=encryption,
     )
 

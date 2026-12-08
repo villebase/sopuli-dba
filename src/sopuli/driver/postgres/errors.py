@@ -42,6 +42,11 @@ SYNTAX_ERROR = "42601"
 UNABLE_TO_CONNECT = "08001"
 #: ``connection_failure``.
 CONNECTION_FAILURE = "08006"
+#: ``duplicate_object``: ``CREATE ROLE`` with a name another role has.
+DUPLICATE_OBJECT = "42710"
+#: ``invalid_grant_operation``: a grant that would make a role a member of
+#: itself, directly or through other roles.
+INVALID_GRANT_OPERATION = "0LP01"
 
 #: Where an unnamed code is a lost or refused connection: class ``08``, and
 #: ``57P``, the server shutting down or ending the session (``57P01`` for
@@ -81,6 +86,26 @@ RULES: dict[str, _Rule] = {
     INSUFFICIENT_PRIVILEGE: _Rule(
         "authorization",
         hint="the tool's role is missing a privilege the statement needs",
+    ),
+    # Added for `user apply` (UC-4 §7.2), and worded for any command. `user
+    # apply` checks the names at plan time, so these arrive only where the
+    # cluster changed after the plan read it.
+    DUPLICATE_OBJECT: _Rule(
+        "config",
+        exit_code=ExitCode.CONFIG_INVALID,
+        hint=(
+            "the account's name is already taken by another role in this cluster; "
+            "declare a name that is free, or drop or rename the role that holds it"
+        ),
+    ),
+    INVALID_GRANT_OPERATION: _Rule(
+        "config",
+        exit_code=ExitCode.CONFIG_INVALID,
+        hint=(
+            "the grant would make a role a member of itself, directly or through other "
+            "roles; pg_auth_members shows the chain. Declare a role the account is not "
+            "already above"
+        ),
     ),
     UNDEFINED_OBJECT: _Rule(
         "database",

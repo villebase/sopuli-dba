@@ -303,9 +303,8 @@ DRIVERS: dict[str, DatabaseDriver] = {
     # write that commits only past its guard (#1716), as a run-as account that
     # is not the service account or granted it as a role (#1722), refusing a
     # write that names a table without transactions (#1723). UC-4: `user
-    # apply` for application accounts, as a run-as account with CREATE USER
-    # that cannot use SYSTEM_USER (#1776). A personal rule's `roles` are
-    # refused at config load until #1777.
+    # apply` for application accounts (#1776) and personal accounts (#1777),
+    # as a run-as account with CREATE USER that cannot use SYSTEM_USER.
     "mysql": DatabaseDriver(
         module="sopuli.driver.mysql.session",
         extra="mysql",

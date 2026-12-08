@@ -443,18 +443,50 @@ def test_a_personal_rules_roles_load_on_a_postgresql_target() -> None:
     assert config.personal_accounts[0].roles == ("acme_read_role",)
 
 
-def test_a_personal_rules_roles_are_refused_on_a_mysql_target() -> None:
-    server = {"name": "my-dev", "type": "mysql", "dsn": "my-dev.example.com:3306"}
+PERSONAL_MYSQL = {
+    "name": "my-dev",
+    "type": "mysql",
+    "dsn": "my-dev.example.com:3306",
+    "vault": "vault-dev",
+}
+
+
+def test_a_personal_rules_roles_load_on_a_mysql_target() -> None:
+    config = build_config(
+        document(
+            targets=[PERSONAL_MYSQL],
+            personal_accounts=[{"accounts": ["dev_alpha@%"], "roles": ["acme_read_role@%"]}],
+        )
+    )
+
+    assert config.personal_accounts[0].roles == ("acme_read_role@%",)
+
+
+def test_a_personal_rules_role_without_a_host_is_refused_on_a_mysql_target() -> None:
+    """A MySQL role is an account, so it names its host (UC-4 §7.3)."""
     message = refused(
         document(
-            targets=[{**server, "vault": "vault-dev"}],
+            targets=[PERSONAL_MYSQL],
+            personal_accounts=[{"accounts": ["dev_alpha@%"], "roles": ["acme_read_role"]}],
+        )
+    )
+
+    assert "personal_accounts[0].roles[0]" in message
+    assert "a personal account rule's `roles`" in message
+    assert "`acme_read_role@%`" in message
+
+
+def test_a_personal_rules_roles_are_refused_on_a_mariadb_target() -> None:
+    message = refused(
+        document(
+            targets=[{**PERSONAL_MYSQL, "type": "mariadb"}],
             personal_accounts=[{"accounts": ["dev_alpha@%"], "roles": ["acme_read_role"]}],
         )
     )
 
     assert "personal_accounts[0].roles" in message
     assert "'my-dev'" in message
-    assert "Oracle and PostgreSQL only" in message
+    assert "MySQL, Oracle and PostgreSQL only" in message
 
 
 def test_an_override_roles_load_on_a_postgresql_target() -> None:

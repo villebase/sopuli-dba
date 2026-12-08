@@ -45,7 +45,7 @@ on which Oracle release, and what it showed.
 | [design/04-testing.md](design/04-testing.md) | What can and cannot be containerised, capability-driven matrix, tiering, fault injection, release gates |
 | [use-cases/uc-01-app-credential-sync.md](use-cases/uc-01-app-credential-sync.md) | UC-1: application DB account credentials, vault as master — `generate` / `apply` / `check` / `rotate` |
 | [use-cases/uc-02-personal-account-passwords.md](use-cases/uc-02-personal-account-passwords.md) | UC-2: a person's own database account — the `account` verbs, password reset, the reset record, and delivery methods |
-| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle and PostgreSQL for application and personal accounts, and on MySQL for application accounts |
+| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle, PostgreSQL and MySQL for application and personal accounts |
 | [use-cases/uc-05-fleet-reports.md](use-cases/uc-05-fleet-reports.md) | UC-5: read-only reports across a fleet — accounts, privileges and rotation history. Built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server |
 | [workflow.md](workflow.md) | Binding: branching (`issue-<n>-<slug>`, no long-lived integration branch), Conventional Commits, release-please and the 0.x policy |
 | [measurements.md](measurements.md) | What ran on which Oracle release, when, and what it showed: the one place for release-by-release results |
@@ -1674,9 +1674,10 @@ Create the declared accounts that are missing, grant them their declared
 roles, and set the attributes an account gets at creation.
 [UC-4](use-cases/uc-04-user-provisioning.md) specifies it as `user apply`, on
 Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. **UC-4 is built on Oracle,
-for application accounts (#1748) and personal accounts (#1749), and on
+for application accounts (#1748) and personal accounts (#1749), on
 PostgreSQL, for application accounts (#1763) and personal accounts (#1764),
-and on MySQL, for application accounts (#1776)**, and not on another product
+and on MySQL, for application accounts (#1776) and personal accounts
+(#1777)**, and not on another product
 (open: #1742).
 
 UC-4 answers what UC-1 left to it. `creds apply` still creates no account

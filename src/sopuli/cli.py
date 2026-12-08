@@ -6987,9 +6987,8 @@ def user_apply_command(
     no tablespace or profile, and grants each declared role inherited, as it
     has no default roles.
 
-    On MySQL it creates an application account as the config writes it,
-    `user@host`, with no other attribute. A role is named as `user@host` too.
-    A personal account there is not built yet.
+    On MySQL it creates an account as the config writes it, `user@host`,
+    with no other attribute. A role is named as `user@host` too.
 
     It connects as the account `run_as:` or `--as` names. On Oracle that needs
     `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for

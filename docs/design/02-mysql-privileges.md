@@ -709,7 +709,12 @@ grants it its declared roles as the run-as account, never as the tool account
   (`00-principles.md` P1). Plain `SHOW GRANTS` expands only the active roles,
   so it counts what a statement of the session can use. Without `ROLE_ADMIN`
   it reads `WITH ADMIN OPTION` on each role from `mysql.role_edges`, which
-  counts a direct grant only, as on Oracle.
+  counts a direct grant only, as on Oracle. The server also lets `SUPER`
+  grant any role. The tool does not count it, since it is deprecated:
+  a run-as account that relies on it is refused at plan time.
+- A revoke needs only the right to the role, also for a default role: the
+  server drops the default with the grant. A grant needs `CREATE USER` as
+  well, because the run then sets the default roles.
 - The run plans as the run-as account, so the run-as account needs the reads
   §2.1 gives the tool account, and `SELECT` on `mysql.default_roles`: whether
   a role is default decides whether the run sets the default roles. These

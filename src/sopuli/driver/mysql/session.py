@@ -1307,15 +1307,18 @@ def _server_uuid(cursor: Any) -> str:
     return str(cursor.fetchone()[0])
 
 
-#: The server's clock, in the session's time zone, which is UTC
-#: (:data:`~sopuli.driver.mysql_family.connection.UTC_SESSION`).
 def _session_privileges(cursor: Any) -> frozenset[str]:
     """The global privileges the session can use now: ``SHOW GRANTS`` with no
-    ``USING`` expands only the active roles (``07_own_grants_probe.py``)."""
+    ``USING`` expands only the active roles (``07_own_grants_probe.py``).
+    ``SUPER`` also lets a session grant any role, and is not counted for
+    ``role_admin``: it is deprecated, and without it the plan reads ``WITH
+    ADMIN OPTION`` per role, so it refuses more, never less."""
     cursor.execute(grants_module.OWN_GRANTS)
     return grants_module.parse_all(str(row[0]) for row in cursor.fetchall()).global_names()
 
 
+#: The server's clock, in the session's time zone, which is UTC
+#: (:data:`~sopuli.driver.mysql_family.connection.UTC_SESSION`).
 SERVER_NOW = "select now()"
 
 

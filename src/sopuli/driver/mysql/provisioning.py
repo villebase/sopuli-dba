@@ -217,7 +217,10 @@ def missing(
         found += _held_problems(cursor, account)
     grants = sorted({r.upper(): r for r in roles}.values(), key=str.upper)
     revoked = sorted(set(revokes))
-    if (create is not None or grants or revoked) and not create_user:
+    # A grant is followed by SET DEFAULT ROLE, which needs CREATE USER. A
+    # revoke needs only the right to the role, also of a default role, whose
+    # default the server drops with it (measured on 8.4.13, #1780).
+    if (create is not None or grants) and not create_user:
         found.append("the run-as account: no CREATE USER (UC-4 §7.3)")
     me = Principal(*split(current_user(cursor))) if grants or revoked else None
     # Each role a mandatory role is or holds, with that mandatory role.
@@ -306,7 +309,7 @@ def _declared_problem(
         raise MandatoryRoleDeclaredError(
             str(spelled), through=str(through[spelled.key()]), target=target
         )
-    held = sorted(admin.global_privileges(cursor, spelled))
+    held = sorted(role_privileges(cursor, spelled))
     if held:
         more = f" and {len(held) - SHOWN} more" if len(held) > SHOWN else ""
         shown = ", ".join(held[:SHOWN])
@@ -314,6 +317,24 @@ def _declared_problem(
     if me is not None and not role_admin and not _admin_option(cursor, spelled, me):
         return f"role {spelled}: {_NO_ADMIN}"
     return None
+
+
+def role_privileges(cursor: Cursor, role: Principal) -> frozenset[str]:
+    """What guardrail 9 would find that an account gains by holding ``role``:
+    the role's own privileges of :mod:`~sopuli.driver.mysql.admin`'s kind, and
+    those of each role granted to it, to the end. Not the mandatory roles,
+    which :func:`~sopuli.driver.mysql.admin.global_privileges` follows: every
+    account holds them already, so granting ``role`` adds none of them."""
+    cursor.execute(admin.PARTIAL_REVOKES)
+    row = cursor.fetchone()
+    literal_db = bool(row and row[0] and int(row[0]))
+    found = set(admin.held_by(cursor, role, literal_db=literal_db))
+    below = follow(cursor, [role], admin.ROLE_EDGES)
+    below.pop(role.key(), None)
+    for inner in sorted(below.values()):
+        inherited = admin.held_by(cursor, inner, literal_db=literal_db)
+        found |= {f"{held} through {inner}" for held in inherited}
+    return frozenset(found)
 
 
 def _admin_option(cursor: Cursor, role: Principal, me: Principal) -> bool:

@@ -222,6 +222,36 @@ def test_without_create_user_the_run_as_account_is_named_once() -> None:
     assert found == ("the run-as account: no CREATE USER (UC-4 §7.3)",)
 
 
+def test_a_revoke_alone_needs_no_create_user() -> None:
+    """A revoke needs only the right to the role, also of a default role (#1780)."""
+    assert _missing(_admin("hand_role"), revokes={"hand_role@%"}, create_user=False) == ()
+
+
+def test_a_mandatory_roles_privilege_does_not_refuse_another_declared_role() -> None:
+    """Every account holds the mandatory role already, so granting another
+    role adds nothing of it (#1780)."""
+    answers = {
+        **_role("acme_read_role"),
+        **_admin("acme_read_role"),
+        admin.MANDATORY_ROLES: [("public_role@%",)],
+        (admin.DYNAMIC, ("public_role", "%")): [("BACKUP_ADMIN",)],
+    }
+    assert _missing(answers, roles={"acme_read_role@%"}) == ()
+
+
+def test_a_privilege_of_a_role_the_declared_role_holds_is_refused_naming_it() -> None:
+    answers = {
+        **_role("acme_read_role"),
+        **_admin("acme_read_role"),
+        (admin.ROLE_EDGES, ("acme_read_role", "%")): [("acme_ops_role", "%")],
+        (admin.DYNAMIC, ("acme_ops_role", "%")): [("BACKUP_ADMIN",)],
+    }
+    assert _missing(answers, roles={"acme_read_role@%"}) == (
+        "role acme_read_role@%: holds BACKUP_ADMIN ON *.* through acme_ops_role@%, which "
+        "guardrail check 9 refuses",
+    )
+
+
 def test_a_create_is_refused_where_a_user_part_differs_only_in_case() -> None:
     answers = {(SAME_NAME, ("acme_app_user",)): [("ACME_APP_USER", "192.0.2.5")]}
     assert _missing(answers, create="acme_app_user@%") == (

@@ -63,9 +63,11 @@ It MEASURES and decides nothing.
 STATUS: run on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9, the
 mcr.microsoft.com/mssql/server 2019-latest, 2022-latest and 2025-latest images
 of test/compose.yaml profile mssql-matrix, with Python 3.13.12, pyodbc 5.5.0
-and ODBC Driver 18 on Windows 11 AMD64, on 2026-12-08 (#1791). With CT0,
-RA6 to RA8 and the drops, four times, the same result every time; exit 0
-the last two, once RESULTS held it.
+and ODBC Driver 18 on Windows 11 AMD64, on 2026-12-08 (#1791). In its
+present form, with CT0, RA6 to RA8 and the drops, four times, the same result
+every time: exit 1 the first two, before RESULTS held it, and exit 0 the
+last two. An earlier form without them ran three times, with the same
+results for the steps they share.
 
 RESULTS -- the same on every release
 
@@ -139,8 +141,10 @@ SOPULI_TEST_MSSQL2019_PORT, SOPULI_TEST_MSSQL2022_PORT and
 SOPULI_TEST_MSSQL2025_PORT, by default 14319, 14322 and 14325.
 
 THROWAWAY SERVERS ONLY. It creates and drops the logins sopuli_probe_tool,
-sopuli_probe_hash, sopuli_probe_new and sopuli_probe_new2, the databases
-sopuli_probe_db1 and sopuli_probe_db2, and 16_hash_check_audit_probe.py's
+sopuli_probe_hash, sopuli_probe_new, sopuli_probe_new2 and
+sopuli_probe_new3, the databases sopuli_probe_db1 and sopuli_probe_db2, with
+the database users it makes in them, sopuli_probe_other among them, and
+16_hash_check_audit_probe.py's
 event session and server audit. It deletes the audit's files, which hold the
 ends of the test values, also when a drop fails. The control's marker stays
 in the error log until it is cycled.
@@ -231,7 +235,7 @@ def flags(service: str, name: str = NEW) -> str:
 
 
 def created(service: str) -> dict[str, str | list[str]]:
-    """CT1 to CT6, sent through the driver's session as the run-as login."""
+    """CT0 to CT6, sent through the driver's session as the run-as login."""
     got: dict[str, str] = {}
     shown = hc.Shown()
     session = hc.connect(service)

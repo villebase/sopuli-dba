@@ -855,7 +855,7 @@ creates a database user for the login in each database the entry names
 (`../design/02-mssql-privileges.md` §6.2, invariant 15):
 
 ```sql
-CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED, CHECK_POLICY = OFF
+CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED
 CREATE USER [acme_app] FOR LOGIN [acme_app]
 ```
 

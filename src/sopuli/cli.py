@@ -6931,7 +6931,7 @@ def _open_sql_session(
 
 @cli.group("user")
 def user_group() -> None:
-    """Create the declared accounts and keep their roles (UC-4). Oracle and PostgreSQL.
+    """Create the declared accounts and keep their roles (UC-4). Oracle, PostgreSQL and MySQL.
 
     The work runs as the account `run_as:` or `--as` names, never as the
     account the tool uses for its own work.
@@ -6987,11 +6987,17 @@ def user_apply_command(
     no tablespace or profile, and grants each declared role inherited, as it
     has no default roles.
 
+    On MySQL it creates an application account as the config writes it,
+    `user@host`, with no other attribute. A role is named as `user@host` too.
+    A personal account there is not built yet.
+
     It connects as the account `run_as:` or `--as` names. On Oracle that needs
     `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
     each role; on PostgreSQL, `CREATEROLE` without superuser, and `ADMIN
-    OPTION` on each role. Before anything changes, the command reads every
-    account on every target and refuses the whole run, exit 5, where a target
+    OPTION` on each role; on MySQL, `CREATE USER` without `SYSTEM_USER`, and
+    `WITH ADMIN OPTION` on each role or `ROLE_ADMIN`. Before anything
+    changes, the command reads every account on every target and refuses the
+    whole run, exit 5, where a target
     lacks a declared role, profile or tablespace, the run-as account lacks a
     right, or a target is of another product. An account to create with no
     `current` in the vault is refused, exit 1: seed it with `creds generate
@@ -7633,6 +7639,12 @@ _RUN_AS_REFUSED_HINTS = {
         "`user apply` connects as the run-as account, not the target's admin: name a "
         "role with CREATEROLE that is not a superuser in the target's `run_as:`, or "
         "with `--as`; 02-postgres-privileges.md section 9 has what it needs"
+    ),
+    "mysql": (
+        "`user apply` connects as the run-as account, not the target's admin: name an "
+        "account with CREATE USER that cannot use SYSTEM_USER, itself or through a role, "
+        "in the target's `run_as:`, or with `--as`. SYSTEM_USER lets it change root's "
+        "password; 02-mysql-privileges.md section 9 has what it needs"
     ),
 }
 

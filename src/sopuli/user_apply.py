@@ -407,8 +407,12 @@ def plan_personal(
     config: Config,
     candidate: PersonalCandidate,
     target_type: str,
+    *,
+    declared: frozenset[str] = frozenset(),
 ) -> tuple[AccountPlan, list[str]]:
     """Read and plan one personal account, and name what refuses the run.
+    ``declared`` is every account the config declares on the target
+    (:func:`declared_on`).
 
     A missing account is created only where an entry names it (UC-4 §3); the
     policy it is drawn from must fit the target's byte limit, which is asked
@@ -448,6 +452,7 @@ def plan_personal(
                 exists=False,
                 account=account,
                 target_type=target_type,
+                declared=declared,
             )
         ]
         # A `profile:` or `role:` entry that would admit the account once it
@@ -514,6 +519,15 @@ def plan_personal(
     return planned, problems
 
 
+def declared_on(config: Config, target: str) -> frozenset[str]:
+    """Every account the whole config declares on ``target``: each
+    application's, and each one a personal entry names in ``accounts:``. Not
+    narrowed by a selector (invariant 5). Pure: nothing is read."""
+    found = {binding.account for binding in config.bindings if binding.target == target}
+    found |= {account for rule in rules_for(config, target) for account in rule.accounts}
+    return frozenset(found)
+
+
 def plan_target(
     session: Any,
     config: Config,
@@ -533,6 +547,7 @@ def plan_target(
     after the application accounts.
     """
     accounts: list[AccountPlan] = []
+    on_target = declared_on(config, target)
     # A predicate's overlap with an application account is asked only where
     # the target has one.
     others, problems = _other_rules(session, config, target) if bindings else ({}, [])
@@ -568,10 +583,11 @@ def plan_target(
                 exists=observed.exists,
                 account=binding.account,
                 target_type=target_type,
+                declared=on_target,
             )
         ]
     for candidate in personal:
-        planned, found = plan_personal(session, config, candidate, target_type)
+        planned, found = plan_personal(session, config, candidate, target_type, declared=on_target)
         accounts.append(planned)
         problems += found
     return TargetPlan(target, tuple(accounts), tuple(problems))
@@ -628,9 +644,18 @@ def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, s
 
 #: Products whose driver names the right a create needs in its own
 #: ``check_provisionable``: on PostgreSQL `CREATEROLE`, which a grant and a
-#: revoke need too (UC-4 §7.2). Elsewhere it is Oracle's `CREATE USER`, named
-#: here from the scope.
-_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql"})
+#: revoke need too (UC-4 §7.2), and on MySQL `CREATE USER` (§7.3). Elsewhere
+#: it is Oracle's `CREATE USER`, named here from the scope.
+_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql", "mysql"})
+
+#: The right ``account_alteration`` stands for, where it is not Oracle's
+#: `ALTER USER`: on MySQL, `SET DEFAULT ROLE` on another account needs
+#: `CREATE USER` (UC-4 §7.3).
+_ALTER_RIGHT = {"mysql": "CREATE USER"}
+
+#: Products whose driver names that right itself for an account that gets a
+#: grant, since every grant is followed by the default-role step.
+_DRIVER_NAMES_ALTER_RIGHT = frozenset({"mysql"})
 
 
 def _lacks(
@@ -641,12 +666,16 @@ def _lacks(
     exists: bool,
     account: str | None = None,
     target_type: str | None = None,
+    declared: frozenset[str] = frozenset(),
 ) -> list[str]:
     """What the target lacks for this account's steps (UC-4 §4). ``account``
     is the account's name. A create needs it free: on Oracle a role of the
     same name refuses it. An existing account is checked by it too: on
     PostgreSQL a role of that name with members is a group role (§7.2).
-    ``target_type`` names the right a create needs in the product's words."""
+    ``target_type`` names the right a create needs in the product's words.
+    ``declared`` is every account the config declares on the target: on
+    MySQL a create is refused where the user exists at a host none of them
+    names (§7.3)."""
     grants = frozenset(a.subject for a in actions if a.kind is ActionKind.GRANT)
     revokes = frozenset(a.subject for a in actions if a.kind is ActionKind.REVOKE)
     creates = any(a.kind is ActionKind.CREATE for a in actions)
@@ -673,6 +702,7 @@ def _lacks(
             revokes=revokes,
             create=account if creates else None,
             account=account if exists else None,
+            declared=declared,
         )
     )
     scope = session.scope()
@@ -693,8 +723,11 @@ def _lacks(
     ):
         lacking.append("privilege CREATE USER")
     alters = any(a.kind in (ActionKind.DEFAULT_ROLE, ActionKind.ATTRIBUTE) for a in actions)
-    if exists and alters and not scope.supports(ACCOUNT_ALTERATION):
-        lacking.append("privilege ALTER USER")
+    # On MySQL the right is CREATE USER, which the driver names already where
+    # the account gets a grant (UC-4 §7.3).
+    named_by_driver = target_type in _DRIVER_NAMES_ALTER_RIGHT and bool(grants)
+    if exists and alters and not named_by_driver and not scope.supports(ACCOUNT_ALTERATION):
+        lacking.append(f"privilege {_ALTER_RIGHT.get(target_type or '', 'ALTER USER')}")
     if actions and scope.read_write is False:
         lacking.append("a database open read-write")
     return lacking

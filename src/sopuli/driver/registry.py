@@ -302,7 +302,10 @@ DRIVERS: dict[str, DatabaseDriver] = {
     # (#1482, #1502). UC-3: `sql run`, a read in a read-only transaction and a
     # write that commits only past its guard (#1716), as a run-as account that
     # is not the service account or granted it as a role (#1722), refusing a
-    # write that names a table without transactions (#1723).
+    # write that names a table without transactions (#1723). UC-4: `user
+    # apply` for application accounts, as a run-as account with CREATE USER
+    # that cannot use SYSTEM_USER (#1776). A personal rule's `roles` are
+    # refused at config load until #1777.
     "mysql": DatabaseDriver(
         module="sopuli.driver.mysql.session",
         extra="mysql",
@@ -317,7 +320,7 @@ DRIVERS: dict[str, DatabaseDriver] = {
             "MySQL has no profiles; declare these accounts by name with `accounts:`, "
             "or by a role they hold with `role:`"
         ),
-        commands=CONNECTING_COMMANDS | {"sql.run"},
+        commands=CONNECTING_COMMANDS | {"sql.run", "user.apply"},
     ),
     # PyMySQL reaches MariaDB too, and its `ed25519` extra brings PyNaCl for that
     # plugin (#1267, decisions 1 and 5), so the extra provides `nacl` as well as

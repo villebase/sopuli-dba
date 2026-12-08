@@ -362,8 +362,64 @@ def test_roles_load_on_a_postgresql_binding() -> None:
     assert config.applications[0].roles == ("acme_app_role",)
 
 
-def test_roles_are_refused_on_a_mysql_binding() -> None:
-    server = {"name": "my-dev", "type": "mysql", "dsn": "my-dev.example.com:3306"}
+MYSQL_SERVER = {
+    "name": "my-dev",
+    "type": "mysql",
+    "dsn": "my-dev.example.com:3306",
+    "vault": "vault-dev",
+}
+
+#: An application on MySQL: the account names its host, so it is a field
+#: name, after the `#`, where a `%` may stand.
+MYSQL_APPLICATION: dict[str, Any] = {
+    **APPLICATION,
+    "accounts": ["acme_app_user@%"],
+    "secret_template": "acme/{target}#{account}",
+}
+
+
+def test_roles_load_on_a_mysql_binding_named_as_user_at_host() -> None:
+    """#1776: a MySQL role is an account, so it names its host."""
+    config = build_config(
+        document(
+            targets=[MYSQL_SERVER],
+            applications=[{**MYSQL_APPLICATION, "roles": ["acme_read_role@%"]}],
+        )
+    )
+
+    assert config.applications[0].roles == ("acme_read_role@%",)
+
+
+def test_a_bare_role_name_is_refused_on_a_mysql_binding() -> None:
+    """As a `role:` rule's is (#1225): `acme_read_role` could be any of the
+    role's hosts."""
+    message = refused(
+        document(
+            targets=[MYSQL_SERVER],
+            applications=[{**MYSQL_APPLICATION, "roles": ["acme_read_role"]}],
+        )
+    )
+
+    assert "applications[0].roles[0]" in message
+    assert "'acme_read_role'" in message
+    assert "must name its host as user@host" in message
+
+
+def test_a_bare_role_name_in_an_override_is_refused_on_a_mysql_target() -> None:
+    override = {"where": {"tier": "db"}, "roles": ["acme_read_role@%", "acme_ops_role"]}
+    message = refused(
+        document(
+            targets=[{**MYSQL_SERVER, "labels": {"tier": "db"}}],
+            applications=[{**MYSQL_APPLICATION, "overrides": [override]}],
+        )
+    )
+
+    assert "applications[0].overrides[0].roles[1]" in message
+    assert "'acme_ops_role'" in message
+
+
+def test_roles_are_refused_on_a_mariadb_binding() -> None:
+    server = {"name": "maria-dev", "type": "mariadb", "dsn": "maria-dev.example.com:3306"}
     message = refused(
         document(
             targets=[{**server, "vault": "vault-dev"}],
@@ -372,8 +428,8 @@ def test_roles_are_refused_on_a_mysql_binding() -> None:
     )
 
     assert "applications[0].roles" in message
-    assert "'my-dev'" in message
-    assert "Oracle and PostgreSQL only" in message
+    assert "'maria-dev'" in message
+    assert "MySQL, Oracle and PostgreSQL only" in message
 
 
 def test_a_personal_rules_roles_load_on_a_postgresql_target() -> None:

@@ -24,6 +24,7 @@ from conftest import WriteConfig
 from sopuli import cli as sopuli_cli
 from sopuli.cli import cli
 from sopuli.config.model import Quota
+from sopuli.driver.mysql.scope import SystemUserError
 from sopuli.driver.postgres.scope import SuperuserError
 from sopuli.driver.protocol import (
     ACCOUNT_ALTERATION,
@@ -159,6 +160,8 @@ class ProvisionSession(FakeSession):
         self.observed: list[str] = []
         #: Each ``account`` the plan's check was given: an existing one's name.
         self.checked_accounts: list[str | None] = []
+        #: Each ``declared`` the plan's check was given.
+        self.checked_declared: list[frozenset[str]] = []
 
     def scope(self) -> Scope:
         return Scope(
@@ -181,8 +184,10 @@ class ProvisionSession(FakeSession):
         revokes: frozenset[str] = frozenset(),
         create: str | None = None,
         account: str | None = None,
+        declared: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         self.checked_accounts.append(account)
+        self.checked_declared.append(declared)
         if create is not None and create.upper() in self.role_names:
             return (*self.lacks, f"account {create.upper()}: a role of that name exists")
         return self.lacks
@@ -545,12 +550,15 @@ MYSQL = (
 )
 
 
-def test_refuses_a_mysql_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
+MARIADB = MYSQL.replace("    type: mysql\n", "    type: mariadb\n")
+
+
+def test_refuses_a_mariadb_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
     """A selected target of a product `user apply` is not built on refuses the
     whole run, exit 5, before anything connects (UC-4 §4)."""
     seed(estate, "appdb-alpha", current=CURRENT)
 
-    result = apply(write_config, config=MYSQL, json_out=True)
+    result = apply(write_config, config=MARIADB, json_out=True)
 
     assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
     assert document(result)["error"]["code"] == "SOPULI-20006"
@@ -704,6 +712,163 @@ def test_an_existing_account_is_checked_by_its_name(
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
     assert session.checked_accounts == ["acme_report_user"]
+
+
+# -------------------------------------------------------------------- MySQL ---
+
+#: The MySQL entry declares a role, named with its host (#1776).
+MYSQL_ROLES = MYSQL.replace(
+    "    accounts: ['acme_report_user@%']\n",
+    "    accounts: ['acme_report_user@%']\n    roles: ['acme_read_role@%']\n",
+)
+
+MYSQL_ACCOUNT = "acme_report_user@%"
+
+
+def mysql_account(*, default: bool) -> Observed:
+    """``acme_report_user@%`` holding ``acme_read_role@%``, as the MySQL
+    driver reads it: no attributes, and a role is not default unless set."""
+    return Observed(
+        exists=True,
+        roles=(RoleGrantState("acme_read_role@%", default),),
+        direct_privileges=(),
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+        owns_segments=False,
+        maintained_roles=frozenset(),
+        profile=None,
+        spelling_exact=False,
+        grants_default=False,
+    )
+
+
+def test_a_mysql_create_names_create_user_once(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §7.3: the MySQL driver names `CREATE USER` for a create and its
+    grant, so the verb does not name it again."""
+    seed(estate, "my-gamma", current=CURRENT)
+    # What the MySQL driver's check gives without CREATE USER
+    # (`driver/mysql/provisioning.py`).
+    session = ProvisionSession(
+        "my-gamma", lacks=("the run-as account: no CREATE USER (UC-4 §7.3)",)
+    )
+    session.capabilities = frozenset({ROLE_ADMIN})
+    estate["sessions"]["my-gamma"] = session
+
+    result = apply(write_config, "--target", "my-gamma", config=MYSQL_ROLES)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    said = message(result)
+    assert said.count("CREATE USER") == 1
+    assert f"my-gamma: {MYSQL_ACCOUNT}: the run-as account: no CREATE USER" in said
+    assert session.created == []
+
+
+def test_a_mysql_default_role_alone_names_create_user_not_alter_user(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """The account holds the role, not as a default: the plan's one step is
+    `SET DEFAULT ROLE`, which on another account needs `CREATE USER`. With no
+    grant, the driver names nothing, so the verb names it, in MySQL's words."""
+    seed(estate, "my-gamma", current=CURRENT)
+    session = ProvisionSession("my-gamma", accounts={MYSQL_ACCOUNT: mysql_account(default=False)})
+    session.capabilities = frozenset({ROLE_ADMIN})
+    estate["sessions"]["my-gamma"] = session
+
+    result = apply(write_config, "--target", "my-gamma", config=MYSQL_ROLES)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    said = message(result)
+    assert f"my-gamma: {MYSQL_ACCOUNT}: privilege CREATE USER" in said
+    assert "ALTER USER" not in said
+    assert session.applied == []
+
+
+def test_the_check_is_given_the_accounts_declared_on_its_target(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """On MySQL a create is refused where the user exists at a host the config
+    does not declare on that target (UC-4 §7.3), so the check is given every
+    account declared there, and none declared only elsewhere."""
+    seed(estate, "my-gamma", current=CURRENT)
+    session = ProvisionSession("my-gamma", accounts={MYSQL_ACCOUNT: mysql_account(default=True)})
+    estate["sessions"]["my-gamma"] = session
+
+    result = apply(write_config, "--target", "my-gamma", config=MYSQL_ROLES)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert session.checked_declared == [frozenset({MYSQL_ACCOUNT})]
+
+
+class SystemUserSession(ProvisionSession):
+    """A MySQL session whose run-as account can use SYSTEM_USER: its scope is
+    refused, as the driver's is (`driver/mysql/scope.py`)."""
+
+    def scope(self) -> Scope:
+        raise SystemUserError("my-gamma")
+
+
+def test_a_system_user_run_as_is_refused_naming_run_as(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """`SOPULI-20007`, exit 9, before any account is read. The hint names
+    `run_as:` and `--as`, and keeps why: SYSTEM_USER reaches root (#1770)."""
+    seed(estate, "my-gamma", current=CURRENT)
+    session = SystemUserSession("my-gamma")
+    estate["sessions"]["my-gamma"] = session
+
+    result = apply(write_config, "--target", "my-gamma", config=MYSQL_ROLES, json_out=True)
+
+    assert exit_of(result) == ExitCode.CONFIG_INVALID, result.output
+    error = document(result)["error"]
+    assert error["code"] == "SOPULI-20007"
+    assert "`run_as:`" in error["hint"]
+    assert "`--as`" in error["hint"]
+    assert "root's password" in error["hint"]
+    assert "point the target's admin" not in error["hint"]
+    assert not session.observed
+
+
+class ServerSession(ProvisionSession):
+    """A session that names the server it reached, as MySQL's does."""
+
+    identity_caveat: str | None = None
+    identity_kind = "MySQL server"
+    identity_key = "server_uuid"
+    identity_hint = "declare each server once"
+
+    def cluster_identity(self) -> str | None:
+        return "3e11fa47-71ca-11e1-9e33-c80aa9429562"
+
+
+def test_two_targets_on_one_mysql_server_are_refused(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """An account belongs to the whole server, so two targets on one are
+    refused, `SOPULI-20008`, before any account is read or changed."""
+    config = MYSQL_ROLES.replace(
+        "applications:",
+        """  - name: my-delta
+    type: mysql
+    dsn: my-delta.example.com:3306
+    labels: { product: mysql }
+    admin: { username: sopuli_svc, auth: { method: env } }
+applications:""",
+        1,
+    )
+    for target in ("my-gamma", "my-delta"):
+        seed(estate, target, current=CURRENT)
+        estate["sessions"][target] = ServerSession(target)
+
+    result = apply(
+        write_config, "--target", "my-gamma", "--target", "my-delta", config=config, json_out=True
+    )
+
+    assert document(result)["error"]["code"] == "SOPULI-20008", result.output
+    assert changed_on(estate, ["my-gamma", "my-delta"]) == []
+    assert all(not estate["sessions"][t].observed for t in ("my-gamma", "my-delta"))
 
 
 # ---------------------------------------------------- converging, previewing ---

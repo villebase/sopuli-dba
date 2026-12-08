@@ -4386,6 +4386,126 @@ all 1 in sync
 Each run exits 0, and prints the `sslmode: disable` warning of §*A PostgreSQL
 cluster*.
 
+### On MySQL
+
+`user apply` creates application accounts on the stack's MySQL too (§*A MySQL
+server*). The run-as account has `CREATE USER`, cannot use `SYSTEM_USER`, and
+holds each role it grants `WITH ADMIN OPTION`. It plans with the reads the
+tool account has, and `SELECT` on `mysql.default_roles`. As root, with a
+password of your own:
+
+```sql
+CREATE USER 'dba_my'@'%' IDENTIFIED BY '…';
+GRANT CREATE USER ON *.* TO 'dba_my'@'%';
+-- the SELECT grants of 02-mysql-privileges.md §9, with 'dba_my'@'%' as the account
+CREATE ROLE 'acme_read_role'@'%';
+GRANT 'acme_read_role'@'%' TO 'dba_my'@'%' WITH ADMIN OPTION;
+```
+
+Export that password as `DBA_MY_PASSWORD`, and save this as
+`user-apply-mysql.yaml`. The run-as `username` is the login name, without a
+host. The account and its role name their hosts:
+
+```yaml
+version: 1
+
+defaults:
+  policy: standard
+  vault: vault-dev
+  run_as:
+    username: dba_my
+    auth: { method: env, password_env: DBA_MY_PASSWORD }
+
+vaults:
+  vault-dev:
+    type: hashicorp
+    addr: http://127.0.0.1:8200
+    mount: kv
+    kv_version: 2
+    auth: { method: token }
+
+targets:
+  - name: mysql-dev
+    type: mysql
+    environment: dev
+    vault: vault-dev
+    dsn: "127.0.0.1:3306"
+    admin: { username: sopuli_admin, auth: { method: env } }
+    mysql: { ssl_mode: REQUIRED }
+
+policies:
+  standard:
+    password:
+      length: 24
+      charset: alnum_safe
+      first_char: alpha
+      require: { upper: 1, lower: 1, digit: 1, special: 1 }
+
+applications:
+  - name: acme-reports
+    accounts: [acme_report_user@%]
+    secret_template: "vault-dev:acme/{env}/{application}#DB_CREDENTIALS/{user}"
+    roles: [acme_read_role@%]
+```
+
+Seed `current` with `creds generate --promote`, as above. The dry run:
+
+```
+$ sopuli --config user-apply-mysql.yaml user apply --dry-run
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT             TARGET     INTENT                       SECRET
+acme_report_user@%  mysql-dev  create, grant, default_role  vault-dev:acme/dev/acme-reports
+
+ACCOUNT             TARGET     STEP
+acme_report_user@%  mysql-dev  create the account with the vault's `current`
+acme_report_user@%  mysql-dev  grant ACME_READ_ROLE@%
+acme_report_user@%  mysql-dev  set the default roles to ACME_READ_ROLE@%
+
+ACCOUNT             TARGET     STATE            DETAIL
+acme_report_user@%  mysql-dev  ACCOUNT_MISSING  create the account with the vault's `current`; grant ACME_READ_ROLE@%; set the default roles to ACME_READ_ROLE@%
+
+would change 1 of 1 accounts
+```
+
+A granted role is in effect at logon only as a default role, so the run sets
+one. The real run:
+
+```
+$ sopuli --config user-apply-mysql.yaml user apply
+...
+ACCOUNT             TARGET     STATE    DETAIL
+acme_report_user@%  mysql-dev  CREATED  created the account with the vault's `current`; granted ACME_READ_ROLE@%; set the default roles to ACME_READ_ROLE@%
+
+1 of 1 accounts changed
+```
+
+The statements name the role as the server spells it:
+
+```
+$ docker exec -e MYSQL_PWD=sopuli-test sopuli-test-mysql-1 mysql -uroot -N -e "select concat(FROM_USER,'@',FROM_HOST,' -> ',TO_USER,'@',TO_HOST) from mysql.role_edges where TO_USER='acme_report_user'; select concat('default: ',DEFAULT_ROLE_USER,'@',DEFAULT_ROLE_HOST) from mysql.default_roles where USER='acme_report_user'"
+acme_read_role@% -> acme_report_user@%
+default: acme_read_role@%
+```
+
+A second run changes nothing, and `creds check` logs in with the vault's
+password:
+
+```
+$ sopuli --config user-apply-mysql.yaml user apply
+...
+ACCOUNT             TARGET     STATE    DETAIL
+acme_report_user@%  mysql-dev  IN_SYNC  nothing to change
+
+nothing changed
+$ sopuli --config user-apply-mysql.yaml creds check
+...
+all 1 in sync
+```
+
+Each run exits 0, and prints the `ssl_mode: REQUIRED` warning of §*A MySQL
+server*.
+
 ### A personal account
 
 A personal account gets a new password, delivered by the unseen method in

@@ -59,6 +59,7 @@ from sopuli.config.products import (
     refuse_a_container_clause,
     refuse_oracle_attributes,
     refuse_roles,
+    typed_user,
 )
 from sopuli.config.references import PRODUCTION, dangling
 from sopuli.config.secret_refs import (
@@ -541,9 +542,11 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
         )
         roles_key = "roles" if application.roles else None
         roles_at = at.key("roles")
+        roles = application.roles
         for position, override in patches:
             if override.roles is not None:
                 roles_key, roles_at = "roles", at.key("overrides").index(position).key("roles")
+                roles = override.roles
         refuse_roles(
             expanded,
             key=roles_key,
@@ -551,6 +554,16 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
             at=roles_at,
             built=APPLICATION_ROLES,
         )
+        # A MySQL role is an account, so it names its host, as a `role:`
+        # rule's does (#1225, UC-4 §7.3).
+        for index, role in enumerate(roles):
+            refuse_a_bare_mysql_account(
+                expanded,
+                role,
+                declared_by=f"{named(application)}'s `roles`",
+                at=roles_at.index(index),
+                example=typed_user(role, default="acme_read_role"),
+            )
         ref, where = _ref_for(application, patches, at=at)
         vault = _effective(application.vault, patches, key="vault")
         policy = _effective(application.policy, patches, key="policy")

@@ -404,11 +404,13 @@ def test_the_finished_drivers_share_the_connecting_commands(kind: str) -> None:
     assert commands - CONNECTING_COMMANDS <= {"sql.run", "user.apply"}
 
 
-def test_user_apply_is_let_through_on_postgresql_only_beside_oracle() -> None:
-    """UC-4 is built on Oracle and PostgreSQL (#1763); MySQL is still refused."""
+def test_user_apply_is_let_through_on_postgresql_and_mysql_beside_oracle() -> None:
+    """UC-4 is built on Oracle, PostgreSQL (#1763) and MySQL (#1776);
+    MariaDB is still refused."""
     require_command(target("pg-dev", "postgresql"), "user.apply")
+    require_command(target("my-dev", "mysql"), "user.apply")
     with pytest.raises(DriverNotImplementedError):
-        require_command(target("my-dev", "mysql"), "user.apply")
+        require_command(target("maria-dev", "mariadb"), "user.apply")
 
 
 def test_every_creds_account_and_report_verb_is_a_connecting_command() -> None:

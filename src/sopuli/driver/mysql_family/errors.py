@@ -121,7 +121,11 @@ RULES: dict[int, Rule] = {
         hint="the tool account's column grant on the table does not cover this column",
     ),
     CANNOT_USER: Rule(
-        "database", hint="the server refused the change: usually, the account does not exist"
+        "database",
+        hint=(
+            "the server refused the change: usually, the account does not exist, or for "
+            "CREATE USER, it exists already"
+        ),
     ),
     AUTH_PLUGIN_CANNOT_LOAD: Rule(
         AUTHENTICATION,

@@ -1,12 +1,14 @@
 """What `user apply` reads on MySQL and checks at plan time (UC-4 §7.3).
 Tier 0.
 
-Two jobs, each given a cursor so it runs in tier 0 against a fake one:
+Three jobs, the reads given a cursor so they run in tier 0 against a fake one:
 
 * :func:`observe` reads one account into :class:`~sopuli.provision.Observed`,
   for the planner;
 * :func:`missing` names what the server lacks for the run. The command
-  refuses a target with anything missing at plan time, exit 5 (invariant 4).
+  refuses a target with anything missing at plan time, exit 5 (invariant 4);
+* :func:`create_user`, :func:`grant_role`, :func:`revoke_role` and
+  :func:`set_default_roles` build the statements the session sends.
 
 **Names** follow #1773. The account is found as the config writes it: the
 user exactly, the host without case, as the server compares them. A declared
@@ -34,6 +36,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from sopuli.driver.mysql import admin
+from sopuli.driver.mysql.accounts import SUPPORTED_PLUGIN as PLUGIN
 from sopuli.driver.mysql.roles import MEMBERS
 from sopuli.driver.mysql_family.accounts import Principal, current_user, same_host, split, text
 from sopuli.driver.mysql_family.grant_tables import follow
@@ -341,3 +344,46 @@ def _admin_option(cursor: Cursor, role: Principal, me: Principal) -> bool:
     cursor.execute(ADMIN_OPTION, (role.user, role.host, me.user, me.host))
     row = cursor.fetchone()
     return bool(row and row[0])
+
+
+# --------------------------------------------------------- the statements ---
+# Each names an account and a role as `user`@`host`, between backquotes
+# (Principal.sql): GRANT and CREATE USER take no bind values.
+
+
+def holds(cursor: Cursor, account: Principal, role: Principal) -> bool:
+    """Whether ``account`` holds ``role`` by a direct grant, both as the
+    server spells them. Read before a revoke and after a grant: the server
+    answers a grant of a role already held, and a revoke of one not held,
+    with success (``14_user_apply_probe.py``, UA4)."""
+    cursor.execute(admin.ROLE_EDGES, (account.user, account.host))
+    return role.key() in {p.key() for p in _named(cursor.fetchall())}
+
+
+def create_user(account: Principal, stored: bytes) -> str:
+    """``CREATE USER … IDENTIFIED WITH caching_sha2_password AS 0x…``, and no
+    other attribute (UC-4 §7.3). ``stored`` must be a hash from
+    :func:`~sopuli.driver.mysql.password.caching_sha2_hash`; anything else is
+    refused, so a password cannot reach this statement by mistake
+    (invariant 15)."""
+    if not stored.startswith(b"$A$"):
+        raise ValueError("refusing to send a value that is not a caching_sha2_password hash")
+    return f"CREATE USER {account.sql()} IDENTIFIED WITH {PLUGIN} AS 0x{stored.hex()}"
+
+
+def grant_role(role: Principal, account: Principal) -> str:
+    return f"GRANT {role.sql()} TO {account.sql()}"
+
+
+def revoke_role(role: Principal, account: Principal) -> str:
+    return f"REVOKE {role.sql()} FROM {account.sql()}"
+
+
+def set_default_roles(roles: Iterable[Principal], account: Principal) -> str:
+    """``SET DEFAULT ROLE … TO …``, which replaces the account's whole set.
+    ``roles`` is the full set, never empty: the planner names the declared
+    roles and every kept role that is already default."""
+    named = ", ".join(role.sql() for role in roles)
+    if not named:
+        raise ValueError("a default-role statement names at least one role")
+    return f"SET DEFAULT ROLE {named} TO {account.sql()}"

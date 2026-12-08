@@ -71,6 +71,7 @@ def test_a_block_says_the_right_password_is_refused_too() -> None:
         (1396, "database"),
         (1290, "database"),
         (3894, "database"),
+        (3530, "database"),
     ],
 )
 def test_the_named_numbers_have_their_category(number: int, category: str) -> None:
@@ -79,6 +80,22 @@ def test_the_named_numbers_have_their_category(number: int, category: str) -> No
     assert diagnosis.category == category
     assert diagnosis.hint
     assert isinstance(diagnosis.as_error(), MappedError)
+
+
+def test_user_applys_codes_keep_the_servers_message_and_say_what_to_do() -> None:
+    """The codes probe 14 measured (UA3, UA4), as user apply meets them."""
+    denied = classify(
+        1227,
+        "Access denied; you need (at least one of) the WITH ADMIN, ROLE_ADMIN, SUPER "
+        "privilege(s) for this operation",
+    )
+    assert "WITH ADMIN" in denied.message
+    assert "role that does not exist" in str(denied.hint)
+    exists = classify(1396, "Operation CREATE USER failed for 'acme_app'@'%'")
+    assert "CREATE USER, it exists already" in str(exists.hint)
+    not_held = classify(3530, "`acme_read_role`@`%` is not granted to `acme_app`@`%`")
+    assert "is not granted to" in not_held.message
+    assert "Run `user apply` again" in str(not_held.hint)
 
 
 def test_an_unnamed_server_number_is_the_databases() -> None:

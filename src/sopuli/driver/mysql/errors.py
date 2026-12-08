@@ -54,6 +54,9 @@ SPECIFIC_ACCESS_DENIED = 1227
 #: ``ER_UNKNOWN_SYSTEM_VARIABLE``: a server without the variable read, such as
 #: MariaDB 10.11.19 without ``super_read_only`` (#1202).
 UNKNOWN_SYSTEM_VARIABLE = 1193
+#: ``ER_ROLE_NOT_GRANTED``: ``SET DEFAULT ROLE`` naming a role the account
+#: does not hold (``14_user_apply_probe.py``, UA4).
+ROLE_NOT_GRANTED = 3530
 #: ``ER_PASSWORD_FORMAT``: a hash of the wrong form after ``AS``.
 PASSWORD_FORMAT = 1827
 #: ``ER_PLUGIN_IS_NOT_LOADED``: ``mysql_native_password`` on 8.4 and 9.
@@ -119,8 +122,18 @@ MYSQL_RULES: dict[int, Rule] = {
     SPECIFIC_ACCESS_DENIED: Rule(
         "authorization",
         hint=(
-            "the tool account lacks a privilege the statement needs. Changing an account "
-            "that holds SYSTEM_USER needs SYSTEM_USER, which the tool account must not hold"
+            "the session's account lacks a privilege the statement needs: the tool "
+            "account, or for `user apply` the run-as account. Changing an account that "
+            "holds SYSTEM_USER needs SYSTEM_USER, which neither must hold. A GRANT of a "
+            "role needs WITH ADMIN OPTION on it or ROLE_ADMIN, and the server gives this "
+            "answer too for a role that does not exist"
+        ),
+    ),
+    ROLE_NOT_GRANTED: Rule(
+        "database",
+        hint=(
+            "SET DEFAULT ROLE named a role the account does not hold: it was revoked "
+            "after the plan read the account. Run `user apply` again"
         ),
     ),
     # `database`, not `internal`, though the fault is sopuli's (#1647): the

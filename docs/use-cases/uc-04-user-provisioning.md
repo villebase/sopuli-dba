@@ -862,9 +862,9 @@ CREATE USER [acme_app] FOR LOGIN [acme_app]
 Each statement is a batch of its own, never inside `EXEC`. The server takes a
 `CREATE LOGIN` with a value the driver computed, of the version the session
 reads (`18_user_apply_probe.py`, CT1). A `0x0300` value is refused on 2019,
-`15021` (`11_hash_version_probe.py`, HV5). Unlike `ALTER LOGIN`, the create takes the value with `CHECK_POLICY`
-on, by default or by name, and the login then has the policy on and
-expiration off (CT0, #1791). The server keeps the create as it keeps `ALTER
+`15021` (`11_hash_version_probe.py`, HV5). Unlike `ALTER LOGIN`, the
+create takes the value with `CHECK_POLICY` on, by default or by name, and
+the login then has the policy on and expiration off (CT0, #1791). The server keeps the create as it keeps `ALTER
 LOGIN … HASHED`: the value, never the password. A server audit's
 `BATCH_COMPLETED_GROUP` keeps the last half of the value's hex digits, also
 for a create that fails (`../design/02-mssql-privileges.md` §6.1, CT1 and
@@ -897,9 +897,10 @@ database it needs a user, `ALTER ANY USER` to create the account's user, and,
 for each declared role, `ALTER` on the role or `ALTER ANY ROLE`, to add a
 member or drop one. A fixed role, such as `db_datareader`, needs membership
 of `db_owner` instead. The session starts in the run-as login's default
-database, and reaches each database with `USE` as a batch of its own. The server answers a role the login may not change and a role that does
-not exist alike, `15151`, and takes the add of a member already in a role,
-so a run reads the roles again (`../design/02-mssql-privileges.md` §9,
+database, and reaches each database with `USE` as a batch of its own. The
+server answers a role the login may not change and a role that does not
+exist alike, `15151`, and takes the add of a member already in a role, so a
+run reads the roles again (`../design/02-mssql-privileges.md` §9,
 `18_user_apply_probe.py`, RA1 to RA8, #1791).
 
 ---

@@ -585,6 +585,7 @@ UC-4's `user apply` creates an account the same way, with `CREATE USER …
 IDENTIFIED VIA <plugin> USING '<value>'`. Every place above keeps that create
 as sent, with the value and never the password, for both plugins, and a
 create that fails to parse as well (`19_user_apply_probe.py`, UA1).
+
 **A password is at most 1024 bytes of UTF-8**
 ([#1270](../decisions/log.md#1270)). The server sees only the value, and a
 password of 1 byte to 1 MiB is set and logs in with PyMySQL

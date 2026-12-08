@@ -896,7 +896,7 @@ that account at plan time and names the role, instead of taking it out of
 effect.
 
 A revoke leaves a revoked default role stored, and the account then logs in
-with no role (UA3). A grant of that role later makes it active again. So a
+with no role (UA3). A grant of that role later makes it active again (UA4). So a
 role counts as in effect only when the account holds it and it is the
 default, and where `roles_exact` revokes the default role and no declared
 role replaces it, the run also sends `SET DEFAULT ROLE NONE FOR` the account.

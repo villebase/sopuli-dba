@@ -37,7 +37,9 @@ The fixture, which root creates on each server:
        part that differs only in case; GRANT of a role that does not exist;
        SET DEFAULT ROLE naming a role the account does not hold; REVOKE of a
        role it does not hold; GRANT of a role it already holds; CREATE USER
-       VIA ed25519 before the plugin is installed
+       VIA ed25519 before the plugin is installed. SET DEFAULT ROLE naming a
+       role not held is sent as root, since the run-as account has no UPDATE
+       on mysql. After root grants r1 again, the account's role at logon
   UA5  the case in which the server stores a host; CREATE ROLE with the name
        of a user that exists, and CREATE USER at host '' with a role's name
   UA6  root grants the run-as account UPDATE ON mysql.global_priv, then
@@ -77,8 +79,12 @@ RESULTS -- the same on every release
        for a name that exists: 1396 (HY000), "Operation CREATE USER failed".
        CREATE USER for a user part that differs only in case succeeds: a
        second account. A GRANT of a role that does not exist: 1959 (OP000),
-       "Invalid role specification". A REVOKE of a role not held: 1962
-       (HY000), "Cannot revoke role". A GRANT of a role already held succeeds
+       "Invalid role specification". Root's SET DEFAULT ROLE naming a role
+       not held: 1959 (OP000) too, "... has not been granted role ...". A
+       REVOKE of a role not held: 1962 (HY000), "Cannot revoke role". Once
+       root grants r1 again, the account logs in with r1 active: the default
+       stored before the revoke applies again. A GRANT of a role already held
+       succeeds
   UA5  the host is stored in lower case. CREATE ROLE with a user's name, and
        CREATE USER at host '' with a role's name, both succeed
   UA6  UPDATE ON mysql.global_priv is not enough, 1044. UPDATE ON mysql.* is:
@@ -338,11 +344,18 @@ def ua4(service: str) -> None:
     )
     if R1 in roles.split(","):
         root(service, f"REVOKE {R1} FROM {ACCOUNT}")
-    unheld = runas(service, f"SET DEFAULT ROLE {R1} FOR {ACCOUNT}")
-    print(f"  UA4  SET DEFAULT ROLE naming a role not held: {unheld}")
+    # As root: the run-as account has no UPDATE on mysql here, and gets 1044.
+    unheld = as_user(service, "root", ch.ROOT_PASSWORD, f"SET DEFAULT ROLE {R1} FOR {ACCOUNT}")
+    print(f"  UA4  root SET DEFAULT ROLE naming a role not held: {unheld}")
     revoke = runas(service, f"REVOKE {R1} FROM {ACCOUNT}")
     print(f"  UA4  REVOKE of a role not held: {revoke}")
     root(service, f"GRANT {R1} TO {ACCOUNT}")
+    # UA3's revoke left r1 stored as the default: is it active again?
+    ok, at_logon = ch.mysql(service, APP, APP_PASSWORD, "SELECT IFNULL(CURRENT_ROLE(), 'NULL')")
+    print(
+        f"  UA4  r1 granted again: default_role {default_role(service)};"
+        f" role at logon {at_logon if ok else ch.code(at_logon)}"
+    )
     twice = runas(service, f"GRANT {R1} TO {ACCOUNT}")
     print(f"  UA4  GRANT of a role already held: {twice}")
 

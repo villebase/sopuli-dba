@@ -1442,16 +1442,18 @@ before it relies on them.
   The value, never the password, for `mysql_native_password` and `ed25519`.
   The general log, the slow log and `events_statements_history_long` keep the
   create as sent, and the binary log keeps it once it runs. A create that
-  fails to parse, `1064`, is kept as sent in all but the binary log. An
-  account with `CREATE USER` alone sends it, and the password logs in.
+  fails to parse, `1064`, is kept as sent in all but the binary log. A
+  run-as account whose only global privilege is `CREATE USER` sends it, and
+  the password logs in.
   `ed25519` is not installed on the images, and a create with it then gives
   `1524`. Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
   `sql/mariadb/19_user_apply_probe.py` measures it.
 - `verified` `uc4-mariadb-default-role` (#1786) — **Can a MariaDB account have
   more than one default role?**
-  No. `SET DEFAULT ROLE` naming two roles is a syntax error, `1064`. A revoke
-  of the default role leaves it stored, and the account logs in with no
-  role. Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
+  No. `SET DEFAULT ROLE` naming two roles is a syntax error, `1064`, and
+  naming a role the account does not hold gives `1959`. A revoke of the
+  default role leaves it stored, and the account logs in with no role; once
+  the role is granted again, it is active at logon again. Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
   `sql/mariadb/19_user_apply_probe.py` measures it.
 - `verified` `uc4-mariadb-run-as-grants` (#1786) — **What does a run-as account
   need to create an account, grant it a role, and set its default role?**

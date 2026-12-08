@@ -557,8 +557,8 @@ def refuse_oracle_attributes(
 
 
 #: Where an application entry's `roles` load: `user apply` is built for
-#: application accounts there (UC-4 §1, #1748, #1763).
-APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL})
+#: application accounts there (UC-4 §1, #1748, #1763, #1776).
+APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL})
 
 #: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764).
 PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL})
@@ -576,15 +576,16 @@ def refuse_roles(
     apply` is built for that kind of entry, one of ``built``.
 
     ``key`` is the key the entry writes (``None`` where it writes none) and
-    ``at`` is the path of that key. Role names are compared by ``upper()``, and
-    MySQL, MariaDB and SQL Server have no rule yet for a name that differs only
-    in case, so the keys stay refused on those products until each one's `user
-    apply` is built.
+    ``at`` is the path of that key. Each product has its own rule for a role
+    name that differs only in case (UC-4 §7), so the keys stay refused on a
+    product until its `user apply` is built. On MySQL a role is an account and
+    names its host, which :mod:`sopuli.config.bindings` checks.
     """
     if key is None or expanded.target.type in built:
         return
     product = _PRODUCTS[expanded.target.type]
-    names = " and ".join(_PRODUCTS[one].name for one in sorted(built))
+    listed = [_PRODUCTS[one].name for one in sorted(built)]
+    names = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} and {listed[-1]}"
     raise ConfigError(
         f"{who} sets `{key}`, and binds to {product.name} target {expanded.name!r}",
         at=at,

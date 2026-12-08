@@ -10,9 +10,10 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle and PostgreSQL, for application and personal accounts, and not built on
-any other product.** On MySQL, MariaDB and SQL Server UC-4 is specified only,
-and has no build issue. The umbrella issue is #1742.
+Oracle and PostgreSQL, for application and personal accounts, and on MySQL for
+application accounts. It is not built on any other product.** On MariaDB and
+SQL Server UC-4 is specified only, and has no build issue. The umbrella issue
+is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -28,6 +29,9 @@ The parts are these:
 | The PostgreSQL statements and reads | built (#1762) |
 | `user apply` for application accounts on PostgreSQL | built (#1763) |
 | `user apply` for personal accounts on PostgreSQL | built (#1764) |
+| The MySQL statements and reads | built (#1775) |
+| `user apply` for application accounts on MySQL | built (#1776) |
+| `user apply` for personal accounts on MySQL | #1777 |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -120,12 +124,15 @@ The existing entries gain keys. There is no third kind of account.
 
 The example below declares one application account and two personal accounts.
 The Oracle keys are built (#1744). PostgreSQL has no keys of its own in this
-version (§7.2), and the other products' keys are not built. `roles`
-and `roles_exact` load on an application entry or a `personal_accounts:` entry
-that binds Oracle or PostgreSQL targets (#1763, #1764), until each other
-product's build lifts that: an entry that binds another product's target is
-refused when the file loads, exit 9. An override
-may not empty `roles`.
+version (§7.2), nor does MySQL (§7.3), and the other products' keys are not
+built. `roles` and `roles_exact` load on an application entry that binds
+Oracle, PostgreSQL or MySQL targets (#1763, #1776), and on a
+`personal_accounts:` entry that binds Oracle or PostgreSQL targets (#1764),
+until each other product's build lifts that: an entry that binds another
+product's target is refused when the file loads, exit 9. On MySQL a role is
+an account, so it names its host, as `acme_read_role@%`. A bare name is
+refused when the file loads, exit 9, as a `role:` rule's is (#1225). An
+override may not empty `roles`.
 
 ```yaml
 applications:
@@ -492,9 +499,9 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1 and §7.2 are built, for application and personal accounts. Everything
-else below is specified and not built. What a
-product's server does
+§7.1 and §7.2 are built, for application and personal accounts, and §7.3
+for application accounts. Everything else below is specified and not built.
+What a product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.
 
@@ -775,7 +782,10 @@ each one (below).
 to grant or revoke each role the run would grant or revoke: `WITH ADMIN
 OPTION` on the role, or `ROLE_ADMIN`. `CREATE USER`, which the run-as account
 already holds, is enough for `SET DEFAULT ROLE` on another account, and an
-account without it is refused. Without the right to a role, a grant or a
+account without it is refused. A run-as account that can use `SYSTEM_USER`,
+itself or through a role, is refused before any account is read, exit 9, as
+the tool refuses one everywhere else
+(`../design/02-mysql-privileges.md` §2): it could change root's password. Without the right to a role, a grant or a
 revoke of it is refused with `1227`. A grant of a role that does not exist
 gets the same answer. A grant of a role already held, and a revoke of one not held, succeed and
 change nothing (UA3, UA4). So the plan reads each declared role first, and

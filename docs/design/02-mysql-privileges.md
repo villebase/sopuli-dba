@@ -692,7 +692,9 @@ grants it its declared roles as the run-as account, never as the tool account
 (`../use-cases/uc-04-user-provisioning.md` §7.3).
 
 - The run-as account needs `CREATE USER`, and `WITH ADMIN OPTION` on each role
-  it grants or revokes, or `ROLE_ADMIN`. A grant or a revoke without that right
+  it grants or revokes, or `ROLE_ADMIN`. It must not be able to use
+  `SYSTEM_USER`, as the tool account must not (§2): `user apply` refuses it,
+  `SOPULI-20007`, exit 9, before any account is read. A grant or a revoke without that right
   is refused, `1227`. `CREATE USER` is enough for `SET DEFAULT ROLE` on another
   account: an account with only `WITH ADMIN OPTION` grants the role and is
   refused the default, `1227` (`14_user_apply_probe.py`, UA3, on 8.0.46, 8.4.13

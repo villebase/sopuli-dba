@@ -90,6 +90,13 @@ LOGIN = (
 #: Whether the run-as login may create a login, and may see every login, as
 #: the server evaluates both.
 ALTER_ANY_LOGIN = "SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN')"
+
+#: Whether the run-as login can enter a database at all, asked before any
+#: read of its catalog: without it, a three-part read is refused, ``916``.
+HAS_ACCESS = "SELECT HAS_DBACCESS(?)"
+
+#: ``sys.database_principals.principal_id`` of ``guest``.
+GUEST_ID = 2
 SEES_LOGINS = (
     "SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN') = 1 "
     "OR HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') = 1 THEN 1 ELSE 0 END"
@@ -100,27 +107,22 @@ SEES_LOGINS = (
 #: whether it may see every principal there. Without ``VIEW DEFINITION`` the
 #: catalog shows a login only the principals it owns or holds a right on, so a
 #: role or a user would read as missing (measured on 16.0.4325.4, #1793).
+#: The last column is whether it entered as a user rather than as ``guest``:
+#: a ``sysadmin`` login enters as ``dbo``, and a login can enter through a
+#: Windows group's user, so its own SID is not what decides.
 #: Each name is passed through ``QUOTENAME``: ``HAS_PERMS_BY_NAME`` parses
 #: its first argument as a name that may have parts, so a bare name with a
 #: ``.``, a ``[`` or a space would read as another securable.
 _IN_DATABASE = (
     "SELECT HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''ALTER ANY USER''), "
     "IS_ROLEMEMBER(''db_owner''), "
-    "HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''VIEW DEFINITION'')"
+    "HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''VIEW DEFINITION''), "
+    f"CASE WHEN DATABASE_PRINCIPAL_ID() = {GUEST_ID} THEN 0 ELSE 1 END"
 )
 
 #: Whether the run-as login may change one role's members, read in the
 #: role's database.
 _ALTER_ROLE = "SELECT HAS_PERMS_BY_NAME(QUOTENAME(@role), ''ROLE'', ''ALTER'')"
-
-
-def own_user_query(database: str) -> str:
-    """Whether the run-as login has a user of its own in ``database``.
-    ``HAS_DBACCESS`` is not asked: it answers yes through ``guest``."""
-    return (
-        f"SELECT count(*) FROM {bracketed(database)}.sys.database_principals "
-        "WHERE sid = SUSER_SID()"
-    )
 
 
 def user_query(database: str) -> str:
@@ -229,23 +231,29 @@ def _text(value: object) -> str:
 
 
 def _databases(cursor: Cursor, name: str) -> list[Database]:
+    """The databases the server matches to ``name`` by its own ``upper()``.
+    Its rows are taken as they come: Python's ``upper()`` differs from the
+    server's for some letters, such as ``ß``."""
     cursor.execute(DATABASE, (name,))
     return [
         Database(_text(n), _text(s), bool(ro), _text(ua), bool(g), bool(p))
         for n, s, ro, ua, g, p in cursor.fetchall()
-        if _text(n).upper() == name.upper()
     ]
+
+
+def _enters(cursor: Cursor, database: str) -> bool:
+    """Whether the run-as login can enter ``database``, asked before its
+    catalog is read."""
+    cursor.execute(HAS_ACCESS, (database,))
+    row = cursor.fetchone()
+    return bool(row and row[0])
 
 
 def _same_name(cursor: Cursor, account: str) -> list[tuple[str, bytes, bool]]:
     """The server principals whose name is ``account`` by ``upper()``, each
     with its SID and whether it is a server role."""
     cursor.execute(LOGIN, (account,))
-    return [
-        (_text(n), bytes(sid), bool(role))
-        for n, sid, role in cursor.fetchall()
-        if _text(n).upper() == account.upper()
-    ]
+    return [(_text(n), bytes(sid), bool(role)) for n, sid, role in cursor.fetchall()]
 
 
 def _login_sid(cursor: Cursor, account: str) -> bytes | None:
@@ -286,8 +294,10 @@ def split_key(subject: str) -> tuple[str, str]:
 def observe(cursor: Cursor, account: str, databases: Sequence[str]) -> Observed:
     """``account`` on this server: its user in each listed database, the
     roles that user is a member of, and its permissions there. A database
-    that does not exist, or that two databases match, is read as holding
-    nothing; :func:`missing` names it."""
+    that does not exist, that two databases match, that a run cannot change
+    or that the run-as login cannot enter is read as holding nothing, and
+    its catalog is not read, which the server would refuse; :func:`missing`
+    names it."""
     sid = _login_sid(cursor, account)
     if sid is None:
         return _observed(exists=False)
@@ -297,9 +307,11 @@ def observe(cursor: Cursor, account: str, databases: Sequence[str]) -> Observed:
     direct: list[str] = []
     for listed in _listed(databases):
         found = _databases(cursor, listed)
-        if len(found) != 1:
+        if len(found) != 1 or found[0].refusal() is not None:
             continue
         name = found[0].name
+        if not _enters(cursor, name):
+            continue
         cursor.execute(fixed_query(name))
         fixed |= {key(name, _text(r)) for (r,) in cursor.fetchall()}
         user = _user(cursor, name, sid)
@@ -434,13 +446,13 @@ def _database_problem(
     refusal = database.refusal()
     if refusal is not None:
         return f"database {database.name}: {refusal} (UC-4 §7.5)", None
-    cursor.execute(own_user_query(database.name))
-    row = cursor.fetchone()
-    if not (row and row[0]):
+    if not _enters(cursor, database.name):
         return f"database {database.name}: the run-as login has no user there", None
     cursor.execute(in_database_query(database.name))
     rights = cursor.fetchone()
-    if not (rights and rights[2]):
+    if not (rights and rights[3]):
+        return f"database {database.name}: the run-as login has no user there", None
+    if not rights[2]:
         return (
             f"database {database.name}: the run-as login has no VIEW DEFINITION there, so "
             "it cannot read the roles and users",
@@ -455,9 +467,7 @@ def _database_problem(
             database,
         )
     cursor.execute(same_name_query(database.name), (account,))
-    taken = sorted(
-        _text(n) for n, other in cursor.fetchall() if _text(n).upper() == account.upper()
-    )
+    taken = sorted(_text(n) for n, _ in cursor.fetchall())
     if taken:
         return (
             f"database {database.name}: has a user {taken[0]} mapped to another login, or to "
@@ -476,11 +486,7 @@ def _grant_problems(cursor: Cursor, subject: str, listed: dict[str, Database]) -
         # The database itself is named, or not listed; a role there is not read.
         return []
     cursor.execute(role_query(database.name), (role,))
-    matches = [
-        (int(i), _text(n), bool(f))
-        for i, n, f in cursor.fetchall()
-        if _text(n).upper() == role.upper()
-    ]
+    matches = [(int(i), _text(n), bool(f)) for i, n, f in cursor.fetchall()]
     if not matches:
         return [f"role {key(database.name, role)}"]
     if len(matches) > 1:

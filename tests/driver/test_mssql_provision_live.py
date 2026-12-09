@@ -25,6 +25,9 @@ from sopuli.secrets import Secret  # noqa: E402
 DB = "w2_acme_up_db"
 ACCOUNT, NEW = "w2_acme_up_app", "w2_acme_up_new"
 RUN_AS, BARE, VIEWER = "w2_acme_up_dba", "w2_acme_up_bare", "w2_acme_up_viewer"
+#: A login with server rights and no user in the database, and a sysadmin
+#: login with none, which enters as dbo.
+OUTSIDER, ADMIN = "w2_acme_up_outsider", "w2_acme_up_admin"
 PASSWORD = "W2-run-as-pw1"
 
 #: A role whose name ``HAS_PERMS_BY_NAME`` would parse as two parts, unquoted.
@@ -50,7 +53,7 @@ def _drop(live_mssql: Any) -> None:
         f"WITH ROLLBACK IMMEDIATE; DROP DATABASE [{DB}]; END",
         *(
             f"IF SUSER_ID(N'{name}') IS NOT NULL DROP LOGIN [{name}]"
-            for name in (ACCOUNT, NEW, RUN_AS, BARE, VIEWER)
+            for name in (ACCOUNT, NEW, RUN_AS, BARE, VIEWER, OUTSIDER, ADMIN)
         ),
     )
 
@@ -68,6 +71,11 @@ def made(live_mssql: Any) -> Iterator[Any]:
             f"CREATE LOGIN [{BARE}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
             f"CREATE LOGIN [{VIEWER}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
             f"GRANT VIEW ANY DEFINITION TO [{VIEWER}]",
+            f"CREATE LOGIN [{OUTSIDER}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
+            f"GRANT ALTER ANY LOGIN TO [{OUTSIDER}]",
+            f"GRANT VIEW ANY DEFINITION TO [{OUTSIDER}]",
+            f"CREATE LOGIN [{ADMIN}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
+            f"ALTER SERVER ROLE sysadmin ADD MEMBER [{ADMIN}]",
         )
         _sa(
             live_mssql,
@@ -203,3 +211,17 @@ def test_a_login_the_run_as_login_cannot_see_is_named(made: Any) -> None:
         f"login {ACCOUNT}: the run-as login cannot see it; it needs ALTER ANY LOGIN or "
         "VIEW ANY DEFINITION",
     )
+
+
+def test_a_login_with_no_user_in_the_database_is_named_not_refused_by_the_server(
+    made: Any,
+) -> None:
+    """Without a user, a read of the database's catalog is refused, 916, so
+    the check asks first."""
+    found = _check(made, OUTSIDER, create=NEW, roles=frozenset({f"{DB}.ACME_APP_ROLE".upper()}))
+    assert found == (f"database {DB}: the run-as login has no user there",)
+
+
+def test_a_sysadmin_login_enters_as_dbo_and_lacks_nothing(made: Any) -> None:
+    found = _check(made, ADMIN, create=NEW, roles=frozenset({f"{DB}.DB_DATAREADER".upper()}))
+    assert found == ()

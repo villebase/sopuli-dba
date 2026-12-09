@@ -1051,9 +1051,10 @@ database it needs a user, `ALTER ANY USER` to create the account's user, and,
 for each declared role, `ALTER` on the role or `ALTER ANY ROLE`, to add a
 member or drop one. A fixed role, such as `db_datareader`, needs membership
 of `db_owner` instead. To read the plan it needs `VIEW DEFINITION` in each
-database, and, for a login that exists, `ALTER ANY LOGIN` or `VIEW ANY
-DEFINITION`: the catalog hides the rest from it, and a role would read as
-missing. The plan-time check names each right that is lacking, exit 5. The
+database, or a role there reads as missing, and, for a login that exists,
+`ALTER ANY LOGIN` or `VIEW ANY DEFINITION`, or the login reads as missing.
+The plan-time check names what is lacking, the first in each database,
+exit 5. The
 session starts in the run-as login's default
 database, and reaches each database with `USE` as a batch of its own. The
 server answers a role the login may not change and a role that does not

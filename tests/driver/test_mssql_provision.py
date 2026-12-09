@@ -11,6 +11,7 @@ import pytest
 from sopuli.driver.mssql.provisioning import (
     ALTER_ANY_LOGIN,
     DATABASE,
+    HAS_ACCESS,
     LOGIN,
     SEES_LOGINS,
     Database,
@@ -21,7 +22,6 @@ from sopuli.driver.mssql.provisioning import (
     in_database_query,
     missing,
     observe,
-    own_user_query,
     refused_query,
     role_query,
     same_name_query,
@@ -68,9 +68,14 @@ def _db(name: str, **kw: Any) -> Answers:
     )
     return {
         (DATABASE, (name,)): [row],
-        own_user_query(name): [(kw.get("access_ok", 1),)],
+        (HAS_ACCESS, (name,)): [(kw.get("access_ok", 1),)],
         in_database_query(name): [
-            (kw.get("alter_any_user", 1), kw.get("db_owner", 0), kw.get("view", 1))
+            (
+                kw.get("alter_any_user", 1),
+                kw.get("db_owner", 0),
+                kw.get("view", 1),
+                kw.get("as_user", 1),
+            )
         ],
     }
 
@@ -156,6 +161,14 @@ def test_a_database_that_is_not_there_is_observed_as_holding_nothing() -> None:
     assert observed.users == frozenset()
 
 
+@pytest.mark.parametrize("kw", [{"state": "OFFLINE"}, {"access_ok": 0}])
+def test_a_database_a_run_cannot_use_is_not_read(kw: dict[str, Any]) -> None:
+    """Its catalog read would fail on the server; the check names it."""
+    cursor = _Cursor({**_login(), **_db("acme", **kw), **_user("acme")})
+    assert observe(cursor, "acme_app", ("acme",)).users == frozenset()
+    assert fixed_query("acme") not in [query for query, _ in cursor.sent]
+
+
 # --------------------------------------------------------------- missing ---
 
 
@@ -228,7 +241,17 @@ def test_a_database_that_does_not_exist_is_named() -> None:
 
 
 def test_a_database_the_run_as_login_cannot_reach_is_named() -> None:
-    found = _missing({**_login(), **_db("acme", access_ok=0)}, "acme")
+    """Asked before the catalog is read: the server refuses that read, 916."""
+    cursor = _Cursor({ALTER_ANY_LOGIN: [(1,)], **_login(), **_db("acme", access_ok=0)})
+    found = missing(
+        cursor, account="acme_app", desired=_desired("acme"), grants=(), revokes=(), create=False
+    )
+    assert found == ("database acme: the run-as login has no user there",)
+    assert in_database_query("acme") not in [query for query, _ in cursor.sent]
+
+
+def test_a_run_as_login_that_enters_only_as_guest_has_no_user_there() -> None:
+    found = _missing({**_login(), **_db("acme", as_user=0)}, "acme")
     assert found == ("database acme: the run-as login has no user there",)
 
 

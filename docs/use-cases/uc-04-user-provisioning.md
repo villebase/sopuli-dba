@@ -35,7 +35,7 @@ The parts are these:
 | `user apply` for personal accounts on MySQL | built (#1777) |
 | MariaDB: what the server keeps of the create, and what the run-as account needs | measured (#1786) |
 | The MariaDB statements and reads | built (#1787) |
-| `user apply` for application accounts on MariaDB | built, in config schema 5.8 and run schema 1.117 (#1788) |
+| `user apply` for application accounts on MariaDB | built, in config schema 5.8 and run schema 1.116 (#1788) |
 | `user apply` for personal accounts on MariaDB | not built (#1789) |
 | SQL Server: what the server keeps of the create, and what the run-as login needs | not built (#1791) |
 | The planner for roles in several databases, and the `create user` step | not built (#1792) |

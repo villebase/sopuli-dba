@@ -1137,7 +1137,9 @@ class MssqlSession(StatementRunning, ClosesConnection):
         ``ALTER LOGIN`` with no ``USE``; ``desired`` holds the flags it sets.
         """
         require_read_write(
-            self.scope(), target=self.target.name, hint="a database user or role is a write"
+            self.scope(),
+            target=self.target.name,
+            hint="a login's flags, a database user and a role membership are writes",
         )
         planned = self._changed_since_read(
             lambda cursor: provisioning.step(cursor, account, action, desired)
@@ -1195,7 +1197,7 @@ class MssqlSession(StatementRunning, ClosesConnection):
         except provisioning.ChangedSinceReadError as changed:
             raise DriverError(
                 f'target "{self.target.name}": {changed}',
-                hint="it changed after the plan read it; run `user apply` again",
+                hint=changed.hint or "it changed after the plan read it; run `user apply` again",
             ) from None
 
     def resolve_profile(self, profile: str) -> NoReturn:

@@ -287,22 +287,23 @@ class Flags:
 
     check_policy: bool
     check_expiration: bool
-    must_change: bool
+    must_change: bool | None
+    """``None`` where ``IsMustChange`` could not be read."""
 
 
 def _flags(cursor: Cursor, sid: bytes) -> Flags | None:
     """The login's flags, or ``None`` for a login that is not a SQL login.
     A session that sees the login reads ``IsMustChange`` too, with ``ALTER
     ANY LOGIN`` or ``VIEW ANY DEFINITION`` (``19_login_flags_probe.py``,
-    FL5, FL6). A ``NULL`` there is read as pending all the same: the step
-    then refuses to turn a flag off, which the server refuses while it is
-    pending, ``15128``."""
+    FL5, FL6). A ``NULL`` there is kept as unknown, and the step refuses
+    it as it refuses a pending one: the server refuses a flag turned off
+    while it is pending, ``15128``."""
     cursor.execute(FLAGS, (sid,))
     row = cursor.fetchone()
     if row is None:
         return None
     policy, expiration, must_change = row
-    return Flags(bool(policy), bool(expiration), must_change is None or bool(must_change))
+    return Flags(bool(policy), bool(expiration), None if must_change is None else bool(must_change))
 
 
 def _listed(databases: Iterable[str]) -> list[str]:
@@ -401,7 +402,7 @@ def _observed(
         users=users,
         check_policy=None if flags is None else flags.check_policy,
         check_expiration=None if flags is None else flags.check_expiration,
-        must_change=flags is not None and flags.must_change,
+        must_change=False if flags is None else flags.must_change,
     )
 
 
@@ -606,7 +607,19 @@ def _check4(cursor: Cursor, database: str, principal_id: int, role: str) -> str 
 
 class ChangedSinceReadError(Exception):
     """The server changed after the plan read it, so a step cannot run as
-    planned. The message names what changed."""
+    planned. The message names what changed. ``hint`` replaces the advice to
+    run again where a new run would be refused the same way."""
+
+    def __init__(self, message: str, *, hint: str | None = None) -> None:
+        super().__init__(message)
+        self.hint = hint
+
+
+#: Why a run again does not help a login whose ``MUST_CHANGE`` is pending.
+MUST_CHANGE_KEPT = (
+    "the server refuses to turn a flag off until the login's owner changes the password at "
+    "the next logon (15128); the flags stay as they are until then, and a later run sets them"
+)
 
 
 @dataclass(frozen=True)
@@ -678,10 +691,16 @@ def _flags_step(cursor: Cursor, login: str, sid: bytes, desired: Desired | None)
         desired.check_expiration,
     ):
         return None
+    if flags.must_change is None:
+        raise ChangedSinceReadError(
+            f"login {login}: whether MUST_CHANGE is pending could not be read, so its "
+            "policy flags are kept",
+            hint="give the run-as login ALTER ANY LOGIN, which reads it (UC-4 §7.5)",
+        )
     if flags.must_change:
         raise ChangedSinceReadError(
-            f"login {login}: MUST_CHANGE is pending, so its policy flags are kept "
-            "until its owner changes the password"
+            f"login {login}: MUST_CHANGE is pending, so its policy flags are kept",
+            hint=MUST_CHANGE_KEPT,
         )
     return Step(
         None,

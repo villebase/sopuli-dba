@@ -214,9 +214,10 @@ class Observed:
     has no flags."""
     check_expiration: bool | None = None
     """On SQL Server, the login's ``CHECK_EXPIRATION``, as :attr:`check_policy`."""
-    must_change: bool = False
+    must_change: bool | None = False
     """On SQL Server, whether ``MUST_CHANGE`` is pending on the login: the
-    server then refuses to turn either flag off."""
+    server then refuses to turn either flag off. ``None`` where the session
+    could not read it; ``False`` elsewhere and for a login with no flags."""
 
 
 @dataclass(frozen=True)

@@ -15,6 +15,7 @@ from sopuli.driver.mssql.provisioning import (
     FLAGS,
     HAS_ACCESS,
     LOGIN,
+    MUST_CHANGE_KEPT,
     POLICY_FLAGS,
     SEES_LOGINS,
     ChangedSinceReadError,
@@ -594,11 +595,10 @@ def test_a_login_that_is_not_a_sql_login_has_no_flags() -> None:
     )
 
 
-def test_must_change_the_session_may_not_read_counts_as_pending() -> None:
-    """``IsMustChange`` is ``NULL`` to a session that may not read it, and the
-    server would refuse the flags off anyway."""
+def test_must_change_the_session_could_not_read_is_unknown() -> None:
+    """A ``NULL`` is neither pending nor not: the planner can tell the two."""
     observed = observe(_Cursor({**_login(), **_flags(1, 1, None)}), "acme_app", ())
-    assert observed.must_change
+    assert observed.must_change is None
 
 
 @pytest.mark.parametrize(
@@ -623,8 +623,23 @@ def test_the_flags_step_sends_nothing_where_the_login_has_them_by_now() -> None:
 
 
 def test_the_flags_step_is_refused_where_must_change_is_pending_by_now() -> None:
-    with pytest.raises(ChangedSinceReadError, match="MUST_CHANGE is pending"):
+    """A run again would be refused the same way, so the hint says why."""
+    with pytest.raises(ChangedSinceReadError, match="MUST_CHANGE is pending") as raised:
         _flags_step(_flags(1, 1, 1), _declared())
+    assert raised.value.hint == MUST_CHANGE_KEPT
+
+
+def test_the_flags_step_is_refused_where_must_change_could_not_be_read() -> None:
+    with pytest.raises(ChangedSinceReadError, match="could not be read") as raised:
+        _flags_step(_flags(1, 1, None), _declared())
+    assert "ALTER ANY LOGIN" in (raised.value.hint or "")
+
+
+def test_a_race_keeps_the_advice_to_run_again() -> None:
+    """A login that is no longer a SQL login is planned anew by a new run."""
+    with pytest.raises(ChangedSinceReadError) as raised:
+        _flags_step({}, _declared())
+    assert raised.value.hint is None
 
 
 def test_the_flags_step_is_refused_for_a_login_that_is_not_a_sql_login() -> None:

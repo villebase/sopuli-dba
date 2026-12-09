@@ -129,6 +129,22 @@ def test_a_step_that_changed_since_the_plan_says_to_run_again(
     assert one.connection.sent == []
 
 
+def test_a_refusal_a_run_again_would_meet_keeps_its_own_hint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    one = _opened(monkeypatch)
+
+    def kept(cursor: Any, account: str, action: Action, desired: Desired) -> None:
+        raise provisioning.ChangedSinceReadError(
+            "login acme_app: MUST_CHANGE is pending", hint=provisioning.MUST_CHANGE_KEPT
+        )
+
+    monkeypatch.setattr(provisioning, "step", kept)
+    with pytest.raises(DriverError) as raised:
+        one.apply_action("acme_app", GRANT, DESIRED)
+    assert raised.value.hint == provisioning.MUST_CHANGE_KEPT
+
+
 def test_a_step_on_the_login_sends_its_statement_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """The ``policy_flags`` step changes the login, not a database, so no
     ``USE`` goes; the step is read with the declared flags (#1794)."""

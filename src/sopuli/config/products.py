@@ -581,8 +581,8 @@ def refuse_mariadb_options(
 APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL, MARIADB})
 
 #: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764,
-#: #1777).
-PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL})
+#: #1777, #1789).
+PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL, MARIADB})
 
 
 def refuse_roles(
@@ -618,8 +618,8 @@ def refuse_roles(
 
 
 def check_personal_oracle_attributes(config: Config) -> None:
-    """A `personal_accounts:` rule's `oracle:` attributes reach Oracle only, and
-    its `roles` reach :data:`PERSONAL_ROLES` only.
+    """A `personal_accounts:` rule's `oracle:` attributes reach Oracle only, its
+    `mariadb:` block MariaDB only, and its `roles` :data:`PERSONAL_ROLES` only.
 
     Personal accounts never become bindings, so :mod:`sopuli.config.bindings`
     does not see them. Run after references are resolved, so the rule's
@@ -628,7 +628,7 @@ def check_personal_oracle_attributes(config: Config) -> None:
     for index, rule in enumerate(config.personal_accounts):
         where = ROOT.key("personal_accounts").index(index)
         roles_key = "roles" if rule.roles else ("roles_exact" if rule.roles_exact else None)
-        if not rule.oracle.has_creation_attributes and roles_key is None:
+        if not rule.is_user_apply_entry and roles_key is None:
             continue
         for expanded in select(config, rule.targets):
             if roles_key is not None:
@@ -644,6 +644,12 @@ def check_personal_oracle_attributes(config: Config) -> None:
                 rule.oracle,
                 who="a personal account rule",
                 at=where.key("oracle"),
+            )
+            refuse_mariadb_options(
+                expanded,
+                rule.mariadb,
+                who="a personal account rule",
+                at=where.key("mariadb"),
             )
 
 
@@ -895,8 +901,18 @@ def check_personal_mysql_accounts(config: Config) -> None:
                     at=at.key("role"),
                     example=typed_user(rule.role, default="dev_role"),
                 )
+            # A MariaDB role has no host, so each of `roles` is the name alone
+            # (UC-4 §7.4).
+            for position, role in enumerate(rule.roles if expanded.target.type == MARIADB else ()):
+                refuse_a_mariadb_role_with_a_host(
+                    expanded,
+                    role,
+                    at=at.key("roles").index(position),
+                    declared_by="a personal account rule's `roles`",
+                    default="dev_read_role",
+                )
             # A MySQL role is an account, so each of `roles` names its host
-            # too (UC-4 §7.3). On MariaDB the keys do not load at all.
+            # too (UC-4 §7.3).
             for position, role in enumerate(rule.roles if expanded.target.type == MYSQL else ()):
                 refuse_a_bare_mysql_account(
                     expanded,

@@ -30,6 +30,7 @@ from typing import Any
 from sopuli.config.applications import (
     CREATION_KEYS,
     account_owners,
+    build_mariadb,
     build_oracle,
     build_roles,
     build_roles_exact,
@@ -54,6 +55,7 @@ PERSONAL_ACCOUNT_KEYS = (
     "roles",
     "roles_exact",
     "oracle",
+    "mariadb",
 )
 
 #: The three ways an entry says *which* accounts, of which it may use exactly
@@ -125,6 +127,7 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
         roles=roles,
         roles_exact=roles_exact,
         oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=CREATION_KEYS),
+        mariadb=build_mariadb(entry.get("mariadb"), at=at.key("mariadb")),
     )
 
 

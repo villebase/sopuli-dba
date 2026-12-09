@@ -10,10 +10,9 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle, PostgreSQL and MySQL, for application and personal accounts, and on
-MariaDB for application accounts. It is not built on any other product.** On
-SQL Server UC-4 is specified, and on MariaDB for personal accounts; the table
-below names the issues that build them. The umbrella
+Oracle, PostgreSQL, MySQL and MariaDB, for application and personal
+accounts. It is not built on any other product.** On SQL Server UC-4 is
+specified; the table below names the issues that build it. The umbrella
 issue is #1742.
 The parts are these:
 
@@ -36,7 +35,7 @@ The parts are these:
 | MariaDB: what the server keeps of the create, and what the run-as account needs | measured (#1786) |
 | The MariaDB statements and reads | built (#1787) |
 | `user apply` for application accounts on MariaDB | built, in config schema 5.8 and run schema 1.116 (#1788) |
-| `user apply` for personal accounts on MariaDB | not built (#1789) |
+| `user apply` for personal accounts on MariaDB | built, in config schema 5.9 (#1789) |
 | SQL Server: what the server keeps of the create, and what the run-as login needs | not built (#1791) |
 | The planner for roles in several databases, and the `create user` step | not built (#1792) |
 | The SQL Server statements and reads | not built (#1793) |
@@ -205,9 +204,9 @@ table says.
 each admitted account off the profile that admits it, and so out of the
 declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
 from its policy's `account.profile`, where the entry is a `user apply` entry.
-A `user apply` entry is an entry that declares non-empty `roles` or any Oracle
-creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`). An
-entry with neither is not one: `user apply` neither grants roles to its
+A `user apply` entry is an entry that declares non-empty `roles`, any Oracle
+creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`), or
+`mariadb.plugin`. An entry with none of these is not one: `user apply` neither grants roles to its
 accounts nor assigns them a profile, so the check leaves it alone and a UC-2
 config that loads today keeps loading. The policy is the entry's `policy:`, or
 `defaults.policy`. A policy with no `account.profile` does not conflict. The comparison is by `upper()`, as the
@@ -465,7 +464,7 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, `42710` on PostgreSQL or `1396` on MySQL, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
+| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, `42710` on PostgreSQL or `1396` on MySQL and MariaDB, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
 | the create, after the delivery, and a read of the account finds it missing | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
 | the create, after the delivery, and a read of the account finds it | the account, with its owner holding its password: the create took effect. The token is handed over and the record written | grants the roles, and does not touch the password |
 | the create, after the delivery, and the account cannot be read: the session is gone, the read fails, or the run was interrupted once the statement was out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
@@ -508,7 +507,7 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1, §7.2 and §7.3 are built, for application and personal accounts.
+§7.1 to §7.4 are built, for application and personal accounts.
 Everything else below is specified and not built.
 What a product's server does
 that this project has not measured carries a marker naming its entry in

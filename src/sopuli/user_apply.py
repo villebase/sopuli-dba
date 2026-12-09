@@ -345,9 +345,9 @@ def desired_for_rule(
 ) -> Desired:
     """What one `personal_accounts:` entry declares for an account it admits.
 
-    The roles and the Oracle attributes are the entry's. The profile is its
-    policy's ``account.profile``, the entry's ``policy:`` or
-    ``defaults.policy`` (UC-4 §3).
+    The roles, the Oracle attributes and the MariaDB plugin are the entry's.
+    The profile is its policy's ``account.profile``, the entry's ``policy:``
+    or ``defaults.policy`` (UC-4 §3).
     """
     binding = Binding(account=account, target=target, policy=rule.policy)
     return Desired(
@@ -357,6 +357,7 @@ def desired_for_rule(
         default_tablespace=rule.oracle.default_tablespace,
         temporary_tablespace=rule.oracle.temporary_tablespace,
         quotas=rule.oracle.quota,
+        plugin=rule.mariadb.plugin,
     )
 
 
@@ -863,8 +864,9 @@ _EXISTS, _ABSENT, _UNKNOWN = "exists", "absent", "unknown"
 #: Oracle's. PostgreSQL's driver categorizes a lost or ended session, class
 #: ``08`` and ``57P``, as ``connectivity``, which :func:`_settle` reads first.
 #: A cancelled statement there, ``57014``, leaves a session that can read.
-#: MySQL's driver categorizes a server gone or a connection lost, ``2006``
-#: and ``2013``, as ``connectivity`` too (`driver/mysql_family/errors.py`).
+#: MySQL's and MariaDB's drivers categorize a server gone or a connection
+#: lost, ``2006`` and ``2013``, as ``connectivity`` too
+#: (`driver/mysql_family/errors.py`).
 _SESSION_LOST = frozenset(
     {"ORA-03113", "ORA-03114", "ORA-03135", "ORA-00028", "ORA-01013", "DPY-4011", "DPI-1080"}
 )
@@ -872,12 +874,14 @@ _SESSION_LOST = frozenset(
 #: Each product's answer to a create whose name another account or role has:
 #: ORA-01920 to Oracle's `CREATE USER` (`driver/oracle/errors.py`), and
 #: ``42710``, ``duplicate_object``, to PostgreSQL's `CREATE ROLE`
-#: (`driver/postgres/errors.py`), and ``1396`` to MySQL's `CREATE USER`
-#: (`driver/mysql_family/errors.py`, measured in #1774).
+#: (`driver/postgres/errors.py`), and ``1396`` to MySQL's and MariaDB's
+#: `CREATE USER` (`driver/mysql_family/errors.py`, measured in #1774 and
+#: #1786).
 NAME_CONFLICT = {
     "oracle": "ORA-01920",
     "postgresql": DUPLICATE_OBJECT,
     "mysql": str(CANNOT_USER),
+    "mariadb": str(CANNOT_USER),
 }
 
 
@@ -889,13 +893,14 @@ def created_name(account: str, product: str) -> str:
     :func:`~sopuli.driver.postgres.roles.ascii_lower`. On MySQL the user part
     as typed (#1773) and the host in lower case, as the server stores it
     (measured on 8.4.13: ``MyHost.Example.COM`` is kept as
-    ``myhost.example.com``), which is the name a later reset reads. As typed on
+    ``myhost.example.com``), which is the name a later reset reads. The same on
+    MariaDB, which keeps the host in lower case too (#1786, UA5). As typed on
     any other product."""
     if product == "oracle":
         return account.upper()
     if product == "postgresql":
         return ascii_lower(account)
-    if product == "mysql" and (split := mysql_account(account)) is not None:
+    if product in ("mysql", "mariadb") and (split := mysql_account(account)) is not None:
         user, host = split
         return f"{user}@{fold_mysql_host(host)}"
     return account
@@ -1092,7 +1097,7 @@ def _apply_account(
                 # PostgreSQL every role of the name is the account (#1759).
                 # On MySQL a role is an account, and the read finds it; a
                 # `1396` where no account exists is settled by the read
-                # below too.
+                # below too, on MariaDB as on MySQL.
                 with contextlib.suppress(Exception):
                     beaten = bool(session.observe_account(account).exists)
             settled = (

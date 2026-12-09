@@ -1107,6 +1107,8 @@ class PersonalAccountRule:
     roles: tuple[str, ...] = ()
     roles_exact: bool = False
     oracle: OracleOptions = field(default_factory=OracleOptions)
+    #: UC-4 §7.4: the plugin a MariaDB account the entry names is created with.
+    mariadb: MariadbOptions = field(default_factory=MariadbOptions)
 
     @property
     def is_predicate(self) -> bool:
@@ -1117,10 +1119,15 @@ class PersonalAccountRule:
     def is_user_apply_entry(self) -> bool:
         """Whether `user apply` acts on this entry (UC-4 §3).
 
-        An entry that declares non-empty ``roles`` or any Oracle creation
-        attribute (``default_tablespace``, ``temporary_tablespace``, ``quota``).
+        An entry that declares non-empty ``roles``, any Oracle creation
+        attribute (``default_tablespace``, ``temporary_tablespace``, ``quota``),
+        or ``mariadb.plugin``.
         """
-        return bool(self.roles) or self.oracle.has_creation_attributes
+        return (
+            bool(self.roles)
+            or self.oracle.has_creation_attributes
+            or self.mariadb.plugin is not None
+        )
 
     @property
     def label(self) -> str:

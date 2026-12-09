@@ -348,9 +348,9 @@ DRIVERS: dict[str, DatabaseDriver] = {
     # `sopuli.global_privileges`, and is not checked without it, or for a role
     # or `PUBLIC` (#1483, decisions A and C). UC-3: `sql run`, as on MySQL
     # (#1716, #1723), where a role is never an account, so no role check.
-    # UC-4: `user apply` for application accounts (#1788), creating each with
-    # the plugin its entry's `mariadb.plugin` names. A personal rule's `roles`
-    # are refused at config load until #1789.
+    # UC-4: `user apply` for application accounts (#1788) and personal
+    # accounts (#1789), creating each with the plugin its entry's
+    # `mariadb.plugin` names.
     "mariadb": DatabaseDriver(
         module="sopuli.driver.mariadb.session",
         extra="mariadb",

@@ -40,11 +40,10 @@ has no default roles.
 On MySQL it creates an account as the config writes it, `user@host`,
 with no other attribute. A role is named as `user@host` too.
 
-On MariaDB it creates an application account as the config writes it,
-`user@host`, with the plugin `mariadb.plugin` names, and makes the one
-declared role its default role. A role is named alone, with no host. An
-existing account's plugin is reported, never changed. A personal account
-there is not built yet.
+On MariaDB it creates an account as the config writes it, `user@host`,
+with the plugin `mariadb.plugin` names, and makes the one declared role
+its default role. A role is named alone, with no host. An existing
+account's plugin is reported, never changed.
 
 It connects as the account `run_as:` or `--as` names. On Oracle that needs
 `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for

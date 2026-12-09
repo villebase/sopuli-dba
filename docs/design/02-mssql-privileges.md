@@ -865,6 +865,15 @@ memberships there, as the run-as login, never as the tool login
   expiration off (CT0). After a create with `CHECK_POLICY = OFF`, the same
   login turns `CHECK_POLICY` and `CHECK_EXPIRATION` on (CT4, CT5). A login
   that exists is refused, `15025` (CT3).
+- **An existing login's flags.** `ALTER ANY LOGIN` sets both in one
+  statement, `ALTER LOGIN [acme_app] WITH CHECK_POLICY = ON,
+  CHECK_EXPIRATION = OFF`, from either state, and the password still logs
+  in. **While `MUST_CHANGE` is pending, the server refuses any change that
+  turns a flag off, `15128`**, expiration alone included; both on is taken
+  and changes nothing. The run-as login reads `IsMustChange` with `ALTER
+  ANY LOGIN`, and so does a login with `VIEW ANY DEFINITION`
+  (`19_login_flags_probe.py`, FL1 to FL6, #1794, on the same three
+  releases).
 - **The database user.** The run-as login needs a user in each database, and
   `ALTER ANY USER` there: `CREATE USER [acme_app] FOR LOGIN [acme_app]`.
   Without a user in the database, `USE` is refused, `916`; with a user and no

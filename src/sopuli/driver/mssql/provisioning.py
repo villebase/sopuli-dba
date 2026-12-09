@@ -4,12 +4,13 @@
 Three jobs, each given a cursor so it runs in tier 0 against a fake one:
 
 * :func:`observe` reads one login into :class:`~sopuli.provision.Observed`,
-  for the planner;
+  for the planner, its policy flags among it;
 * :func:`missing` names what the server lacks for the run. The command refuses
   a target with anything missing at plan time, exit 5 (invariant 4);
 * :func:`step` turns one planned step into the statements that run it, from
   the server's state read again: its own ``USE``, then ``CREATE USER`` or
-  ``ALTER ROLE``. The create, which carries the password's value, is
+  ``ALTER ROLE``, or, for the login's policy flags, ``ALTER LOGIN`` alone.
+  The create, which carries the password's value, is
   :func:`~sopuli.driver.mssql.statements.create_login`.
 
 **One login, several databases.** A login has a part in each database
@@ -91,6 +92,18 @@ LOGIN = (
     "SELECT name, sid, CASE WHEN type = 'R' THEN 1 ELSE 0 END "
     "FROM sys.server_principals WHERE upper(name) = upper(?)"
 )
+
+#: A SQL login's two policy flags, and whether ``MUST_CHANGE`` is pending,
+#: by its SID. A login of another type has no row: it has no flags.
+FLAGS = (
+    "SELECT is_policy_checked, is_expiration_checked, "
+    "CAST(LOGINPROPERTY(name, 'IsMustChange') AS int) "
+    "FROM sys.sql_logins WHERE sid = ?"
+)
+
+#: The subject of the ``attribute`` step that sets a login's two policy
+#: flags, in one statement (#1790, S-B).
+POLICY_FLAGS = "policy_flags"
 
 #: Whether the run-as login may create a login, and may see every login, as
 #: the server evaluates both.
@@ -267,6 +280,31 @@ def _login_sid(cursor: Cursor, account: str) -> bytes | None:
     return logins[0] if len(logins) == 1 else None
 
 
+@dataclass(frozen=True)
+class Flags:
+    """A SQL login's ``CHECK_POLICY`` and ``CHECK_EXPIRATION``, and whether
+    ``MUST_CHANGE`` is pending."""
+
+    check_policy: bool
+    check_expiration: bool
+    must_change: bool
+
+
+def _flags(cursor: Cursor, sid: bytes) -> Flags | None:
+    """The login's flags, or ``None`` for a login that is not a SQL login.
+    A session that sees the login reads ``IsMustChange`` too, with ``ALTER
+    ANY LOGIN`` or ``VIEW ANY DEFINITION`` (``19_login_flags_probe.py``,
+    FL5, FL6). A ``NULL`` there is read as pending all the same: the step
+    then refuses to turn a flag off, which the server refuses while it is
+    pending, ``15128``."""
+    cursor.execute(FLAGS, (sid,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    policy, expiration, must_change = row
+    return Flags(bool(policy), bool(expiration), must_change is None or bool(must_change))
+
+
 def _listed(databases: Iterable[str]) -> list[str]:
     """``databases`` once each by ``upper()``, in the config's order."""
     seen: set[str] = set()
@@ -306,6 +344,7 @@ def observe(cursor: Cursor, account: str, databases: Sequence[str]) -> Observed:
     sid = _login_sid(cursor, account)
     if sid is None:
         return _observed(exists=False)
+    flags = _flags(cursor, sid)
     users: set[str] = set()
     roles: list[RoleGrantState] = []
     fixed: set[str] = set()
@@ -334,6 +373,7 @@ def observe(cursor: Cursor, account: str, databases: Sequence[str]) -> Observed:
         direct=tuple(sorted(direct)),
         maintained=frozenset(fixed),
         users=frozenset(users),
+        flags=flags,
     )
 
 
@@ -344,6 +384,7 @@ def _observed(
     direct: tuple[str, ...] = (),
     maintained: frozenset[str] = frozenset(),
     users: frozenset[str] = frozenset(),
+    flags: Flags | None = None,
 ) -> Observed:
     return Observed(
         exists=exists,
@@ -358,6 +399,9 @@ def _observed(
         default_role_step=False,
         spelling_exact=False,
         users=users,
+        check_policy=None if flags is None else flags.check_policy,
+        check_expiration=None if flags is None else flags.check_expiration,
+        must_change=flags is not None and flags.must_change,
     )
 
 
@@ -568,9 +612,10 @@ class ChangedSinceReadError(Exception):
 @dataclass(frozen=True)
 class Step:
     """One planned step as the server's state now has it: the database whose
-    ``USE`` comes first, as the server spells it, and the statement."""
+    ``USE`` comes first, as the server spells it, and the statement. A step
+    on the login itself has no database, and sends no ``USE``."""
 
-    database: str
+    database: str | None
     statement: str
 
 
@@ -595,6 +640,18 @@ def drop_member(role: str, user: str) -> str:
     return f"ALTER ROLE {bracketed(role)} DROP MEMBER {quoted_name(user)}"
 
 
+def alter_flags(login: str, *, check_policy: bool, check_expiration: bool) -> str:
+    """Both policy flags in one statement. Expiration on with the policy off
+    is refused when the config loads, and the server refuses it too."""
+    if check_expiration and not check_policy:
+        raise ValueError("CHECK_EXPIRATION = ON needs CHECK_POLICY = ON")
+    return (
+        f"ALTER LOGIN {quoted_name(login)} WITH "
+        f"CHECK_POLICY = {'ON' if check_policy else 'OFF'}, "
+        f"CHECK_EXPIRATION = {'ON' if check_expiration else 'OFF'}"
+    )
+
+
 def spelled_database(cursor: Cursor, name: str) -> str:
     """The one database ``name`` matches, as the server spells it, for the
     create's ``DEFAULT_DATABASE``: under a case-sensitive collation the
@@ -608,7 +665,35 @@ def spelled_database(cursor: Cursor, name: str) -> str:
     return found[0].name
 
 
-def step(cursor: Cursor, account: str, action: Action) -> Step | None:
+def _flags_step(cursor: Cursor, login: str, sid: bytes, desired: Desired | None) -> Step | None:
+    """The ``policy_flags`` step: ``ALTER LOGIN`` with the declared flags,
+    or ``None`` where the login has them by now."""
+    if desired is None:
+        raise ValueError("the policy_flags step needs the declared flags")
+    flags = _flags(cursor, sid)
+    if flags is None:
+        raise ChangedSinceReadError(f"login {login}: not a SQL login, so it has no policy flags")
+    if (flags.check_policy, flags.check_expiration) == (
+        desired.check_policy,
+        desired.check_expiration,
+    ):
+        return None
+    if flags.must_change:
+        raise ChangedSinceReadError(
+            f"login {login}: MUST_CHANGE is pending, so its policy flags are kept "
+            "until its owner changes the password"
+        )
+    return Step(
+        None,
+        alter_flags(
+            login, check_policy=desired.check_policy, check_expiration=desired.check_expiration
+        ),
+    )
+
+
+def step(
+    cursor: Cursor, account: str, action: Action, desired: Desired | None = None
+) -> Step | None:
     """The statement that runs ``action`` for ``account``, read from the
     server now, or ``None`` where its target state holds already.
 
@@ -622,7 +707,11 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
     * a ``grant`` names the declared role and the login's user, each as the
       server spells it, and sends nothing where the user is a member by now;
     * a ``revoke`` names the role as the plan read it, and sends nothing
-      where the user is no longer a member of it.
+      where the user is no longer a member of it;
+    * a ``policy_flags`` attribute sets both of ``desired``'s flags in one
+      ``ALTER LOGIN``, with no database, and sends nothing where the login
+      has them by now. A login with ``MUST_CHANGE`` pending by now is
+      refused, since the server refuses either flag off then (#1790, Q2).
 
     Raises :class:`ChangedSinceReadError` for a login, database, role or
     user that is gone or ambiguous since the plan, and for each refusal the
@@ -637,6 +726,8 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
             f"login {account}: not found, or more than one login matches it"
         )
     ((login, sid),) = logins
+    if action.kind is ActionKind.ATTRIBUTE and action.subject == POLICY_FLAGS:
+        return _flags_step(cursor, login, sid, desired)
     if action.kind is ActionKind.CREATE_USER:
         listed, role = action.subject, ""
     elif action.kind in (ActionKind.GRANT, ActionKind.REVOKE):

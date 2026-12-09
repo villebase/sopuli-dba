@@ -82,7 +82,9 @@ def _opened(monkeypatch: pytest.MonkeyPatch, **errors: Exception) -> Any:
     )
     one.scope = lambda: SCOPE
     monkeypatch.setattr(
-        provisioning, "step", lambda cursor, account, action: provisioning.Step("acme", ADD)
+        provisioning,
+        "step",
+        lambda cursor, account, action, desired: provisioning.Step("acme", ADD),
     )
     return one
 
@@ -117,7 +119,7 @@ def test_a_step_that_changed_since_the_plan_says_to_run_again(
 ) -> None:
     one = _opened(monkeypatch)
 
-    def gone(cursor: Any, account: str, action: Action) -> None:
+    def gone(cursor: Any, account: str, action: Action, desired: Desired) -> None:
         raise provisioning.ChangedSinceReadError("database acme: is OFFLINE, not ONLINE")
 
     monkeypatch.setattr(provisioning, "step", gone)
@@ -125,3 +127,21 @@ def test_a_step_that_changed_since_the_plan_says_to_run_again(
         one.apply_action("acme_app", GRANT, DESIRED)
     assert "run `user apply` again" in (raised.value.hint or "")
     assert one.connection.sent == []
+
+
+def test_a_step_on_the_login_sends_its_statement_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``policy_flags`` step changes the login, not a database, so no
+    ``USE`` goes; the step is read with the declared flags (#1794)."""
+    alter = "ALTER LOGIN [acme_app] WITH CHECK_POLICY = ON, CHECK_EXPIRATION = OFF"
+    one = _opened(monkeypatch)
+    seen: list[Desired] = []
+
+    def flags(cursor: Any, account: str, action: Action, desired: Desired) -> Any:
+        seen.append(desired)
+        return provisioning.Step(None, alter)
+
+    monkeypatch.setattr(provisioning, "step", flags)
+    action = Action(ActionKind.ATTRIBUTE, provisioning.POLICY_FLAGS, "on, off")
+    assert one.apply_action("acme_app", action, DESIRED)
+    assert one.connection.sent == [alter]
+    assert seen == [DESIRED]

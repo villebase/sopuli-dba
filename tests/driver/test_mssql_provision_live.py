@@ -324,3 +324,46 @@ def test_a_fixed_role_without_db_owner_is_answered_15151_with_its_hint(made: Any
     assert raised.value.code == "15151"
     assert "db_owner" in (raised.value.hint or "")
     assert start == "master"
+
+
+# ------------------------------------------------------------ policy flags ---
+
+FLAGS = Action(ActionKind.ATTRIBUTE, "policy_flags", "on, on")
+
+
+def test_a_logins_flags_are_read_and_set_in_one_statement_once(made: Any) -> None:
+    """ACCOUNT was made with the policy off. The run-as login, with ALTER ANY
+    LOGIN, turns both flags on, and a second step sends nothing (#1794)."""
+    declared = replace(_desired(), check_expiration=True)
+    session = _session(made)
+    try:
+        before = session.observe_account(ACCOUNT, (DB,))
+        assert session.apply_action(ACCOUNT, FLAGS, declared)
+        assert not session.apply_action(ACCOUNT, FLAGS, declared)
+    finally:
+        session.close()
+    assert (before.check_policy, before.check_expiration, before.must_change) == (
+        False,
+        False,
+        False,
+    )
+    assert _flags(made, ACCOUNT)[:2] == (1, 1)
+    _session(made, ACCOUNT, "W2-app-pw1").close()
+
+
+def test_a_login_with_must_change_pending_keeps_its_flags(made: Any) -> None:
+    """The server refuses either flag off while MUST_CHANGE is pending, so
+    the step is refused before it is sent (#1790, Q2)."""
+    _sa(
+        made,
+        f"ALTER LOGIN [{ACCOUNT}] WITH PASSWORD = N'W2-app-pw2' MUST_CHANGE, "
+        "CHECK_POLICY = ON, CHECK_EXPIRATION = ON",
+    )
+    session = _session(made)
+    try:
+        assert session.observe_account(ACCOUNT, (DB,)).must_change
+        with pytest.raises(DriverError, match="MUST_CHANGE is pending"):
+            session.apply_action(ACCOUNT, FLAGS, _desired())
+    finally:
+        session.close()
+    assert _flags(made, ACCOUNT)[:2] == (1, 1)

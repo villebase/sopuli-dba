@@ -208,6 +208,15 @@ class Observed:
     """On SQL Server, the databases where the login has a database user, by
     ``upper()``: a user mapped to the login by its SID, whatever its name
     (UC-4 §7.5). Empty elsewhere, and for a login that does not exist."""
+    check_policy: bool | None = None
+    """On SQL Server, the login's ``CHECK_POLICY``. ``None`` elsewhere, for a
+    login that does not exist, and for a login that is not a SQL login, which
+    has no flags."""
+    check_expiration: bool | None = None
+    """On SQL Server, the login's ``CHECK_EXPIRATION``, as :attr:`check_policy`."""
+    must_change: bool = False
+    """On SQL Server, whether ``MUST_CHANGE`` is pending on the login: the
+    server then refuses to turn either flag off."""
 
 
 @dataclass(frozen=True)

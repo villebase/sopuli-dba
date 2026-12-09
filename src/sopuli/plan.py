@@ -108,6 +108,7 @@ ACTION_KINDS = frozenset(
         "revoke",
         "default_role",
         "attribute",
+        "create_user",
     )
 )
 

@@ -36,8 +36,8 @@ The parts are these:
 | The MariaDB statements and reads | built (#1787) |
 | `user apply` for application accounts on MariaDB | built, in config schema 5.8 and run schema 1.116 (#1788) |
 | `user apply` for personal accounts on MariaDB | built, in config schema 5.9 (#1789) |
-| SQL Server: what the server keeps of the create, and what the run-as login needs | not built (#1791) |
-| The planner for roles in several databases, and the `create user` step | not built (#1792) |
+| SQL Server: what the server keeps of the create, and what the run-as login needs | measured (#1791) |
+| The planner for roles in several databases, and the `create user` step | built, in run schema 1.117 (#1792) |
 | The SQL Server statements and reads | not built (#1793) |
 | `user apply` for application accounts on SQL Server | not built (#1794) |
 | `user apply` for personal accounts on SQL Server | not built (#1795) |
@@ -1117,8 +1117,10 @@ DBA's run-as account.
   found, and an attribute that was reported and not changed. This is run
   schema 1.114, a minor bump, and a sample is checked against the schema
   (invariant 12). Run schema 1.115 adds the three finding codes of §7.2,
-  PostgreSQL's `GRANT_KEPT`, `NOT_INHERITED` and `NOINHERIT`.
-  `03-json-output.md` §3 has the state `CREATED`, the five action kinds and
+  PostgreSQL's `GRANT_KEPT`, `NOT_INHERITED` and `NOINHERIT`. Run schema 1.116
+  adds MariaDB's `PLUGIN_NOT_CHANGED` (§7.4), and 1.117 SQL Server's step,
+  `create_user` (§4).
+  `03-json-output.md` §3 has the state `CREATED`, the six action kinds and
   `results[].provision_findings`.
 - **A personal account's create** names the delivery method in
   `results[].delivered` and records the hand-over in `results[].handover`, as

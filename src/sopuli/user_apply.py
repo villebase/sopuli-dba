@@ -776,6 +776,7 @@ def refuse_no_current(missing: Sequence[Binding]) -> None:
 #: Each step's verb, as the plan says it and as a done step says it.
 _VERBS = {
     ActionKind.CREATE: ("create", "created"),
+    ActionKind.CREATE_USER: ("create", "created"),
     ActionKind.GRANT: ("grant", "granted"),
     ActionKind.REVOKE: ("revoke", "revoked"),
     ActionKind.DEFAULT_ROLE: ("set", "set"),
@@ -790,6 +791,8 @@ def _object(action: Action, delivery: str | None = None) -> str:
         if delivery is not None:
             return f"the account with a new password, delivered by `{delivery}`"
         return "the account with the vault's `current`"
+    if action.kind is ActionKind.CREATE_USER:
+        return f"the login's user in database {action.subject}"
     if action.kind is ActionKind.DEFAULT_ROLE:
         if action.conditional:
             return "the default roles, if the grant leaves a declared role out"

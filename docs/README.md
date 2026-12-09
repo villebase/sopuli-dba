@@ -1468,15 +1468,39 @@ before it relies on them.
   one whose user part differs only in case succeeds, as a second account.
   Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
   `sql/mariadb/19_user_apply_probe.py` measures it.
-- `unverified` `uc4-mssql-create-text` — **What does SQL Server keep of
+- `verified` `uc4-mssql-create-text` (#1791) — **What does SQL Server keep of
   `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`?**
-  Not run for the create. The server takes the statement (HV3), and for
-  `ALTER LOGIN … HASHED` a server audit's `BATCH_COMPLETED_GROUP` keeps the
-  last half of the value's hex digits (`design/02-mssql-privileges.md` §6.1).
-- `unverified` `uc4-mssql-run-as-grants` — **What does a run-as login need to
-  create a login, a user in each database, and a role membership there?**
-  Not run. Open: the permissions in each database, and how a session that
-  lands in `master` creates a user in another database.
+  The same as of `ALTER LOGIN … HASHED`: the value, never the password.
+  Extended Events and the default trace keep the create with no text. The
+  audit's `CR` record masks the value whole, and `BATCH_COMPLETED_GROUP`
+  keeps its last 70 of 140 hex digits, also for a create that fails. A login
+  with only `ALTER ANY LOGIN` sends it, and the password logs in. The create
+  is taken with `CHECK_POLICY` on, by default or by name, and with it off;
+  the refusal `33020` is `ALTER LOGIN`'s only. A login created with the
+  policy off can have `CHECK_POLICY` and `CHECK_EXPIRATION` turned on by the
+  same login, and the password still logs in. A login that exists is
+  refused, `15025`.
+  Measured on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9.
+  `sql/mssql/18_user_apply_probe.py` measures it.
+- `verified` `uc4-mssql-run-as-grants` (#1791) — **What does a run-as login
+  need to create a login, a user in each database, and a role membership
+  there?**
+  `ALTER ANY LOGIN` for the login. In each database, a user, and `ALTER ANY
+  USER` for `CREATE USER … FOR LOGIN`; without the user, `USE` is refused,
+  `916`, and without the grant the create, `15247`. `db_accessadmin` alone
+  creates the user and changes no role. A user-defined role, to add a member
+  or drop one, needs `ALTER` on the role, `ALTER ANY ROLE` or
+  `db_securityadmin`, which alone does not create the user. **A fixed role,
+  such as `db_datareader`, needs membership of `db_owner`**: every other
+  right measured is refused it. The session starts in the login's default
+  database, `master` for the probe's, and reaches another with `USE` as a
+  batch of its own; the next batches run there. A role membership the login
+  may not change and a role that does not exist are both refused, `15151`. A user name that
+  exists is refused, `15023`, and a second user for the same login, `15063`.
+  Adding a member already in a role, and dropping one not in it, succeed and
+  change nothing, so a run reads the roles again.
+  Measured on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9.
+  `sql/mssql/18_user_apply_probe.py` measures it.
 
 ### Vault
 

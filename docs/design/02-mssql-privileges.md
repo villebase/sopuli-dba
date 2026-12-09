@@ -5,7 +5,8 @@ Depends on: `00-principles.md`, `01-configuration.md`
 This document says what the tool login is granted on a SQL Server instance,
 what it reads, and what it must not hold. It is the specification for the SQL
 Server driver, which serves `doctor`, UC-1's commands, UC-2's commands and
-UC-5's reports. The decisions are in the decision log
+UC-5's reports, and what the run-as login of UC-3 (§8) and UC-4 (§9) needs.
+The decisions are in the decision log
 ([#1538](../decisions/log.md#1538)), and the probes are in `sql/mssql/`.
 
 The supported releases are 2019 and later (decision 7). Each probe ran on
@@ -454,6 +455,18 @@ The probe prints each part it found as `<…>`, not as the server wrote it.
 The other audit records, Extended Events and the default trace replace the
 value and the password whole.
 
+UC-4's create, `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`, with or without
+`CHECK_POLICY`, is kept the same way. `BCM` keeps the value's last 70 hex digits, also
+for a create that fails, such as one for a login that exists, `15025`. The
+audit's `CR` record and the other places keep the value masked whole, or no
+text (`18_user_apply_probe.py`, CT0, CT1 and CT3, on 15.0.4510.2, 16.0.4325.4 and
+17.0.5065.9, #1791):
+
+```text
+BCM: CREATE LOGIN [sopuli_probe_new] WITH PASSWORD = 0x******<value 1: last 70 of 140> HASHED, CHECK_POLICY = OFF
+CR: CREATE LOGIN [sopuli_probe_new] WITH PASSWORD = 0x****** HASHED, CHECK_POLICY = OFF
+```
+
 **Operator note.** Whoever can read a server audit with
 `BATCH_COMPLETED_GROUP` reads half of each value's digest. Without the salt,
 a guess must also try each of the 2^32 salts, and the tool's passwords are
@@ -836,3 +849,53 @@ login.
   database they name, and the permissions on the objects. Any login reads
   `ORIGINAL_LOGIN()`, `SUSER_SNAME()`, `SERVERPROPERTY('ServerName')` and
   `DB_NAME()` (`17_statement_run_probe.py`, S1 and S9, #1729).
+
+## 9. UC-4 adds no grant to the tool login
+
+The tool login's grants in §2.1 do not change. UC-4 creates a login, a
+database user for it in each database the entry names, and its role
+memberships there, as the run-as login, never as the tool login
+(`../use-cases/uc-04-user-provisioning.md` §7.5). Measured on 15.0.4510.2,
+16.0.4325.4 and 17.0.5065.9 (`18_user_apply_probe.py`, #1791):
+
+- **The login.** `ALTER ANY LOGIN` creates it with `CREATE LOGIN … WITH
+  PASSWORD = 0x… HASHED`, the value computed on the client (§6.1) (CT1).
+  **Unlike `ALTER LOGIN`, the create takes a value with `CHECK_POLICY` on**,
+  by default or by name, and the login then has the policy on and
+  expiration off (CT0). After a create with `CHECK_POLICY = OFF`, the same
+  login turns `CHECK_POLICY` and `CHECK_EXPIRATION` on (CT4, CT5). A login
+  that exists is refused, `15025` (CT3).
+- **The database user.** The run-as login needs a user in each database, and
+  `ALTER ANY USER` there: `CREATE USER [acme_app] FOR LOGIN [acme_app]`.
+  Without a user in the database, `USE` is refused, `916`; with a user and no
+  grant, the create is refused, `15247`. A user name that exists is refused,
+  `15023`, and a second user for a login that has one, `15063` (RA1 to RA3).
+  Membership of `db_accessadmin` alone also creates the user, and changes no
+  role (RA6).
+- **The role membership.** `ALTER ROLE [r] ADD MEMBER [acme_app]`, and `DROP
+  MEMBER`, need `ALTER` on that role, or `ALTER ANY ROLE`, or membership of
+  `db_securityadmin`, which alone does not create the user, `15247` (RA4,
+  RA5, RA7). **A fixed database role, such as `db_datareader`, is refused to
+  each of these, `15151`, for an add and a drop; only a member of `db_owner`
+  changes it** (RA8).
+- **One answer for two causes.** `15151` refuses a role the login may not
+  change and a role that does not exist alike. Adding a member already in a
+  role, and dropping one not in it, succeed and change nothing. So the answer
+  to a statement does not say what changed: a run reads the roles again
+  (RA3, RA4).
+- **Reaching a database.** The session starts in the run-as login's default
+  database, `master` for the probe's. `USE [db]` as a batch of its own moves
+  it, and the next batches run in that database; `USE [master]` moves it to
+  `master`. `USE` and `CREATE USER` in one batch also work,
+  and leave the session in the database (RA3).
+
+These statements give a run-as login `acme_dba` the rights in a database
+`acme`, for user-defined roles:
+
+```sql
+GRANT ALTER ANY LOGIN TO [acme_dba];
+USE [acme];
+CREATE USER [acme_dba] FOR LOGIN [acme_dba];
+GRANT ALTER ANY USER TO [acme_dba];
+GRANT ALTER ANY ROLE TO [acme_dba];
+```

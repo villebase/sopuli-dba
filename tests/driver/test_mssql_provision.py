@@ -476,6 +476,8 @@ def test_a_grant_of_a_role_the_user_holds_by_now_sends_nothing() -> None:
     [
         ({"state": "OFFLINE"}, "database acme: is OFFLINE, not ONLINE"),
         ({"access_ok": 0}, "database acme: the run-as login has no user there"),
+        ({"as_user": 0}, "database acme: the run-as login has no user there"),
+        ({"view": 0}, "database acme: the run-as login has no VIEW DEFINITION there"),
     ],
 )
 def test_a_database_that_changed_since_the_plan_is_not_read(
@@ -487,6 +489,24 @@ def test_a_database_that_changed_since_the_plan_is_not_read(
     with pytest.raises(ChangedSinceReadError, match=message):
         step(cursor, "acme_app", Action(ActionKind.CREATE_USER, "acme", None))
     assert user_query("acme") not in [query for query, _ in cursor.sent]
+
+
+def test_a_create_user_in_a_database_now_in_a_group_is_refused() -> None:
+    with pytest.raises(ChangedSinceReadError, match="in an Availability Group"):
+        _step({**_login(), **_db("acme", group=1)}, ActionKind.CREATE_USER, "acme")
+
+
+def test_a_grant_of_a_role_check_4_refuses_by_now_is_refused() -> None:
+    """A DBA made the role a member of db_owner after the plan."""
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "acme_app_role"),
+        (held_query("acme"), (7,)): [(16384, "db_owner")],
+    }
+    with pytest.raises(ChangedSinceReadError, match="is a member of db_owner"):
+        _step(answers, ActionKind.GRANT, "acme.ACME_APP_ROLE")
 
 
 def test_the_default_database_is_spelled_as_the_server_does() -> None:

@@ -21,6 +21,7 @@ as :func:`quoted_name` writes it (§6.4).
 from __future__ import annotations
 
 from sopuli.config import charsets
+from sopuli.driver.mssql.admin import bracketed
 from sopuli.driver.mssql.password import hex_literal
 from sopuli.driver.protocol import DriverError
 from sopuli.exit_codes import ExitCode
@@ -118,7 +119,7 @@ def create_login(
         f"CHECK_POLICY = {_on(policy)}, CHECK_EXPIRATION = {_on(expiration)}"
     )
     if default_database is not None:
-        text += f", DEFAULT_DATABASE = [{default_database.replace(']', ']]')}]"
+        text += f", DEFAULT_DATABASE = {bracketed(default_database)}"
     return text
 
 

@@ -625,9 +625,11 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
       where the user is no longer a member of it.
 
     Raises :class:`ChangedSinceReadError` for a login, database, role or
-    user that is gone or ambiguous since the plan, and for a database the
-    run can no longer change or the run-as login can no longer enter, before
-    its catalog is read, which the server would refuse.
+    user that is gone or ambiguous since the plan, and for each refusal the
+    plan-time check makes that holds by now: a database the run can no
+    longer change, or the run-as login can no longer enter as a user or
+    read, asked before its catalog is read; a ``create_user`` in an
+    Availability Group; and a role check 4 refuses.
     """
     logins = [(name, sid) for name, sid, role in _same_name(cursor, account) if not role]
     if len(logins) != 1:
@@ -650,11 +652,28 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
     refusal = found[0].refusal()
     if refusal is not None:
         raise ChangedSinceReadError(f"database {database}: {refusal}")
+    no_user = f"database {database}: the run-as login has no user there"
     if not _enters(cursor, database):
-        raise ChangedSinceReadError(f"database {database}: the run-as login has no user there")
+        raise ChangedSinceReadError(no_user)
+    cursor.execute(in_database_query(database))
+    rights = cursor.fetchone()
+    if not (rights and rights[3]):
+        raise ChangedSinceReadError(no_user)
+    if not rights[2]:
+        raise ChangedSinceReadError(
+            f"database {database}: the run-as login has no VIEW DEFINITION there, so it "
+            "cannot read the roles and users"
+        )
     user = _user(cursor, database, sid)
     if action.kind is ActionKind.CREATE_USER:
-        return None if user is not None else Step(database, create_user(login, login))
+        if user is not None:
+            return None
+        if found[0].in_group:
+            raise ChangedSinceReadError(
+                f"database {database}: in an Availability Group, where a user created on "
+                "the primary maps to no login after a failover (UC-4 §7.5)"
+            )
+        return Step(database, create_user(login, login))
     if user is None:
         if action.kind is ActionKind.REVOKE:
             return None
@@ -671,4 +690,11 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
             f"role {action.subject}: not found, or more than one role matches it"
         )
     ((role_id, spelled),) = roles
-    return None if role_id in held else Step(database, add_member(spelled, user_name))
+    if role_id in held:
+        return None
+    reason = _check4(cursor, database, role_id, spelled)
+    if reason is not None:
+        raise ChangedSinceReadError(
+            f"role {database}.{spelled}: {reason}, which guardrail check 4 refuses"
+        )
+    return Step(database, add_member(spelled, user_name))

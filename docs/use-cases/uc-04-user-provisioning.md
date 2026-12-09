@@ -948,8 +948,10 @@ Each statement is a batch of its own, never inside `EXEC`. Each step in a
 database reads the server again before it sends anything: a `create user`
 where the login has a user by now, a `grant` of a role the user holds by
 now, and a `revoke` of a role the user no longer holds, send nothing. A
-database that the run can no longer change, or that the run-as login can
-no longer enter, refuses the step with a message to run again. After a
+refusal of the plan-time check that holds by now refuses the step, with a
+message to run again: a database the run can no longer change, or that the
+run-as login can no longer enter as a user or read, a `create user` in an
+Availability Group, and a role guardrail check 4 refuses. After a
 step's `USE`, a second `USE` returns the session to the database it started
 in. The server takes a
 `CREATE LOGIN` with a value the driver computed, of the version the session

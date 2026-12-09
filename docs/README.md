@@ -45,7 +45,7 @@ on which Oracle release, and what it showed.
 | [design/04-testing.md](design/04-testing.md) | What can and cannot be containerised, capability-driven matrix, tiering, fault injection, release gates |
 | [use-cases/uc-01-app-credential-sync.md](use-cases/uc-01-app-credential-sync.md) | UC-1: application DB account credentials, vault as master — `generate` / `apply` / `check` / `rotate` |
 | [use-cases/uc-02-personal-account-passwords.md](use-cases/uc-02-personal-account-passwords.md) | UC-2: a person's own database account — the `account` verbs, password reset, the reset record, and delivery methods |
-| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle, PostgreSQL and MySQL for application and personal accounts, and on MariaDB for application accounts |
+| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle, PostgreSQL, MySQL and MariaDB for application and personal accounts |
 | [use-cases/uc-05-fleet-reports.md](use-cases/uc-05-fleet-reports.md) | UC-5: read-only reports across a fleet — accounts, privileges and rotation history. Built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server |
 | [workflow.md](workflow.md) | Binding: branching (`issue-<n>-<slug>`, no long-lived integration branch), Conventional Commits, release-please and the 0.x policy |
 | [measurements.md](measurements.md) | What ran on which Oracle release, when, and what it showed: the one place for release-by-release results |
@@ -70,7 +70,7 @@ on which Oracle release, and what it showed.
 
 | File | Purpose |
 |---|---|
-| [schemas/sopuli-config-5.8.schema.json](schemas/sopuli-config-5.8.schema.json) | JSON Schema (2020-12) for the config file (P3). Generated from the config layer by `python -m sopuli.config.schema` — never edited by hand |
+| [schemas/sopuli-config-5.9.schema.json](schemas/sopuli-config-5.9.schema.json) | JSON Schema (2020-12) for the config file (P3). Generated from the config layer by `python -m sopuli.config.schema` — never edited by hand |
 | [schemas/sopuli-run-1.116.schema.json](schemas/sopuli-run-1.116.schema.json) | JSON Schema (2020-12) for the `--output json` document — the current one; earlier minors stay published beside it, with the exceptions that `design/03-json-output.md` §8 names, because a build emitting `schema_version: "1.20"` has to be able to fetch what it validates against |
 | [schemas/sopuli-event-1.25.schema.json](schemas/sopuli-event-1.25.schema.json) | JSON Schema for `--output jsonl` events |
 | [schemas/example-creds-check-drift.json](schemas/example-creds-check-drift.json) | Worked example: a scheduled check finding drift in one of two PDBs |
@@ -92,7 +92,7 @@ the run schema. `tests/test_schemas.py` checks this on every push and pull
 request (invariant 12).
 
 To get completion and inline errors while you edit a config, put
-`# yaml-language-server: $schema=./sopuli-config-5.8.schema.json` on the file's
+`# yaml-language-server: $schema=./sopuli-config-5.9.schema.json` on the file's
 first line. [design/01-configuration.md](design/01-configuration.md) §9b says
 why the schema's `$id` is not a URL to paste there.
 
@@ -1468,15 +1468,39 @@ before it relies on them.
   one whose user part differs only in case succeeds, as a second account.
   Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
   `sql/mariadb/19_user_apply_probe.py` measures it.
-- `unverified` `uc4-mssql-create-text` — **What does SQL Server keep of
+- `verified` `uc4-mssql-create-text` (#1791) — **What does SQL Server keep of
   `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`?**
-  Not run for the create. The server takes the statement (HV3), and for
-  `ALTER LOGIN … HASHED` a server audit's `BATCH_COMPLETED_GROUP` keeps the
-  last half of the value's hex digits (`design/02-mssql-privileges.md` §6.1).
-- `unverified` `uc4-mssql-run-as-grants` — **What does a run-as login need to
-  create a login, a user in each database, and a role membership there?**
-  Not run. Open: the permissions in each database, and how a session that
-  lands in `master` creates a user in another database.
+  The same as of `ALTER LOGIN … HASHED`: the value, never the password.
+  Extended Events and the default trace keep the create with no text. The
+  audit's `CR` record masks the value whole, and `BATCH_COMPLETED_GROUP`
+  keeps its last 70 of 140 hex digits, also for a create that fails. A login
+  with only `ALTER ANY LOGIN` sends it, and the password logs in. The create
+  is taken with `CHECK_POLICY` on, by default or by name, and with it off;
+  the refusal `33020` is `ALTER LOGIN`'s only. A login created with the
+  policy off can have `CHECK_POLICY` and `CHECK_EXPIRATION` turned on by the
+  same login, and the password still logs in. A login that exists is
+  refused, `15025`.
+  Measured on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9.
+  `sql/mssql/18_user_apply_probe.py` measures it.
+- `verified` `uc4-mssql-run-as-grants` (#1791) — **What does a run-as login
+  need to create a login, a user in each database, and a role membership
+  there?**
+  `ALTER ANY LOGIN` for the login. In each database, a user, and `ALTER ANY
+  USER` for `CREATE USER … FOR LOGIN`; without the user, `USE` is refused,
+  `916`, and without the grant the create, `15247`. `db_accessadmin` alone
+  creates the user and changes no role. A user-defined role, to add a member
+  or drop one, needs `ALTER` on the role, `ALTER ANY ROLE` or
+  `db_securityadmin`, which alone does not create the user. **A fixed role,
+  such as `db_datareader`, needs membership of `db_owner`**: every other
+  right measured is refused it. The session starts in the login's default
+  database, `master` for the probe's, and reaches another with `USE` as a
+  batch of its own; the next batches run there. A role membership the login
+  may not change and a role that does not exist are both refused, `15151`. A user name that
+  exists is refused, `15023`, and a second user for the same login, `15063`.
+  Adding a member already in a role, and dropping one not in it, succeed and
+  change nothing, so a run reads the roles again.
+  Measured on 15.0.4510.2, 16.0.4325.4 and 17.0.5065.9.
+  `sql/mssql/18_user_apply_probe.py` measures it.
 
 ### Vault
 
@@ -1659,8 +1683,8 @@ No 1Password store exists. These answer #1193, whether one could. The probe is
 
 UC-5 has a document and is built. UC-3 has a document and is built on
 Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. UC-4 has a document and is
-built on Oracle, PostgreSQL and MySQL, for application and personal accounts,
-and on MariaDB, for application accounts. UC-1b is not specified. Each has
+built on Oracle, PostgreSQL, MySQL and MariaDB, for application and personal
+accounts. UC-1b is not specified. Each has
 a number so that work deferred from a
 specified use case can name where it goes. A number does not change once it is
 written down, because documents, issues and pull requests cite it. A new use case
@@ -1694,7 +1718,8 @@ Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. **UC-4 is built on Oracle,
 for application accounts (#1748) and personal accounts (#1749), on
 PostgreSQL, for application accounts (#1763) and personal accounts (#1764),
 on MySQL, for application accounts (#1776) and personal accounts
-(#1777), and on MariaDB, for application accounts (#1788)**, and not on
+(#1777), and on MariaDB, for application accounts (#1788) and personal
+accounts (#1789)**, and not on
 another product
 (open: #1742).
 

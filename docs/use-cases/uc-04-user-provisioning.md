@@ -10,10 +10,9 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle, PostgreSQL and MySQL, for application and personal accounts, and on
-MariaDB for application accounts. It is not built on any other product.** On
-SQL Server UC-4 is specified, and on MariaDB for personal accounts; the table
-below names the issues that build them. The umbrella
+Oracle, PostgreSQL, MySQL and MariaDB, for application and personal
+accounts. It is not built on any other product.** On SQL Server UC-4 is
+specified; the table below names the issues that build it. The umbrella
 issue is #1742.
 The parts are these:
 
@@ -36,8 +35,8 @@ The parts are these:
 | MariaDB: what the server keeps of the create, and what the run-as account needs | measured (#1786) |
 | The MariaDB statements and reads | built (#1787) |
 | `user apply` for application accounts on MariaDB | built, in config schema 5.8 and run schema 1.116 (#1788) |
-| `user apply` for personal accounts on MariaDB | not built (#1789) |
-| SQL Server: what the server keeps of the create, and what the run-as login needs | not built (#1791) |
+| `user apply` for personal accounts on MariaDB | built, in config schema 5.9 (#1789) |
+| SQL Server: what the server keeps of the create, and what the run-as login needs | measured (#1791) |
 | The planner for roles in several databases, and the `create user` step | built, in run schema 1.117 (#1792) |
 | The SQL Server statements and reads | not built (#1793) |
 | `user apply` for application accounts on SQL Server | not built (#1794) |
@@ -205,9 +204,10 @@ table says.
 each admitted account off the profile that admits it, and so out of the
 declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
 from its policy's `account.profile`, where the entry is a `user apply` entry.
-A `user apply` entry is an entry that declares non-empty `roles` or any Oracle
-creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`). An
-entry with neither is not one: `user apply` neither grants roles to its
+A `user apply` entry is an entry that declares non-empty `roles`, any Oracle
+creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`), or
+`mariadb.plugin`, which only an entry that names its accounts may set. An
+entry with none of these is not one: `user apply` neither grants roles to its
 accounts nor assigns them a profile, so the check leaves it alone and a UC-2
 config that loads today keeps loading. The policy is the entry's `policy:`, or
 `defaults.policy`. A policy with no `account.profile` does not conflict. The comparison is by `upper()`, as the
@@ -465,7 +465,7 @@ grants the roles there.
 | Fails | What is left | The next run |
 |---|---|---|
 | the delivery | nothing. No account was created | draws and delivers a new password, and creates the account |
-| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, `42710` on PostgreSQL or `1396` on MySQL, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
+| the create, after the delivery, because another actor created the account after the read under the lock (ORA-01920 on Oracle, `42710` on PostgreSQL or `1396` on MySQL and MariaDB, and a read finds the account) | an account whose password this run did not set. Nothing is handed over or recorded, and the hint names `account reset-password` | grants the roles, and does not touch the password |
 | the create, after the delivery, and a read of the account finds it missing | a store that holds a value that logs in nowhere. Nobody is locked out | draws and delivers a new password, and creates the account |
 | the create, after the delivery, and a read of the account finds it | the account, with its owner holding its password: the create took effect. The token is handed over and the record written | grants the roles, and does not touch the password |
 | the create, after the delivery, and the account cannot be read: the session is gone, the read fails, or the run was interrupted once the statement was out | an account that may exist with the delivered password. The token is handed over and the record written, the result is `outcome_unknown`, and its hint names `account reset-password` | creates the account if it is missing; if it exists, grants its roles and does not touch the password |
@@ -508,7 +508,7 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1, §7.2 and §7.3 are built, for application and personal accounts.
+§7.1 to §7.4 are built, for application and personal accounts.
 Everything else below is specified and not built.
 What a product's server does
 that this project has not measured carries a marker naming its entry in
@@ -939,15 +939,23 @@ creates a database user for the login in each database the entry names
 (`../design/02-mssql-privileges.md` §6.2, invariant 15):
 
 ```sql
-CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED
+CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED, CHECK_POLICY = ON, CHECK_EXPIRATION = OFF, DEFAULT_DATABASE = [acme]
 CREATE USER [acme_app] FOR LOGIN [acme_app]
 ```
 
 Each statement is a batch of its own, never inside `EXEC`. The server takes a
-`CREATE LOGIN` with a value the driver computed (`11_hash_version_probe.py`,
-HV3). What a server audit keeps of the create's text is not measured; for
-`ALTER LOGIN … HASHED` the audit's `BATCH_COMPLETED_GROUP` keeps the last half
-of the value's hex digits (unverified: uc4-mssql-create-text).
+`CREATE LOGIN` with a value the driver computed, of the version the session
+reads (`18_user_apply_probe.py`, CT1). A `0x0300` value is refused on 2019,
+`15021` (`11_hash_version_probe.py`, HV5). Unlike `ALTER LOGIN`, the
+create takes the value with `CHECK_POLICY` on, by default or by name, and
+the login then has the policy on and expiration off (CT0, #1791). The
+server keeps the create as it keeps `ALTER LOGIN … HASHED`: the value, never
+the password. A server audit's
+`BATCH_COMPLETED_GROUP` keeps the last half of the value's hex digits, also
+for a create that fails (`../design/02-mssql-privileges.md` §6.1, CT1 and
+CT3). A login that exists is refused, `15025`. The same run-as login may
+turn `CHECK_POLICY` and `CHECK_EXPIRATION` on after a create with the policy
+off, and the password still logs in (CT4, CT5).
 
 A login that already exists may lack a user in a database the entry names,
 such as after a run where one `CREATE USER` failed. The plan then has a
@@ -962,6 +970,73 @@ guardrail 9 refuses a login with administrative grants as a managed account
 policy with `account.profile` is refused by the absent `profile_management`
 capability, exit 5.
 
+The maintainer decided this and the rules up to *In effect at logon* in
+[#1790](../decisions/log.md#1790). `mssql.databases` is required where
+`roles` is set. Without it, a login gets no database user. A listed
+database that is not `ONLINE`, is read-only, is not `MULTI_USER`, or whose
+replica is not the primary, readable or not, refuses the target at plan
+time, exit 5.
+
+**Names and case.** The server's collation decides how logins compare, and
+each database's collation how its users and roles compare. The tool matches
+as on PostgreSQL and MySQL (§7.2, §7.3). A declared role is matched by
+`upper()`, and each statement names it in the server's spelling. A declared
+role that matches two roles, possible only under a case-sensitive collation,
+is refused at plan time, exit 5, and the message names both. So is a login
+that holds two roles whose names differ only in case, in one database, as on
+the other products. The login is created as the config writes it.
+
+**The policy flags.** `CHECK_POLICY` and `CHECK_EXPIRATION` are a declared
+attribute, by default policy on and expiration off, as `CREATE LOGIN` sets
+them. The create sends the declared flags in its own statement, which the
+server takes with a `HASHED` value (`18_user_apply_probe.py`, CT0), so a new
+login never has the policy off. On a login that exists they are compared on
+every run, as any attribute (§4), and a difference is an `attribute` step.
+That holds for a login whose entry sets neither flag: its flags are compared
+with the defaults, so a login a DBA gave `CHECK_EXPIRATION = ON` by hand is
+turned back to off unless the config declares it on. The plan leaves a
+login's flags alone while UC-1's `policy_flags` record, or UC-2's record of
+the flags, is held for it: a rotation or a reset turned the policy off on
+purpose, and will set the flags back itself. It leaves them alone, too, on a
+login with `MUST_CHANGE` pending after UC-2's seen reset, and reports it
+without refusing it.
+
+**An existing database user.** A user mapped to the login by SID counts as
+the login's user, whatever its name. A user of the login's name with another
+SID, orphaned or another login's, refuses that database at plan time, exit
+5, and the message names it.
+
+**Default database and schema.** The create sets `DEFAULT_DATABASE` to the
+first database in `mssql.databases`, and each `create user` makes `dbo` the
+user's default schema. Neither is compared afterwards. Without
+`mssql.databases`, the create sends no `DEFAULT_DATABASE`, and the login's
+default is the server's, `master`.
+
+**Direct privileges.** The permissions granted to the user in each listed
+database, except `CONNECT`. They are reported, and never changed.
+Server-level permissions are guardrail 9's (`../design/02-mssql-privileges.md`
+§5).
+
+**Availability Groups.** Each replica gives a new login its own SID, so after
+a failover a database user created on the primary maps to no login. A
+`create user` in a database that is in an Availability Group is refused at
+plan time, exit 5. A create that matches the SID on every replica is its own
+issue.
+
+**The roles guardrail check 4 refuses.** `db_owner`, `db_securityadmin`,
+`db_accessadmin`, and any role that holds `CONTROL`, `ALTER ANY USER`,
+`ALTER ANY ROLE`, `ALTER ANY APPLICATION ROLE` or `IMPERSONATE` in its
+database, held directly or through another role. The check counts effective
+permissions, implied ones included, so a role that holds `ALTER` or
+`CONTROL` on the database is refused too. Each lets its holder manage other
+users in the database.
+
+**A fixed role.** Another fixed role, such as `db_datareader`, may be
+declared. Only a member of `db_owner` can add to a fixed role or drop from
+one (`18_user_apply_probe.py`, RA8). So where the run-as login is not a
+member of `db_owner` in that database, the plan refuses the target, exit 5,
+and the message names `db_owner`.
+
 **In effect at logon.** A database role's membership is in effect as soon as
 it is granted. There is no default-role step.
 
@@ -969,10 +1044,17 @@ it is granted. There is no default-role step.
 as `db_datareader` and `db_owner`. A fixed role that was granted by hand is
 reported.
 
-**The run-as login** needs `ALTER ANY LOGIN` to create the login, and in each
-database the right to create a user and to add a member to each declared role.
-Which permissions those are, and how a session that lands in `master` reaches
-another database, is not measured (unverified: uc4-mssql-run-as-grants).
+**The run-as login** needs `ALTER ANY LOGIN` to create the login, and to
+change the policy flags of one that exists. In each
+database it needs a user, `ALTER ANY USER` to create the account's user, and,
+for each declared role, `ALTER` on the role or `ALTER ANY ROLE`, to add a
+member or drop one. A fixed role, such as `db_datareader`, needs membership
+of `db_owner` instead. The session starts in the run-as login's default
+database, and reaches each database with `USE` as a batch of its own. The
+server answers a role the login may not change and a role that does not
+exist alike, `15151`, and takes the add of a member already in a role, so a
+run reads the roles again (`../design/02-mssql-privileges.md` §9,
+`18_user_apply_probe.py`, RA1 to RA8, #1791).
 
 ---
 

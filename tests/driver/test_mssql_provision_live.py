@@ -10,6 +10,7 @@ session. Everything this file makes starts `w2_` and is dropped after.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -18,8 +19,8 @@ pytest.importorskip("pyodbc")
 session_module = pytest.importorskip("sopuli.driver.mssql.session")
 
 from sopuli.config.model import ExpandedTarget, Target, TargetMssql  # noqa: E402
-from sopuli.driver.protocol import Credential  # noqa: E402
-from sopuli.provision import Desired, RoleGrantState  # noqa: E402
+from sopuli.driver.protocol import Credential, DriverError  # noqa: E402
+from sopuli.provision import Action, ActionKind, Desired, RoleGrantState  # noqa: E402
 from sopuli.secrets import Secret  # noqa: E402
 
 DB = "w2_acme_up_db"
@@ -100,7 +101,7 @@ def made(live_mssql: Any) -> Iterator[Any]:
         _drop(live_mssql)
 
 
-def _session(live_mssql: Any, login: str = RUN_AS) -> Any:
+def _session(live_mssql: Any, login: str = RUN_AS, password: str = PASSWORD) -> Any:
     target = ExpandedTarget(
         target=Target(
             name="tier1-mssql",
@@ -110,7 +111,7 @@ def _session(live_mssql: Any, login: str = RUN_AS) -> Any:
         )
     )
     driver = session_module.MssqlDriver(correlation_id="tier1")
-    return driver.connect(target, Credential(login, Secret(PASSWORD)))
+    return driver.connect(target, Credential(login, Secret(password)))
 
 
 def _desired(roles: frozenset[str] = frozenset()) -> Desired:
@@ -225,3 +226,101 @@ def test_a_login_with_no_user_in_the_database_is_named_not_refused_by_the_server
 def test_a_sysadmin_login_enters_as_dbo_and_lacks_nothing(made: Any) -> None:
     found = _check(made, ADMIN, create=NEW, roles=frozenset({f"{DB}.DB_DATAREADER".upper()}))
     assert found == ()
+
+
+# ------------------------------------------------------------------ apply ---
+
+NEW_PASSWORD = "W2-new-pw1-Acme"
+
+
+def _flags(live_mssql: Any, login: str) -> tuple[int, int, str]:
+    connection = live_mssql.connect()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            "SELECT is_policy_checked, is_expiration_checked, default_database_name "
+            "FROM sys.sql_logins WHERE name = ?",
+            login,
+        )
+        policy, expiration, database = cursor.fetchone()
+        return int(policy), int(expiration), str(database)
+    finally:
+        connection.close()
+
+
+def _step(session: Any, kind: ActionKind, subject: str) -> bool:
+    return bool(session.apply_action(NEW, Action(kind, subject, None), _desired()))
+
+
+def test_a_login_is_created_given_a_user_and_a_role_and_converges(made: Any) -> None:
+    """Each step reads the server first, so a second run sends nothing."""
+    role = f"{DB}.ACME_APP_ROLE"
+    session = _session(made)
+    try:
+        session.create_account(NEW, Secret(NEW_PASSWORD), _desired())
+        assert _step(session, ActionKind.CREATE_USER, DB)
+        assert _step(session, ActionKind.GRANT, role)
+        observed = session.observe_account(NEW, (DB,))
+        assert not _step(session, ActionKind.CREATE_USER, DB)
+        assert session._read(lambda cursor: cursor.execute("SELECT DB_NAME()").fetchone()[0]) == (
+            "master"
+        )
+    finally:
+        session.close()
+    assert observed.users == frozenset({DB.upper()})
+    assert observed.roles == (RoleGrantState(f"{DB}.acme_app_role", True),)
+    assert _flags(made, NEW) == (1, 0, DB)
+    # The value the client computed logs in, with the policy on (CT0).
+    _session(made, NEW, NEW_PASSWORD).close()
+
+
+def test_a_revoke_drops_the_role_once(made: Any) -> None:
+    session = _session(made)
+    try:
+        session.create_account(NEW, Secret(NEW_PASSWORD), _desired())
+        _step(session, ActionKind.CREATE_USER, DB)
+        _step(session, ActionKind.GRANT, f"{DB}.ACME_APP_ROLE")
+        assert _step(session, ActionKind.REVOKE, f"{DB}.acme_app_role")
+        assert not _step(session, ActionKind.REVOKE, f"{DB}.acme_app_role")
+        assert session.observe_account(NEW, (DB,)).roles == ()
+    finally:
+        session.close()
+
+
+def test_a_create_without_databases_leaves_master_the_default(made: Any) -> None:
+    session = _session(made)
+    try:
+        session.create_account(
+            NEW, Secret(NEW_PASSWORD), replace(_desired(), databases=(), check_expiration=True)
+        )
+    finally:
+        session.close()
+    assert _flags(made, NEW) == (1, 1, "master")
+
+
+def test_a_login_that_exists_is_refused_with_the_value_left_out(made: Any) -> None:
+    session = _session(made)
+    try:
+        with pytest.raises(DriverError) as raised:
+            session.create_account(ACCOUNT, Secret(NEW_PASSWORD), _desired())
+    finally:
+        session.close()
+    assert raised.value.code == "15025"
+    assert raised.value.password_sent
+    assert "0x" not in str(raised.value)
+    assert "run `user apply` again" in (raised.value.hint or "")
+
+
+def test_a_fixed_role_without_db_owner_is_answered_15151_with_its_hint(made: Any) -> None:
+    session = _session(made)
+    try:
+        session.create_account(NEW, Secret(NEW_PASSWORD), _desired())
+        _step(session, ActionKind.CREATE_USER, DB)
+        with pytest.raises(DriverError) as raised:
+            _step(session, ActionKind.GRANT, f"{DB}.DB_DATAREADER")
+        start = session._read(lambda cursor: cursor.execute("SELECT DB_NAME()").fetchone()[0])
+    finally:
+        session.close()
+    assert raised.value.code == "15151"
+    assert "db_owner" in (raised.value.hint or "")
+    assert start == "master"

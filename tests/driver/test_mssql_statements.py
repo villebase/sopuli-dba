@@ -8,6 +8,7 @@ from sopuli.driver.mssql.password import SHA512, password_value
 from sopuli.driver.mssql.statements import (
     MAX_NAME_CHARACTERS,
     LoginNameError,
+    create_login,
     quoted_name,
     restore_policy,
     set_password_value,
@@ -68,6 +69,35 @@ def test_the_change_sends_the_value_and_turns_the_policy_off() -> None:
         f"ALTER LOGIN [acme_app] WITH PASSWORD = 0x{value.hex().upper()} HASHED, CHECK_POLICY = OFF"
     )
     assert "Acme-App-pw1" not in statement
+
+
+def test_the_create_sends_the_value_the_declared_flags_and_the_first_database() -> None:
+    """The create takes a value with the policy on (CT0, #1790 S-B)."""
+    value = password_value(Secret("Acme-App-pw1"), SHA512, salt=SALT)
+
+    statement = create_login(
+        "acme_app", value, policy=True, expiration=False, default_database="acme]db"
+    )
+
+    assert statement == (
+        f"CREATE LOGIN [acme_app] WITH PASSWORD = 0x{value.hex().upper()} HASHED, "
+        "CHECK_POLICY = ON, CHECK_EXPIRATION = OFF, DEFAULT_DATABASE = [acme]]db]"
+    )
+    assert "Acme-App-pw1" not in statement
+
+
+def test_the_create_without_a_database_leaves_the_default_to_the_server() -> None:
+    value = password_value(Secret("Acme-App-pw1"), SHA512, salt=SALT)
+
+    statement = create_login("acme_app", value, policy=True, expiration=True, default_database=None)
+
+    assert statement.endswith("CHECK_POLICY = ON, CHECK_EXPIRATION = ON")
+
+
+def test_the_create_refuses_expiration_without_the_policy() -> None:
+    value = password_value(Secret("Acme-App-pw1"), SHA512, salt=SALT)
+    with pytest.raises(ValueError, match="CHECK_EXPIRATION"):
+        create_login("acme_app", value, policy=False, expiration=True, default_database=None)
 
 
 def test_the_change_refuses_what_is_not_a_value() -> None:

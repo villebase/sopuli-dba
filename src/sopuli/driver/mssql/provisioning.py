@@ -1,12 +1,16 @@
-"""What `user apply` reads on SQL Server and checks at plan time (UC-4 §7.5).
-Tier 0.
+"""What `user apply` reads on SQL Server, checks at plan time and sends
+(UC-4 §7.5). Tier 0.
 
-Two jobs, each given a cursor so it runs in tier 0 against a fake one:
+Three jobs, each given a cursor so it runs in tier 0 against a fake one:
 
 * :func:`observe` reads one login into :class:`~sopuli.provision.Observed`,
   for the planner;
 * :func:`missing` names what the server lacks for the run. The command refuses
-  a target with anything missing at plan time, exit 5 (invariant 4).
+  a target with anything missing at plan time, exit 5 (invariant 4);
+* :func:`step` turns one planned step into the statements that run it, from
+  the server's state read again: its own ``USE``, then ``CREATE USER`` or
+  ``ALTER ROLE``. The create, which carries the password's value, is
+  :func:`~sopuli.driver.mssql.statements.create_login`.
 
 **One login, several databases.** A login has a part in each database
 ``mssql.databases`` lists: a database user, mapped to it by SID, whatever
@@ -38,8 +42,9 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from sopuli.driver.mssql.admin import bracketed
+from sopuli.driver.mssql.statements import quoted_name
 from sopuli.driver.protocol import Cursor
-from sopuli.provision import Desired, Observed, RoleGrantState
+from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
 
 #: The roles guardrail check 4 refuses by name (#1790, S-H): each lets its
 #: holder manage other users in the database.
@@ -553,3 +558,96 @@ def _check4(cursor: Cursor, database: str, principal_id: int, role: str) -> str 
         if held:
             return f"holds {held[0]}{through}"
     return None
+
+
+class ChangedSinceReadError(Exception):
+    """The server changed after the plan read it, so a step cannot run as
+    planned. The message names what changed."""
+
+
+@dataclass(frozen=True)
+class Step:
+    """One planned step as the server's state now has it: the database whose
+    ``USE`` comes first, as the server spells it, and the statement."""
+
+    database: str
+    statement: str
+
+
+def use(database: str) -> str:
+    """``USE``, sent as a batch of its own (RA3)."""
+    return f"USE {bracketed(database)}"
+
+
+def create_user(user: str, login: str) -> str:
+    """The login's user, with ``dbo`` its default schema (#1790, S-E)."""
+    return (
+        f"CREATE USER {quoted_name(user)} FOR LOGIN {quoted_name(login)} "
+        "WITH DEFAULT_SCHEMA = [dbo]"
+    )
+
+
+def add_member(role: str, user: str) -> str:
+    return f"ALTER ROLE {bracketed(role)} ADD MEMBER {quoted_name(user)}"
+
+
+def drop_member(role: str, user: str) -> str:
+    return f"ALTER ROLE {bracketed(role)} DROP MEMBER {quoted_name(user)}"
+
+
+def step(cursor: Cursor, account: str, action: Action) -> Step | None:
+    """The statement that runs ``action`` for ``account``, read from the
+    server now, or ``None`` where its target state holds already.
+
+    The server's answer does not say what changed: it takes an add of a
+    member already in a role and a drop of one not in it, and answers a role
+    that does not exist as it answers one the run-as login may not change,
+    ``15151`` (RA3, RA4). So the state is read before each step:
+
+    * a ``create_user`` in a database where the login has a user by now
+      sends nothing;
+    * a ``grant`` names the declared role and the login's user, each as the
+      server spells it;
+    * a ``revoke`` names the role as the plan read it, and sends nothing
+      where the user is no longer a member of it.
+
+    Raises :class:`ChangedSinceReadError` for a login, database, role or user that is gone
+    or ambiguous since the plan.
+    """
+    logins = [(name, sid) for name, sid, role in _same_name(cursor, account) if not role]
+    if len(logins) != 1:
+        raise ChangedSinceReadError(
+            f"login {account}: not found, or more than one login matches it"
+        )
+    ((login, sid),) = logins
+    if action.kind is ActionKind.CREATE_USER:
+        listed, role = action.subject, ""
+    elif action.kind in (ActionKind.GRANT, ActionKind.REVOKE):
+        listed, role = split_key(action.subject)
+    else:
+        raise ValueError(f"no SQL Server statement for the action {action}")
+    found = _databases(cursor, listed)
+    if len(found) != 1:
+        raise ChangedSinceReadError(
+            f"database {listed}: not found, or more than one database matches it"
+        )
+    database = found[0].name
+    user = _user(cursor, database, sid)
+    if action.kind is ActionKind.CREATE_USER:
+        return None if user is not None else Step(database, create_user(login, login))
+    if user is None:
+        if action.kind is ActionKind.REVOKE:
+            return None
+        raise ChangedSinceReadError(f"database {database}: login {login} has no user there")
+    user_id, user_name = user
+    if action.kind is ActionKind.REVOKE:
+        cursor.execute(held_query(database), (user_id,))
+        held = [_text(n) for _, n in cursor.fetchall()]
+        return Step(database, drop_member(role, user_name)) if role in held else None
+    cursor.execute(role_query(database), (role,))
+    roles = [_text(n) for _, n, _ in cursor.fetchall()]
+    if len(roles) != 1:
+        raise ChangedSinceReadError(
+            f"role {action.subject}: not found, or more than one role matches it"
+        )
+    return Step(database, add_member(roles[0], user_name))

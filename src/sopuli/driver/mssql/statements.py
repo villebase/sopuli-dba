@@ -97,6 +97,31 @@ def restore_policy(login: str, *, policy: bool, expiration: bool) -> str:
     )
 
 
+def create_login(
+    login: str,
+    value: bytes,
+    *,
+    policy: bool,
+    expiration: bool,
+    default_database: str | None,
+) -> str:
+    """`user apply`'s create (UC-4 §7.5): the value, as a hex literal, and
+    the declared flags in the same statement. Unlike ``ALTER LOGIN``, the
+    create takes a value with ``CHECK_POLICY`` on, so a new login never has
+    the policy off (``02-mssql-privileges.md`` §9, CT0). Without a
+    ``default_database`` the login's default is the server's, ``master``.
+    """
+    if expiration and not policy:
+        raise ValueError("CHECK_EXPIRATION is on only with CHECK_POLICY on")
+    text = (
+        f"CREATE LOGIN {quoted_name(login)} WITH PASSWORD = {hex_literal(value)} HASHED, "
+        f"CHECK_POLICY = {_on(policy)}, CHECK_EXPIRATION = {_on(expiration)}"
+    )
+    if default_database is not None:
+        text += f", DEFAULT_DATABASE = [{default_database.replace(']', ']]')}]"
+    return text
+
+
 def disable(login: str) -> str:
     """`account suspend`'s statement: the lock a person sets, which a reset
     refuses (H4, #1554). It carries no password (LK1)."""

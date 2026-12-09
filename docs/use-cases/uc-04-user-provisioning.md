@@ -39,7 +39,7 @@ The parts are these:
 | SQL Server: what the server keeps of the create, and what the run-as login needs | measured (#1791) |
 | The planner for roles in several databases, and the `create user` step | built, in run schema 1.117 (#1792) |
 | The SQL Server reads and plan-time checks | built (#1793) |
-| The SQL Server statements | not built (#1793) |
+| The SQL Server statements | built (#1793) |
 | `user apply` for application accounts on SQL Server | not built (#1794) |
 | `user apply` for personal accounts on SQL Server | not built (#1795) |
 
@@ -941,10 +941,14 @@ creates a database user for the login in each database the entry names
 
 ```sql
 CREATE LOGIN [acme_app] WITH PASSWORD = 0x… HASHED, CHECK_POLICY = ON, CHECK_EXPIRATION = OFF, DEFAULT_DATABASE = [acme]
-CREATE USER [acme_app] FOR LOGIN [acme_app]
+CREATE USER [acme_app] FOR LOGIN [acme_app] WITH DEFAULT_SCHEMA = [dbo]
 ```
 
-Each statement is a batch of its own, never inside `EXEC`. The server takes a
+Each statement is a batch of its own, never inside `EXEC`. Each step in a
+database reads the server again before it sends anything: a `create user`
+where the login has a user by now, and a `revoke` of a role the user no
+longer holds, send nothing. After a step's `USE`, a second `USE` returns
+the session to the database it started in. The server takes a
 `CREATE LOGIN` with a value the driver computed, of the version the session
 reads (`18_user_apply_probe.py`, CT1). A `0x0300` value is refused on 2019,
 `15021` (`11_hash_version_probe.py`, HV5). Unlike `ALTER LOGIN`, the

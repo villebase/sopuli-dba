@@ -140,7 +140,7 @@ from sopuli.exit_codes import ExitCode
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
 from sopuli.policy_flags import PolicyFlags
-from sopuli.provision import Desired, Observed
+from sopuli.provision import Action, Desired, Observed
 from sopuli.secrets import Secret
 
 LOG = logger("mssql")
@@ -163,6 +163,36 @@ def scrub_value(message: str) -> str:
     """``message`` with every password value in it replaced by
     :data:`VALUE_REMOVED`, for a statement that carries one (#786)."""
     return _VALUE.sub(VALUE_REMOVED, message)
+
+
+_AFTER_THE_PLAN = "after the plan read the server; run `user apply` again"
+
+#: `user apply`'s hints, by the server's answer (``02-mssql-privileges.md``
+#: §9, RA1 to RA8). The plan-time check reads each right and each name, so
+#: each of these means the server changed after it.
+_USER_APPLY_HINTS = {
+    str(server_errors.ALREADY_EXISTS): f"a login of that name was made {_AFTER_THE_PLAN}",
+    "15023": f"a user of that name was made in the database {_AFTER_THE_PLAN}",
+    "15063": f"the login was given a user in the database {_AFTER_THE_PLAN}",
+    str(server_errors.NO_LOGIN_PERMISSION): (
+        f"the run-as login lost a right UC-4 section 7.5 names {_AFTER_THE_PLAN}"
+    ),
+    str(server_errors.DATABASE_DENIED): (
+        f"the run-as login lost its user in the database {_AFTER_THE_PLAN}"
+    ),
+    str(server_errors.CANNOT_ALTER_LOGIN): (
+        "the server answers a role that does not exist and one the run-as login may not "
+        "change alike: the role was dropped, or the run-as login lost ALTER on it, or, "
+        f"for a fixed role, its membership of db_owner, {_AFTER_THE_PLAN}"
+    ),
+}
+
+
+def _hint_user_apply(failure: DriverError) -> None:
+    """Give ``failure`` `user apply`'s hint for its code, where there is one."""
+    hint = _USER_APPLY_HINTS.get(failure.code or "")
+    if hint is not None:
+        failure.hint = hint
 
 
 #: The server's answers to a login, by number (§7). ``18470`` (disabled) and
@@ -1048,6 +1078,93 @@ class MssqlSession(StatementRunning, ClosesConnection):
                 tablespaces=tablespaces,
             )
         )
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        """``CREATE LOGIN … WITH PASSWORD = 0x… HASHED``, the name as the
+        config writes it, the value computed here at :meth:`hash_version`'s
+        version (invariant 15), and the declared flags in the same statement
+        (#1790, S-B). ``DEFAULT_DATABASE`` is the first of
+        ``mssql.databases``; without one the create sends none, and the
+        login's default is ``master``. A batch of its own, never inside
+        ``EXEC``.
+
+        Refused before anything is sent, with ``password_sent`` left
+        ``False``: a password :func:`~sopuli.driver.mssql.password.admit`
+        refuses and a read-only session. Once the statement is handed over, a
+        failure has ``password_sent`` set, as :meth:`set_password`'s has, and
+        its message carries no value. The users and roles are steps of their
+        own (:meth:`apply_action`).
+        """
+        require_read_write(
+            self.scope(), target=self.target.name, hint="a create is a write to master"
+        )
+        statement = statements.create_login(
+            account,
+            password_value(secret, self.hash_version()),
+            policy=desired.check_policy,
+            expiration=desired.check_expiration,
+            default_database=desired.databases[0] if desired.databases else None,
+        )
+        with self._cursor() as cursor:
+            try:
+                cursor.execute(statement)
+            except pyodbc.Error as error:
+                failure = from_error(error, scrub=scrub_value).as_error()
+                failure.password_sent = True
+                _hint_user_apply(failure)
+                raise failure from None
+        LOG.debug("%s: created the login %s", self.target.name, account)
+
+    def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
+        """Run one planned ``create_user``, ``grant`` or ``revoke``; ``True``
+        if a statement went.
+
+        The step is read from the server again
+        (:func:`~sopuli.driver.mssql.provisioning.step`), since its answer to
+        ``ALTER ROLE`` does not say what changed. ``USE`` reaches the
+        database, as a batch of its own, and a second ``USE`` returns the
+        session to the database it was in, so a later read sees the server
+        as before (RA3). ``desired`` is not read: a login has no default-role
+        step, and its flags are #1794's ``attribute`` step.
+        """
+        del desired
+        require_read_write(
+            self.scope(), target=self.target.name, hint="a database user or role is a write"
+        )
+        try:
+            planned = self._read(lambda cursor: provisioning.step(cursor, account, action))
+        except provisioning.ChangedSinceReadError as changed:
+            raise DriverError(
+                f'target "{self.target.name}": {changed}',
+                hint="it changed after the plan read it; run `user apply` again",
+            ) from None
+        if planned is None:
+            return False
+        with self._cursor() as cursor:
+            try:
+                cursor.execute("SELECT DB_NAME()")
+                (start,) = cursor.fetchone()
+                cursor.execute(provisioning.use(planned.database))
+            except pyodbc.Error as error:
+                failure = from_error(error).as_error()
+                _hint_user_apply(failure)
+                raise failure from None
+            try:
+                cursor.execute(planned.statement)
+            except pyodbc.Error as error:
+                failure = from_error(error).as_error()
+                _hint_user_apply(failure)
+                # The step's own error is the one to report; a failed return
+                # to the first database would only hide it.
+                with suppress(pyodbc.Error):
+                    cursor.execute(provisioning.use(start))
+                raise failure from None
+            try:
+                cursor.execute(provisioning.use(start))
+            except pyodbc.Error as error:
+                raise from_error(error).as_error() from None
+        LOG.debug("%s: %s", self.target.name, planned.statement)
+        return True
 
     def resolve_profile(self, profile: str) -> NoReturn:
         """Refused by capability: SQL Server has no profiles, so a `profile:`

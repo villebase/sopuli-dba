@@ -1056,7 +1056,10 @@ class MariadbSession(StatementRunning, ClosesConnection):
         if desired.plugin not in password_module.VALUES:
             raise DriverError(
                 f'account "{account}" on target "{self.target.name}": no plugin to create it with',
-                hint="name it in the entry's `mariadb.plugin`: mysql_native_password or ed25519",
+                hint=(
+                    "name it in an `applications:` entry's `mariadb.plugin`: "
+                    "mysql_native_password or ed25519"
+                ),
             )
         if not self._run_as_rights().create_user:
             raise UnsupportedCapabilityError(

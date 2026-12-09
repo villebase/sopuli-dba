@@ -50,7 +50,7 @@ from sopuli.config.secret_refs import parse_secret_ref
 #: It is deliberately *not* the full set of application keys, and the reason is
 #: a name collision rather than a decision: `targets:` at the top level is the
 #: estate's explicit target list, so it cannot also mean an application's target
-#: selector. `vault:`, `oracle:` and `name:` are absent for the same
+#: selector. `vault:`, `oracle:`, `mariadb:` and `name:` are absent for the same
 #: one-file-one-meaning reason. An inline application therefore applies to all
 #: targets, which is the documented default anyway; needing any of those keys is
 #: the point at which a file moves to the `applications:` form.

@@ -310,7 +310,10 @@ def _create_problems(
             "characters, the longest MariaDB keeps"
         )
     if plugin is None:
-        problems.append(f"account {create}: no `mariadb.plugin` names its plugin (UC-4 §7.4)")
+        problems.append(
+            f"account {create}: no `mariadb.plugin` names its plugin, a key only an "
+            "`applications:` entry takes (UC-4 §7.4)"
+        )
     elif plugin not in SHAPES:
         problems.append(f"account {create}: user apply creates no account with {plugin}")
     elif not _plugin_active(cursor, plugin):

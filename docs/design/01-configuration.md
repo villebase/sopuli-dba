@@ -52,8 +52,8 @@ consequences.
 The inline form is exactly sugar for a single unnamed application entry —
 everything below applies to both, with one boundary worth knowing:
 
-**The inline form carries only those five keys.** `targets`, `vault`, `oracle`
-and `name` are available only inside `applications:`, because at the top level
+**The inline form carries only those five keys.** `targets`, `vault`, `oracle`,
+`mariadb` and `name` are available only inside `applications:`, because at the top level
 `targets:` already means the estate's explicit target list and cannot also mean
 one application's target selector. An inline application therefore applies to
 all targets, which is the documented default anyway; needing any of those keys
@@ -978,10 +978,8 @@ kinds of entry, and on MariaDB targets for an application entry. On MySQL a role
 `role:` rule's is. A MariaDB role has no host, so it is named alone, and one
 written with an `@` is refused when the file loads (UC-4 §7.4). On a SQL
 Server target they are refused when the file loads, and so is a personal
-entry's `roles` on a MariaDB target, and an override's `roles` that matches
-such a target: role names are compared by `upper()`, and those builds have no
-rule yet for two names that differ only in case (PostgreSQL's is UC-4 §7.2,
-MySQL's §7.3, MariaDB's §7.4). A product's keys load once its `user apply` is built. An override may not set
+entry's `roles` on a MariaDB target, because `user apply` is not built there
+for those entries yet. A product's keys load once its `user apply` is built. An override may not set
 `roles: []`, because the entry's `roles_exact` would then revoke every role.
 The inline form takes `roles` and `roles_exact` at the top level.
 `config validate` does not check that a role or a tablespace exists: `user apply`

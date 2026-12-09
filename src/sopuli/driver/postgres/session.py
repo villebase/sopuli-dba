@@ -563,6 +563,8 @@ class PostgresSession(ClosesConnection):
         create: str | None = None,
         account: str | None = None,
         declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
     ) -> tuple[str, ...]:
         """What this cluster lacks for the run
         (:func:`~sopuli.driver.postgres.provisioning.missing`).
@@ -573,7 +575,7 @@ class PostgresSession(ClosesConnection):
         is the account. ``account`` is the existing account, which a group
         role's members refuse. ``declared`` is ignored: a role name has no
         host part."""
-        del declared
+        del declared, desired, sets_default
         createrole = self.scope().supports(ACCOUNT_CREATION)
         with self._cursor() as cursor:
             return provisioning.missing(

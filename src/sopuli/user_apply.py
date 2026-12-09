@@ -322,10 +322,12 @@ def desired_for(config: Config, binding: Binding) -> Desired:
     """
     roles, exact = declared_roles(config, binding.account, binding.target)
     oracle = OracleOptions()
+    plugin = None
     for application in config.applications:
         named = {account.upper() for account in application.accounts}
         if application.name == binding.application and binding.account.upper() in named:
             oracle = application.oracle
+            plugin = application.mariadb.plugin
             break
     return Desired(
         roles=roles,
@@ -334,6 +336,7 @@ def desired_for(config: Config, binding: Binding) -> Desired:
         default_tablespace=oracle.default_tablespace,
         temporary_tablespace=oracle.temporary_tablespace,
         quotas=oracle.quota,
+        plugin=plugin,
     )
 
 
@@ -342,9 +345,9 @@ def desired_for_rule(
 ) -> Desired:
     """What one `personal_accounts:` entry declares for an account it admits.
 
-    The roles and the Oracle attributes are the entry's. The profile is its
-    policy's ``account.profile``, the entry's ``policy:`` or
-    ``defaults.policy`` (UC-4 §3).
+    The roles, the Oracle attributes and the MariaDB plugin are the entry's.
+    The profile is its policy's ``account.profile``, the entry's ``policy:``
+    or ``defaults.policy`` (UC-4 §3).
     """
     binding = Binding(account=account, target=target, policy=rule.policy)
     return Desired(
@@ -354,6 +357,7 @@ def desired_for_rule(
         default_tablespace=rule.oracle.default_tablespace,
         temporary_tablespace=rule.oracle.temporary_tablespace,
         quotas=rule.oracle.quota,
+        plugin=rule.mariadb.plugin,
     )
 
 
@@ -647,7 +651,7 @@ def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, s
 #: ``check_provisionable``: on PostgreSQL `CREATEROLE`, which a grant and a
 #: revoke need too (UC-4 §7.2), and on MySQL `CREATE USER` (§7.3). Elsewhere
 #: it is Oracle's `CREATE USER`, named here from the scope.
-_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql", "mysql"})
+_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql", "mysql", "mariadb"})
 
 #: The right ``account_alteration`` stands for, where it is not Oracle's
 #: `ALTER USER`: on MySQL, `SET DEFAULT ROLE` on another account needs
@@ -657,6 +661,11 @@ _ALTER_RIGHT = {"mysql": "CREATE USER"}
 #: Products whose driver names that right itself for an account that gets a
 #: grant, since every grant is followed by the default-role step.
 _DRIVER_NAMES_ALTER_RIGHT = frozenset({"mysql"})
+
+#: Products whose driver names that right itself for every step that needs
+#: it: on MariaDB, `UPDATE` on the `mysql` schema, for `SET DEFAULT ROLE`
+#: (UC-4 §7.4, #1786).
+_DRIVER_NAMES_EVERY_ALTER_RIGHT = frozenset({"mariadb"})
 
 
 def _lacks(
@@ -704,6 +713,8 @@ def _lacks(
             create=account if creates else None,
             account=account if exists else None,
             declared=declared,
+            desired=desired,
+            sets_default=any(a.kind is ActionKind.DEFAULT_ROLE for a in actions),
         )
     )
     scope = session.scope()
@@ -726,7 +737,9 @@ def _lacks(
     alters = any(a.kind in (ActionKind.DEFAULT_ROLE, ActionKind.ATTRIBUTE) for a in actions)
     # On MySQL the right is CREATE USER, which the driver names already where
     # the account gets a grant (UC-4 §7.3).
-    named_by_driver = target_type in _DRIVER_NAMES_ALTER_RIGHT and bool(grants)
+    named_by_driver = target_type in _DRIVER_NAMES_EVERY_ALTER_RIGHT or (
+        target_type in _DRIVER_NAMES_ALTER_RIGHT and bool(grants)
+    )
     if exists and alters and not named_by_driver and not scope.supports(ACCOUNT_ALTERATION):
         lacking.append(f"privilege {_ALTER_RIGHT.get(target_type or '', 'ALTER USER')}")
     if actions and scope.read_write is False:
@@ -851,8 +864,9 @@ _EXISTS, _ABSENT, _UNKNOWN = "exists", "absent", "unknown"
 #: Oracle's. PostgreSQL's driver categorizes a lost or ended session, class
 #: ``08`` and ``57P``, as ``connectivity``, which :func:`_settle` reads first.
 #: A cancelled statement there, ``57014``, leaves a session that can read.
-#: MySQL's driver categorizes a server gone or a connection lost, ``2006``
-#: and ``2013``, as ``connectivity`` too (`driver/mysql_family/errors.py`).
+#: MySQL's and MariaDB's drivers categorize a server gone or a connection
+#: lost, ``2006`` and ``2013``, as ``connectivity`` too
+#: (`driver/mysql_family/errors.py`).
 _SESSION_LOST = frozenset(
     {"ORA-03113", "ORA-03114", "ORA-03135", "ORA-00028", "ORA-01013", "DPY-4011", "DPI-1080"}
 )
@@ -860,12 +874,14 @@ _SESSION_LOST = frozenset(
 #: Each product's answer to a create whose name another account or role has:
 #: ORA-01920 to Oracle's `CREATE USER` (`driver/oracle/errors.py`), and
 #: ``42710``, ``duplicate_object``, to PostgreSQL's `CREATE ROLE`
-#: (`driver/postgres/errors.py`), and ``1396`` to MySQL's `CREATE USER`
-#: (`driver/mysql_family/errors.py`, measured in #1774).
+#: (`driver/postgres/errors.py`), and ``1396`` to MySQL's and MariaDB's
+#: `CREATE USER` (`driver/mysql_family/errors.py`, measured in #1774 and
+#: #1786).
 NAME_CONFLICT = {
     "oracle": "ORA-01920",
     "postgresql": DUPLICATE_OBJECT,
     "mysql": str(CANNOT_USER),
+    "mariadb": str(CANNOT_USER),
 }
 
 
@@ -877,13 +893,14 @@ def created_name(account: str, product: str) -> str:
     :func:`~sopuli.driver.postgres.roles.ascii_lower`. On MySQL the user part
     as typed (#1773) and the host in lower case, as the server stores it
     (measured on 8.4.13: ``MyHost.Example.COM`` is kept as
-    ``myhost.example.com``), which is the name a later reset reads. As typed on
+    ``myhost.example.com``), which is the name a later reset reads. The same on
+    MariaDB, which keeps the host in lower case too (#1786, UA5). As typed on
     any other product."""
     if product == "oracle":
         return account.upper()
     if product == "postgresql":
         return ascii_lower(account)
-    if product == "mysql" and (split := mysql_account(account)) is not None:
+    if product in ("mysql", "mariadb") and (split := mysql_account(account)) is not None:
         user, host = split
         return f"{user}@{fold_mysql_host(host)}"
     return account
@@ -1080,7 +1097,7 @@ def _apply_account(
                 # PostgreSQL every role of the name is the account (#1759).
                 # On MySQL a role is an account, and the read finds it; a
                 # `1396` where no account exists is settled by the read
-                # below too.
+                # below too, on MariaDB as on MySQL.
                 with contextlib.suppress(Exception):
                     beaten = bool(session.observe_account(account).exists)
             settled = (

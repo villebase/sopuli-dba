@@ -50,7 +50,13 @@ import pymysql
 from sopuli.config.model import ExpandedTarget, Runtime
 from sopuli.driver.clusters import Identity
 from sopuli.driver.grants import SYSTEM, GrantSurvey
-from sopuli.driver.mariadb import account_state, global_privileges, roles, verification
+from sopuli.driver.mariadb import (
+    account_state,
+    global_privileges,
+    provisioning,
+    roles,
+    verification,
+)
 from sopuli.driver.mariadb import accounts as accounts_module
 from sopuli.driver.mariadb import password as password_module
 from sopuli.driver.mariadb import privilege_survey as privilege_module
@@ -61,6 +67,7 @@ from sopuli.driver.mariadb.errors import from_error
 from sopuli.driver.mariadb.global_privileges import GlobalPrivileges
 from sopuli.driver.mariadb.limits import LIMIT
 from sopuli.driver.mariadb.privileges import audit as privilege_audit
+from sopuli.driver.mariadb.provisioning import RunAsRights
 from sopuli.driver.mariadb.scope import observe, read_password_checks, require_read_write
 from sopuli.driver.mysql_family import account_statements
 from sopuli.driver.mysql_family import privilege_survey as privilege_rows
@@ -112,6 +119,7 @@ from sopuli.driver.registry import no_profiles_hint
 from sopuli.driver.survey import SurveyedAccount
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
+from sopuli.provision import Action, ActionKind, Desired, Observed, default_roles_after
 from sopuli.secrets import Secret
 from sopuli.sql.statement import Dialect
 
@@ -135,6 +143,27 @@ def _rollover_caveat(plugin: str) -> str | None:
 #: The hint for a `profile:` rule on a MariaDB server, the registry's, so
 #: `account list`'s refusal with no connection says the same (#1598).
 NO_PROFILES = no_profiles_hint("mariadb")
+
+RUN_AS_GRANT_HINT = (
+    "user apply reads the mysql.user view (with its default_role column), "
+    "mysql.roles_mapping and the grant tables as the run-as account, which lacks "
+    "SELECT on one of them. 02-mariadb-privileges.md section 1 says what it needs"
+)
+
+#: The hints a role statement of `user apply` gets in place of the shared
+#: ones, which other commands meet too (``19_user_apply_probe.py``, UA3, UA4,
+#: UA6).
+_USER_APPLY_HINTS = {
+    "1044": (
+        "SET DEFAULT ROLE for another account needs UPDATE on the mysql schema, which "
+        "the run-as account lacks (UC-4 section 7.4, #1786)"
+    ),
+    "1698": "the run-as account lacks ADMIN OPTION on the role",
+    "1959": (
+        "the role does not exist, or the account no longer holds it: the roles changed "
+        "after the plan read them. Run `user apply` again"
+    ),
+}
 
 MISSING_GRANT_HINT = (
     "the tool account lacks a grant of 02-mariadb-privileges.md section 2.1, which it "
@@ -300,6 +329,9 @@ class MariadbSession(StatementRunning, ClosesConnection):
     _session_user: str | None = field(default=None, init=False, repr=False)
     _account_states: AccountStates | None = field(default=None, init=False, repr=False)
     _global_privileges: GlobalPrivileges | None = field(default=None, init=False, repr=False)
+    #: The run-as session's rights for `user apply`, read on first use from
+    #: its own ``SHOW GRANTS`` (:func:`~sopuli.driver.mariadb.provisioning.run_as_rights`).
+    _rights: RunAsRights | None = field(default=None, init=False, repr=False)
     #: The password validation plugins that refuse the driver's value, read
     #: with the scope (#1310); ``None`` where that read failed.
     _password_checks: tuple[str, ...] | None = field(default=None, init=False, repr=False)
@@ -946,6 +978,187 @@ class MariadbSession(StatementRunning, ClosesConnection):
         if spelled is None:
             return ()
         return self._read_grants(lambda cursor: roles.members_of(cursor, spelled))
+
+    # ------------------------------------------------ UC-4's Provisioner ---
+
+    def _run_as(self, reader: Callable[[Any], T]) -> T:
+        """:meth:`_read`, with :data:`RUN_AS_GRANT_HINT` on a refused read."""
+        try:
+            return self._read(reader)
+        except DriverError as error:
+            if error.code in REFUSED_READ:
+                error.hint = RUN_AS_GRANT_HINT
+            raise
+
+    def _run_as_rights(self) -> RunAsRights:
+        """The session's own rights, read once: they do not change for the
+        life of a connection the run uses."""
+        if self._rights is None:
+            self._rights = self._read(provisioning.run_as_rights)
+        return self._rights
+
+    def observe_account(self, account: str) -> Observed:
+        """``account`` as `user apply` plans from it
+        (:func:`~sopuli.driver.mariadb.provisioning.observe`)."""
+        return self._run_as(lambda cursor: provisioning.observe(cursor, account))
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
+        account: str | None = None,
+        declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
+    ) -> tuple[str, ...]:
+        """What this server lacks for the run
+        (:func:`~sopuli.driver.mariadb.provisioning.missing`). ``profile`` is
+        ignored: the verb names a profile for every account, since MariaDB has
+        none. ``desired`` gives the declared roles and the plugin a create
+        names."""
+        del profile
+        rights = self._run_as_rights()
+        return self._run_as(
+            lambda cursor: provisioning.missing(
+                cursor,
+                roles=roles,
+                revokes=revokes,
+                tablespaces=tablespaces,
+                rights=rights,
+                target=self.target.name,
+                declared_roles=desired.roles if desired is not None else roles,
+                sets_default=sets_default,
+                plugin=desired.plugin if desired is not None else None,
+                create=create,
+                account=account,
+                declared=declared,
+            )
+        )
+
+    def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
+        """``CREATE USER … IDENTIFIED VIA <plugin> USING '<value>'``, the name as
+        the config writes it (#1785), the plugin the entry's and the value
+        computed here (invariant 15).
+
+        Refused before anything is sent, with ``password_sent`` left
+        ``False``: a password :func:`~sopuli.driver.mariadb.password.admit`
+        refuses, a read-only session, an entry with no plugin, and a session
+        without ``CREATE USER``. Once the statement is handed over, a failure
+        has ``password_sent`` set, as :meth:`set_password`'s has, and its
+        message carries no value.
+        """
+        password_module.admit(secret)
+        require_read_write(self.scope(), target=self.target.name)
+        if desired.plugin not in password_module.VALUES:
+            raise DriverError(
+                f'account "{account}" on target "{self.target.name}": no plugin to create it with',
+                hint=(
+                    "name it in the `applications:` or `personal_accounts:` entry's "
+                    "`mariadb.plugin`: mysql_native_password or ed25519"
+                ),
+            )
+        if not self._run_as_rights().create_user:
+            raise UnsupportedCapabilityError(
+                "account_creation",
+                target=self.target.name,
+                hint="the run-as account needs CREATE USER (UC-4 section 7.4)",
+            )
+        user, host = split(account)
+        statement = password_module.create_user(user, host, desired.plugin, secret)
+        try:
+            self._read(lambda cursor: cursor.execute(statement), scrub=password_module.scrub)
+        except DriverError as failure:
+            failure.password_sent = True
+            raise
+        LOG.debug(
+            "CREATE USER %s@%s <%s value> on %s", user, host, desired.plugin, self.target.name
+        )
+
+    def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
+        """Run one planned grant, revoke or default-role step; ``True`` if a
+        statement went.
+
+        A grant names the declared role in the server's spelling, read again
+        here. A revoke names the role in the spelling the plan carries from
+        the read; where the account no longer holds it, the target state is
+        reached already, and the step reports ``False`` with no statement: the
+        server refuses a revoke of a role not held, ``1962``. A revoke of the
+        account's default role sends ``SET DEFAULT ROLE NONE`` first, since the
+        server keeps a revoked default, and a later grant would make it active
+        again (``19_user_apply_probe.py``, UA3, UA4). A ``default_role`` step
+        re-reads the account, and names its one role in the server's spelling.
+        """
+        if action.kind not in (ActionKind.GRANT, ActionKind.REVOKE, ActionKind.DEFAULT_ROLE):
+            raise ValueError(f"no MariaDB statement for the action {action}")
+        require_read_write(self.scope(), target=self.target.name)
+        found = self._run_as(lambda cursor: provisioning.find_account(cursor, account))
+        if found is None:
+            raise DriverError(
+                f'account "{account}" does not exist on target "{self.target.name}"',
+                hint="it was dropped after the plan read it; run `user apply` again",
+            )
+        statements: list[str] = []
+        if action.kind is ActionKind.REVOKE:
+            role = action.subject
+            held = self._run_as(lambda cursor: provisioning.held_roles(cursor, found))
+            if role not in held:
+                return False
+            # The default is cleared first: a revoke that commits before a
+            # failed clear would leave a stored default no later run sees,
+            # since the role is then not held. A clear before a failed revoke
+            # leaves the role held and not default, which the next run plans.
+            stored = self._run_as(lambda cursor: provisioning.default_role(cursor, found))
+            if stored == role:
+                statements.append(provisioning.set_default_role(None, found))
+            statements.append(provisioning.revoke_role(role, found))
+        elif action.kind is ActionKind.GRANT:
+            statements.append(provisioning.grant_role(self._spelled(action.subject), found))
+        else:
+            chosen = default_roles_after(desired, self.observe_account(account))
+            if chosen is None:
+                return False
+            if len(chosen) != 1:
+                raise DriverError(
+                    f'account "{account}" on target "{self.target.name}" would need the '
+                    f"default roles {', '.join(chosen)}, and MariaDB keeps one",
+                    hint="the plan should have refused this; run `user apply` again",
+                )
+            (one,) = chosen
+            declared = {role.upper() for role in desired.roles}
+            spelled = self._spelled(one) if one in declared else one
+            statements.append(provisioning.set_default_role(spelled, found))
+        for statement in statements:
+            try:
+                self._execute(statement)
+            except DriverError as error:
+                hint = _USER_APPLY_HINTS.get(error.code or "")
+                # 1044's hint is about SET DEFAULT ROLE alone.
+                if error.code == "1044" and not statement.startswith("SET DEFAULT ROLE"):
+                    hint = None
+                if hint is not None:
+                    error.hint = hint
+                raise
+        return True
+
+    def _execute(self, statement: str) -> None:
+        """Send one statement that carries no value."""
+        self._read(lambda cursor: cursor.execute(statement))
+
+    def _spelled(self, role: str) -> str:
+        """The one role ``role`` matches by ``upper()``, as the server spells
+        it. The plan checked this; a role dropped or added since raises."""
+        matches = self._run_as(lambda cursor: provisioning.find_role(cursor, role))
+        if len(matches) == 1:
+            return matches[0]
+        what = "does not exist" if not matches else "now matches more than one role"
+        raise DriverError(
+            f'role "{role}" {what} on target "{self.target.name}"',
+            hint="the roles changed after the plan read them; run `user apply` again",
+        )
 
     def verify_password(
         self,

@@ -1864,6 +1864,8 @@ class Provisioner(Protocol):
         create: str | None = None,
         account: str | None = None,
         declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
     ) -> tuple[str, ...]:
         """What the target lacks for the run, one name each, such as
         ``"role ACME_APP_ROLE"``, ``"role ACME_APP_ROLE: no ADMIN OPTION"``,
@@ -1879,7 +1881,12 @@ class Provisioner(Protocol):
         (UC-4 §7.2). Oracle ignores it. ``declared`` is every account the
         config declares on this target, as ``user@host`` on MySQL: there a
         create is refused where the user exists at a host none of them names
-        (UC-4 §7.3). Oracle and PostgreSQL ignore it. An empty tuple means the target can be
+        (UC-4 §7.3). Oracle and PostgreSQL ignore it. ``desired`` is the
+        entry's whole declaration, and ``sets_default`` whether the plan has a
+        ``default_role`` step: MariaDB reads both, since an account there has
+        one default role, its plugin comes from the entry, and setting the
+        default needs a right of its own (UC-4 §7.4). The other products
+        ignore them. An empty tuple means the target can be
         provisioned. The command turns a non-empty one into exit 5
         (invariant 4).
         """

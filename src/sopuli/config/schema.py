@@ -31,7 +31,7 @@ the intended division.
 
 Regenerate the committed artefact with::
 
-    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.7.schema.json
+    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.9.schema.json
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ from sopuli.config import (
 #: `01-configuration.md` §9b says when it changes. What each shape accepts and
 #: refuses, and why, is in the function that builds it: its docstring or its
 #: ``description``.
-SCHEMA_VERSION = "5.7"
+SCHEMA_VERSION = "5.9"
 
 SCHEMA_FILENAME = f"sopuli-config-{SCHEMA_VERSION}.schema.json"
 
@@ -1098,6 +1098,7 @@ _APPLICATION_TYPES: dict[str, Schema] = {
     "secret_template": SECRET_REF,
     "policy": {**STRING, "description": "The name of an entry in `policies:`."},
     "oracle": _ref("oracle_options"),
+    "mariadb": _ref("mariadb_options"),
     "kubernetes": _ref("kubernetes_options"),
     "overrides": _ref("overrides"),
     "roles": _ROLES,
@@ -1140,6 +1141,7 @@ def _personal_account() -> Schema:
             "roles": _ROLES,
             "roles_exact": _ROLES_EXACT,
             "oracle": _ref("personal_oracle_options"),
+            "mariadb": _ref("mariadb_options"),
         },
         description=(
             "Accounts belonging to people, which a DBA resets and hands over (UC-2). "
@@ -1545,6 +1547,23 @@ def _oracle_options() -> Schema:
     )
 
 
+def _mariadb_options() -> Schema:
+    return _object(
+        keys=applications.MARIADB_KEYS,
+        types={
+            "plugin": _enum(
+                applications.MARIADB_PLUGINS,
+                description=(
+                    "The authentication plugin `user apply` creates an account with "
+                    "(UC-4 §7.4). No default; an existing account's plugin is never "
+                    "changed. Added in 5.8."
+                ),
+            )
+        },
+        description="What `user apply` gives a MariaDB account it creates. Added in 5.8.",
+    )
+
+
 def _override_oracle_options() -> Schema:
     return _object(
         keys=applications.OVERRIDE_ORACLE_KEYS,
@@ -1767,6 +1786,7 @@ def build_schema() -> Schema:
             "application_targets": _application_targets(),
             "oracle_options": _oracle_options(),
             "override_oracle_options": _override_oracle_options(),
+            "mariadb_options": _mariadb_options(),
             "personal_oracle_options": _personal_oracle_options(),
             "kubernetes_options": _kubernetes_options(),
             "overrides": _overrides(),

@@ -34,6 +34,7 @@ _FOUND = {
     "GRANT_KEPT": "kept {}, granted by another role, so it cannot be revoked here",
     "NOT_INHERITED": "{} is granted but not inherited, so it is not in effect at logon",
     "NOINHERIT": "the account has NOINHERIT, so no granted role is in effect at logon",
+    "PLUGIN_NOT_CHANGED": "plugin {} not changed: another plugin needs a new password",
 }
 
 

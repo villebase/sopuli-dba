@@ -972,13 +972,15 @@ class MysqlSession(StatementRunning, ClosesConnection):
         create: str | None = None,
         account: str | None = None,
         declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
     ) -> tuple[str, ...]:
         """What this server lacks for the run
         (:func:`~sopuli.driver.mysql.provisioning.missing`). ``CREATE USER``
         and ``ROLE_ADMIN`` come from the scope's capabilities. ``profile`` is
         ignored: the verb names a profile for every account, since MySQL has
         none."""
-        del profile
+        del profile, desired, sets_default
         scope = self.scope()
         return self._read_grants(
             lambda cursor: provisioning.missing(

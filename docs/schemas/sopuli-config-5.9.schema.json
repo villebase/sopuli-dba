@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.7.schema.json",
+  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.9.schema.json",
   "title": "sopuli-dba configuration",
   "type": "object",
   "description": "A sopuli-dba configuration file (docs/design/01-configuration.md).\n\nStructural only, and deliberately so. It describes key names, types, closed sets, required keys, and rejects unknown keys -- which is what makes editor completion and P3's \"a typo in a credential tool must never be silently ignored\" work while somebody is typing.\n\nThe rules it does not express are enforced by `sopuli config validate`, whose errors name the offending key: the inline form and `applications:` are mutually exclusive; `secret` and `secret_template` are mutually exclusive; two accounts may not resolve to one secret ref; `require:` may not exceed `length:` or ask for specials a charset does not have; `allow:` belongs to `charset: custom`; an `auth:` block may carry only the keys its own `method:` takes; every vault, policy, group, profile and target name written anywhere must be declared in the section that declares it; a `for_each` must use one inner dimension throughout; a profile may not set a key that would change scope; a `reports.accounts` rule needs `login:`, `settings:`, `oracle.profile` or `postgresql.valid_until`, names each account once across the rules, and may not give an application account an `oracle.profile`; and a `reports.oracle.profiles` name appears once. A file this schema accepts may still be refused there.",
@@ -1043,6 +1043,9 @@
         },
         "oracle": {
           "$ref": "#/$defs/personal_oracle_options"
+        },
+        "mariadb": {
+          "$ref": "#/$defs/mariadb_options"
         }
       }
     },
@@ -1529,6 +1532,9 @@
         "oracle": {
           "$ref": "#/$defs/oracle_options"
         },
+        "mariadb": {
+          "$ref": "#/$defs/mariadb_options"
+        },
         "kubernetes": {
           "$ref": "#/$defs/kubernetes_options"
         },
@@ -1639,6 +1645,21 @@
         "container_clause": {
           "type": "string",
           "minLength": 1
+        }
+      }
+    },
+    "mariadb_options": {
+      "type": "object",
+      "description": "What `user apply` gives a MariaDB account it creates. Added in 5.8.",
+      "additionalProperties": false,
+      "properties": {
+        "plugin": {
+          "type": "string",
+          "enum": [
+            "mysql_native_password",
+            "ed25519"
+          ],
+          "description": "The authentication plugin `user apply` creates an account with (UC-4 §7.4). No default; an existing account's plugin is never changed. Added in 5.8."
         }
       }
     },

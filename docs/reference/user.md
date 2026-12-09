@@ -2,7 +2,7 @@
 
 # sopuli user
 
-Create the declared accounts and keep their roles (UC-4). Oracle, PostgreSQL and MySQL.
+Create the declared accounts and keep their roles (UC-4). Oracle, PostgreSQL, MySQL, MariaDB.
 
 The work runs as the account `run_as:` or `--as` names, never as the
 account the tool uses for its own work.
@@ -40,11 +40,18 @@ has no default roles.
 On MySQL it creates an account as the config writes it, `user@host`,
 with no other attribute. A role is named as `user@host` too.
 
+On MariaDB it creates an account as the config writes it, `user@host`,
+with the plugin `mariadb.plugin` names, and makes the one declared role
+its default role. A role is named alone, with no host. An existing
+account's plugin is reported, never changed.
+
 It connects as the account `run_as:` or `--as` names. On Oracle that needs
 `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
 each role; on PostgreSQL, `CREATEROLE` without superuser, and `ADMIN
 OPTION` on each role; on MySQL, `CREATE USER`, and `WITH ADMIN OPTION` on
-each role or `ROLE_ADMIN`. A PostgreSQL superuser, and a MySQL account
+each role or `ROLE_ADMIN`; on MariaDB, `CREATE USER`, `WITH ADMIN OPTION`
+on each role, and `UPDATE` on the `mysql` schema to set a default role.
+A PostgreSQL superuser, and a MySQL account
 that can use `SYSTEM_USER`, are refused with exit 9 before any account is
 read. Before anything changes, the command reads every account on every
 target and refuses the whole run, exit 5, where a target

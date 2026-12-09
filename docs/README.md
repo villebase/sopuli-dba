@@ -45,7 +45,7 @@ on which Oracle release, and what it showed.
 | [design/04-testing.md](design/04-testing.md) | What can and cannot be containerised, capability-driven matrix, tiering, fault injection, release gates |
 | [use-cases/uc-01-app-credential-sync.md](use-cases/uc-01-app-credential-sync.md) | UC-1: application DB account credentials, vault as master — `generate` / `apply` / `check` / `rotate` |
 | [use-cases/uc-02-personal-account-passwords.md](use-cases/uc-02-personal-account-passwords.md) | UC-2: a person's own database account — the `account` verbs, password reset, the reset record, and delivery methods |
-| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle, PostgreSQL and MySQL for application and personal accounts |
+| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle, PostgreSQL, MySQL and MariaDB for application and personal accounts |
 | [use-cases/uc-05-fleet-reports.md](use-cases/uc-05-fleet-reports.md) | UC-5: read-only reports across a fleet — accounts, privileges and rotation history. Built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server |
 | [workflow.md](workflow.md) | Binding: branching (`issue-<n>-<slug>`, no long-lived integration branch), Conventional Commits, release-please and the 0.x policy |
 | [measurements.md](measurements.md) | What ran on which Oracle release, when, and what it showed: the one place for release-by-release results |
@@ -70,8 +70,8 @@ on which Oracle release, and what it showed.
 
 | File | Purpose |
 |---|---|
-| [schemas/sopuli-config-5.7.schema.json](schemas/sopuli-config-5.7.schema.json) | JSON Schema (2020-12) for the config file (P3). Generated from the config layer by `python -m sopuli.config.schema` — never edited by hand |
-| [schemas/sopuli-run-1.108.schema.json](schemas/sopuli-run-1.108.schema.json) | JSON Schema (2020-12) for the `--output json` document — the current one; earlier minors stay published beside it, with the exceptions that `design/03-json-output.md` §8 names, because a build emitting `schema_version: "1.20"` has to be able to fetch what it validates against |
+| [schemas/sopuli-config-5.9.schema.json](schemas/sopuli-config-5.9.schema.json) | JSON Schema (2020-12) for the config file (P3). Generated from the config layer by `python -m sopuli.config.schema` — never edited by hand |
+| [schemas/sopuli-run-1.116.schema.json](schemas/sopuli-run-1.116.schema.json) | JSON Schema (2020-12) for the `--output json` document — the current one; earlier minors stay published beside it, with the exceptions that `design/03-json-output.md` §8 names, because a build emitting `schema_version: "1.20"` has to be able to fetch what it validates against |
 | [schemas/sopuli-event-1.25.schema.json](schemas/sopuli-event-1.25.schema.json) | JSON Schema for `--output jsonl` events |
 | [schemas/example-creds-check-drift.json](schemas/example-creds-check-drift.json) | Worked example: a scheduled check finding drift in one of two PDBs |
 | [schemas/example-creds-status-rollover.json](schemas/example-creds-status-rollover.json) | Worked example: `creds status` with a rollover window open, a password in its grace period, and a run-level warning |
@@ -92,7 +92,7 @@ the run schema. `tests/test_schemas.py` checks this on every push and pull
 request (invariant 12).
 
 To get completion and inline errors while you edit a config, put
-`# yaml-language-server: $schema=./sopuli-config-5.7.schema.json` on the file's
+`# yaml-language-server: $schema=./sopuli-config-5.9.schema.json` on the file's
 first line. [design/01-configuration.md](design/01-configuration.md) §9b says
 why the schema's `$id` is not a URL to paste there.
 
@@ -1437,20 +1437,37 @@ before it relies on them.
   differs only in case succeeds, as a second account.
   Measured on 8.0.46, 8.4.13 and 9.7.4.
   `sql/mysql/14_user_apply_probe.py` measures it.
-- `unverified` `uc4-mariadb-create-text` — **What does MariaDB keep of
+- `verified` `uc4-mariadb-create-text` (#1786) — **What does MariaDB keep of
   `CREATE USER … IDENTIFIED VIA <plugin> USING '<value>'`?**
-  Not run. `sql/mariadb/01_password_text_probe.py` measured `CREATE USER …
-  IDENTIFIED BY`, which every log keeps as sent, and `ALTER USER … IDENTIFIED
-  VIA`, which none keeps.
-- `unverified` `uc4-mariadb-default-role` — **Can a MariaDB account have more
-  than one default role?**
-  Not run. MariaDB's documentation gives `SET DEFAULT ROLE` one role. UC-4 §7.4
-  refuses an entry that declares more than one role for a MariaDB target on
-  that reading.
-- `unverified` `uc4-mariadb-run-as-grants` — **What does a run-as account need
-  to create an account, grant it a role, and set its default role?**
-  Not run. Open: whether `SET DEFAULT ROLE … FOR` another account needs more
-  than `CREATE USER`.
+  The value, never the password, for `mysql_native_password` and `ed25519`.
+  The general log, the slow log and `events_statements_history_long` keep the
+  create as sent, and the binary log keeps it once it runs. A create that
+  fails to parse, `1064`, is kept as sent in all but the binary log. A
+  run-as account whose only global privilege is `CREATE USER` sends it, and
+  the password logs in.
+  `ed25519` is not installed on the images, and a create with it then gives
+  `1524`. Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
+  `sql/mariadb/19_user_apply_probe.py` measures it.
+- `verified` `uc4-mariadb-default-role` (#1786) — **Can a MariaDB account have
+  more than one default role?**
+  No. `SET DEFAULT ROLE` naming two roles is a syntax error, `1064`, and
+  naming a role the account does not hold gives `1959`. A revoke of the
+  default role leaves it stored, and the account logs in with no role; once
+  the role is granted again, it is active at logon again. Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
+  `sql/mariadb/19_user_apply_probe.py` measures it.
+- `verified` `uc4-mariadb-run-as-grants` (#1786) — **What does a run-as account
+  need to create an account, grant it a role, and set its default role?**
+  `CREATE USER`, `ADMIN OPTION` on each role it grants or revokes, and
+  `UPDATE` on the `mysql` schema for `SET DEFAULT ROLE … FOR` another
+  account: without it the statement is refused, `1044`, and `UPDATE ON
+  mysql.global_priv` is not enough. The maintainer chose to require it
+  (#1786). A grant or a revoke of a role the account does not administer is
+  refused, `1698`, SQLSTATE 28000. A grant of a role that does not exist
+  gives `1959`, and a revoke of a role not held `1962`; a grant of a role
+  already held succeeds. `CREATE USER` of a name that exists gives `1396`;
+  one whose user part differs only in case succeeds, as a second account.
+  Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
+  `sql/mariadb/19_user_apply_probe.py` measures it.
 - `verified` `uc4-mssql-create-text` (#1791) — **What does SQL Server keep of
   `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`?**
   The same as of `ALTER LOGIN … HASHED`: the value, never the password.
@@ -1666,8 +1683,8 @@ No 1Password store exists. These answer #1193, whether one could. The probe is
 
 UC-5 has a document and is built. UC-3 has a document and is built on
 Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. UC-4 has a document and is
-built on Oracle and PostgreSQL, for application and personal accounts, and on
-MySQL, for application accounts. UC-1b is not specified. Each has
+built on Oracle, PostgreSQL, MySQL and MariaDB, for application and personal
+accounts. UC-1b is not specified. Each has
 a number so that work deferred from a
 specified use case can name where it goes. A number does not change once it is
 written down, because documents, issues and pull requests cite it. A new use case
@@ -1700,8 +1717,10 @@ roles, and set the attributes an account gets at creation.
 Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. **UC-4 is built on Oracle,
 for application accounts (#1748) and personal accounts (#1749), on
 PostgreSQL, for application accounts (#1763) and personal accounts (#1764),
-and on MySQL, for application accounts (#1776) and personal accounts
-(#1777)**, and not on another product
+on MySQL, for application accounts (#1776) and personal accounts
+(#1777), and on MariaDB, for application accounts (#1788) and personal
+accounts (#1789)**, and not on
+another product
 (open: #1742).
 
 UC-4 answers what UC-1 left to it. `creds apply` still creates no account

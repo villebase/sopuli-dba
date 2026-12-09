@@ -418,18 +418,71 @@ def test_a_bare_role_name_in_an_override_is_refused_on_a_mysql_target() -> None:
     assert "'acme_ops_role'" in message
 
 
-def test_roles_are_refused_on_a_mariadb_binding() -> None:
-    server = {"name": "maria-dev", "type": "mariadb", "dsn": "maria-dev.example.com:3306"}
+MARIADB_SERVER: dict[str, Any] = {
+    "name": "maria-dev",
+    "type": "mariadb",
+    "dsn": "maria-dev.example.com:3306",
+    "vault": "vault-dev",
+}
+
+
+def mariadb(**keys: Any) -> dict[str, Any]:
+    return document(targets=[MARIADB_SERVER], applications=[{**MYSQL_APPLICATION, **keys}])
+
+
+def test_roles_and_the_plugin_load_on_a_mariadb_binding() -> None:
+    """#1788: a MariaDB role is named alone, and the entry names the plugin
+    a create uses (UC-4 §7.4)."""
+    config = build_config(mariadb(roles=["acme_read_role"], mariadb={"plugin": "ed25519"}))
+
+    assert config.applications[0].roles == ("acme_read_role",)
+    assert config.applications[0].mariadb.plugin == "ed25519"
+
+
+def test_a_role_with_a_host_is_refused_on_a_mariadb_binding() -> None:
+    """A MariaDB role has no host (TG7): `acme_read_role@%` would match none."""
+    message = refused(mariadb(roles=["acme_read_role@%"]))
+
+    assert "applications[0].roles[0]" in message
+    assert "application 'acme''s `roles` declares 'acme_read_role@%'" in message
+    assert "a MariaDB role has none" in message
+    assert "as `acme_read_role`" in message
+
+
+def test_a_role_with_a_host_in_an_override_is_refused_on_a_mariadb_target() -> None:
+    override = {"where": {"tier": "db"}, "roles": ["acme_read_role", "acme_ops_role@%"]}
     message = refused(
         document(
-            targets=[{**server, "vault": "vault-dev"}],
-            applications=[{**APPLICATION, "accounts": ["acme_app_user@%"], "roles": ["r"]}],
+            targets=[{**MARIADB_SERVER, "labels": {"tier": "db"}}],
+            applications=[{**MYSQL_APPLICATION, "overrides": [override]}],
         )
     )
 
-    assert "applications[0].roles" in message
-    assert "'maria-dev'" in message
-    assert "MySQL, Oracle and PostgreSQL only" in message
+    assert "applications[0].overrides[0].roles[1]" in message
+
+
+def test_a_plugin_user_apply_cannot_compute_is_refused() -> None:
+    message = refused(mariadb(mariadb={"plugin": "unix_socket"}))
+
+    assert "applications[0].mariadb.plugin" in message
+    assert "'unix_socket'" in message
+    assert "mysql_native_password, ed25519" in message
+
+
+def test_an_unknown_key_in_the_mariadb_block_is_refused() -> None:
+    message = refused(mariadb(mariadb={"plugins": "ed25519"}))
+
+    assert "applications[0].mariadb" in message
+    assert "plugins" in message
+
+
+def test_the_plugin_is_refused_on_another_products_target() -> None:
+    """It would load and do nothing, as Oracle's tablespaces would elsewhere."""
+    message = refused(application(mariadb={"plugin": "ed25519"}))
+
+    assert "applications[0].mariadb.plugin" in message
+    assert "application 'acme' sets `mariadb: plugin`" in message
+    assert "Oracle target 'appdb-dev-alpha'" in message
 
 
 def test_a_personal_rules_roles_load_on_a_postgresql_target() -> None:
@@ -476,17 +529,73 @@ def test_a_personal_rules_role_without_a_host_is_refused_on_a_mysql_target() -> 
     assert "`acme_read_role@%`" in message
 
 
-def test_a_personal_rules_roles_are_refused_on_a_mariadb_target() -> None:
+PERSONAL_MARIADB = {**PERSONAL_MYSQL, "name": "maria-dev", "type": "mariadb"}
+
+
+def personal_mariadb(**keys: Any) -> dict[str, Any]:
+    return document(
+        targets=[PERSONAL_MARIADB],
+        personal_accounts=[{"accounts": ["dev_alpha@%"], **keys}],
+    )
+
+
+def test_a_personal_rules_roles_and_plugin_load_on_a_mariadb_target() -> None:
+    config = build_config(personal_mariadb(roles=["dev_read_role"], mariadb={"plugin": "ed25519"}))
+
+    rule = config.personal_accounts[0]
+    assert rule.roles == ("dev_read_role",)
+    assert rule.mariadb.plugin == "ed25519"
+    assert rule.is_user_apply_entry
+
+
+def test_a_personal_rule_with_only_a_plugin_is_a_user_apply_entry() -> None:
+    """The plugin is a creation attribute, as Oracle's tablespaces are (UC-4 §3)."""
+    config = build_config(personal_mariadb(mariadb={"plugin": "mysql_native_password"}))
+
+    assert config.personal_accounts[0].is_user_apply_entry
+
+
+@pytest.mark.parametrize("predicate", [{"role": "dev_hand_role"}, {"profile": "default"}])
+def test_a_plugin_on_a_predicate_entry_is_refused(predicate: dict[str, str]) -> None:
+    """A predicate entry creates no account, so a plugin there would do nothing."""
     message = refused(
         document(
-            targets=[{**PERSONAL_MYSQL, "type": "mariadb"}],
-            personal_accounts=[{"accounts": ["dev_alpha@%"], "roles": ["acme_read_role"]}],
+            targets=[PERSONAL_MARIADB],
+            personal_accounts=[{**predicate, "mariadb": {"plugin": "ed25519"}}],
         )
     )
 
-    assert "personal_accounts[0].roles" in message
+    assert "personal_accounts[0].mariadb.plugin" in message
+    assert f"declared by `{next(iter(predicate))}:`" in message
+    assert "creates no account" in message
+
+
+def test_a_personal_rules_role_with_a_host_is_refused_on_a_mariadb_target() -> None:
+    """A MariaDB role has no host (UC-4 §7.4)."""
+    message = refused(personal_mariadb(roles=["dev_read_role@%"]))
+
+    assert "personal_accounts[0].roles[0]" in message
+    assert "a personal account rule's `roles`" in message
+    assert "`dev_read_role`" in message
+
+
+def test_an_unknown_plugin_on_a_personal_rule_is_refused() -> None:
+    message = refused(personal_mariadb(mariadb={"plugin": "unix_socket"}))
+
+    assert "personal_accounts[0].mariadb.plugin" in message
+
+
+def test_a_personal_rules_plugin_is_refused_on_a_mysql_target() -> None:
+    message = refused(
+        document(
+            targets=[PERSONAL_MYSQL],
+            personal_accounts=[{"accounts": ["dev_alpha@%"], "mariadb": {"plugin": "ed25519"}}],
+        )
+    )
+
+    assert "personal_accounts[0].mariadb.plugin" in message
+    assert "a personal account rule sets `mariadb: plugin`" in message
     assert "'my-dev'" in message
-    assert "MySQL, Oracle and PostgreSQL only" in message
 
 
 def test_an_override_roles_load_on_a_postgresql_target() -> None:
@@ -626,8 +735,8 @@ def test_declared_roles_on_a_target_the_entry_does_not_bind() -> None:
     assert declared_roles(config, "acme_app_user", "appdb-dev-alpha") == (frozenset(), False)
 
 
-def test_schema_5_7_validates_samples() -> None:
-    assert SCHEMA_VERSION == "5.7"
+def test_schema_5_9_validates_samples() -> None:
+    assert SCHEMA_VERSION == "5.9"
     path = Path(__file__).resolve().parents[2] / "docs" / "schemas" / SCHEMA_FILENAME
     validator = Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
     sample = {
@@ -671,3 +780,9 @@ def test_schema_5_7_validates_samples() -> None:
         "applications": [{"name": "acme", "accounts": ["a"], "overrides": [override]}],
     }
     assert list(validator.iter_errors(on_override))
+    plugin = {"name": "acme", "accounts": ["a@%"], "mariadb": {"plugin": "ed25519"}}
+    assert list(validator.iter_errors({"version": 1, "applications": [plugin]})) == []
+    other = {**plugin, "mariadb": {"plugin": "unix_socket"}}
+    assert list(validator.iter_errors({"version": 1, "applications": [other]}))
+    personal = {"accounts": ["dev_alpha@%"], "mariadb": {"plugin": "ed25519"}}
+    assert list(validator.iter_errors({"version": 1, "personal_accounts": [personal]})) == []

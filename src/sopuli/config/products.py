@@ -33,6 +33,7 @@ from sopuli.config.model import (
     Config,
     ConfigWarning,
     ExpandedTarget,
+    MariadbOptions,
     OracleOptions,
     Override,
     Target,
@@ -556,13 +557,32 @@ def refuse_oracle_attributes(
     )
 
 
+def refuse_mariadb_options(
+    expanded: ExpandedTarget, options: MariadbOptions, *, who: str, at: KeyPath
+) -> None:
+    """A `mariadb:` block binds to MariaDB targets only, as an `oracle:`
+    block's creation attributes bind to Oracle's: elsewhere it would load and
+    do nothing. ``at`` is where the entry's block is written."""
+    if options.plugin is None or expanded.target.type == MARIADB:
+        return
+    product = _PRODUCTS[expanded.target.type]
+    raise ConfigError(
+        f"{who} sets `mariadb: plugin`, and binds to {product.name} target {expanded.name!r}",
+        at=at.key("plugin"),
+        hint=(
+            "the plugin is MariaDB's. Move the MariaDB targets to an entry of their own, "
+            "or narrow this one's `targets:`"
+        ),
+    )
+
+
 #: Where an application entry's `roles` load: `user apply` is built for
-#: application accounts there (UC-4 §1, #1748, #1763, #1776).
-APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL})
+#: application accounts there (UC-4 §1, #1748, #1763, #1776, #1788).
+APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL, MARIADB})
 
 #: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764,
-#: #1777).
-PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL})
+#: #1777, #1789).
+PERSONAL_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL, MARIADB})
 
 
 def refuse_roles(
@@ -598,8 +618,8 @@ def refuse_roles(
 
 
 def check_personal_oracle_attributes(config: Config) -> None:
-    """A `personal_accounts:` rule's `oracle:` attributes reach Oracle only, and
-    its `roles` reach :data:`PERSONAL_ROLES` only.
+    """A `personal_accounts:` rule's `oracle:` attributes reach Oracle only, its
+    `mariadb:` block MariaDB only, and its `roles` :data:`PERSONAL_ROLES` only.
 
     Personal accounts never become bindings, so :mod:`sopuli.config.bindings`
     does not see them. Run after references are resolved, so the rule's
@@ -608,7 +628,7 @@ def check_personal_oracle_attributes(config: Config) -> None:
     for index, rule in enumerate(config.personal_accounts):
         where = ROOT.key("personal_accounts").index(index)
         roles_key = "roles" if rule.roles else ("roles_exact" if rule.roles_exact else None)
-        if not rule.oracle.has_creation_attributes and roles_key is None:
+        if not rule.is_user_apply_entry and roles_key is None:
             continue
         for expanded in select(config, rule.targets):
             if roles_key is not None:
@@ -624,6 +644,12 @@ def check_personal_oracle_attributes(config: Config) -> None:
                 rule.oracle,
                 who="a personal account rule",
                 at=where.key("oracle"),
+            )
+            refuse_mariadb_options(
+                expanded,
+                rule.mariadb,
+                who="a personal account rule",
+                at=where.key("mariadb"),
             )
 
 
@@ -817,13 +843,22 @@ def typed_user(name: str, *, default: str) -> str:
     return (split[0] if split else name).strip("'\"` \t@") or default
 
 
-def refuse_a_mariadb_role_with_a_host(expanded: ExpandedTarget, role: str, *, at: KeyPath) -> None:
-    """Refuse a MariaDB ``role:`` written with an ``@``, as a MySQL role is
+def refuse_a_mariadb_role_with_a_host(
+    expanded: ExpandedTarget,
+    role: str,
+    *,
+    at: KeyPath,
+    declared_by: str = "a personal account rule's `role:`",
+    default: str = "dev_role",
+) -> None:
+    """Refuse a MariaDB role written with an ``@``, as a MySQL role is
     written, or between SQL's quotes or with a space at an end. A MariaDB role
     has no host (TG7), and the tool quotes the name itself, so either rule would
     match nothing. A role whose own name holds an ``@`` cannot be declared:
-    it reads as a MySQL role, and refusing it is the safer direction."""
-    name = typed_user(role, default="dev_role")
+    it reads as a MySQL role, and refusing it is the safer direction.
+    ``declared_by`` begins the message, and ``default`` is the name the hint
+    shows where nothing is left of the role's."""
+    name = typed_user(role, default=default)
     if "@" in role:
         problem = "with a host, and a MariaDB role has none"
     elif role != role.strip("'\"` \t"):
@@ -831,8 +866,7 @@ def refuse_a_mariadb_role_with_a_host(expanded: ExpandedTarget, role: str, *, at
     else:
         return
     raise ConfigError(
-        f"a personal account rule's `role:` declares {role!r} on MariaDB target "
-        f"{expanded.name!r} {problem}",
+        f"{declared_by} declares {role!r} on MariaDB target {expanded.name!r} {problem}",
         at=at,
         hint=f"write the role alone, as `{name}`: CREATE ROLE {name} makes a role with no host",
     )
@@ -867,8 +901,18 @@ def check_personal_mysql_accounts(config: Config) -> None:
                     at=at.key("role"),
                     example=typed_user(rule.role, default="dev_role"),
                 )
+            # A MariaDB role has no host, so each of `roles` is the name alone
+            # (UC-4 §7.4).
+            for position, role in enumerate(rule.roles if expanded.target.type == MARIADB else ()):
+                refuse_a_mariadb_role_with_a_host(
+                    expanded,
+                    role,
+                    at=at.key("roles").index(position),
+                    declared_by="a personal account rule's `roles`",
+                    default="dev_read_role",
+                )
             # A MySQL role is an account, so each of `roles` names its host
-            # too (UC-4 §7.3). On MariaDB the keys do not load at all.
+            # too (UC-4 §7.3).
             for position, role in enumerate(rule.roles if expanded.target.type == MYSQL else ()):
                 refuse_a_bare_mysql_account(
                     expanded,

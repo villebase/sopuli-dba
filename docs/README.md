@@ -1437,20 +1437,37 @@ before it relies on them.
   differs only in case succeeds, as a second account.
   Measured on 8.0.46, 8.4.13 and 9.7.4.
   `sql/mysql/14_user_apply_probe.py` measures it.
-- `unverified` `uc4-mariadb-create-text` — **What does MariaDB keep of
+- `verified` `uc4-mariadb-create-text` (#1786) — **What does MariaDB keep of
   `CREATE USER … IDENTIFIED VIA <plugin> USING '<value>'`?**
-  Not run. `sql/mariadb/01_password_text_probe.py` measured `CREATE USER …
-  IDENTIFIED BY`, which every log keeps as sent, and `ALTER USER … IDENTIFIED
-  VIA`, which none keeps.
-- `unverified` `uc4-mariadb-default-role` — **Can a MariaDB account have more
-  than one default role?**
-  Not run. MariaDB's documentation gives `SET DEFAULT ROLE` one role. UC-4 §7.4
-  refuses an entry that declares more than one role for a MariaDB target on
-  that reading.
-- `unverified` `uc4-mariadb-run-as-grants` — **What does a run-as account need
-  to create an account, grant it a role, and set its default role?**
-  Not run. Open: whether `SET DEFAULT ROLE … FOR` another account needs more
-  than `CREATE USER`.
+  The value, never the password, for `mysql_native_password` and `ed25519`.
+  The general log, the slow log and `events_statements_history_long` keep the
+  create as sent, and the binary log keeps it once it runs. A create that
+  fails to parse, `1064`, is kept as sent in all but the binary log. A
+  run-as account whose only global privilege is `CREATE USER` sends it, and
+  the password logs in.
+  `ed25519` is not installed on the images, and a create with it then gives
+  `1524`. Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
+  `sql/mariadb/19_user_apply_probe.py` measures it.
+- `verified` `uc4-mariadb-default-role` (#1786) — **Can a MariaDB account have
+  more than one default role?**
+  No. `SET DEFAULT ROLE` naming two roles is a syntax error, `1064`, and
+  naming a role the account does not hold gives `1959`. A revoke of the
+  default role leaves it stored, and the account logs in with no role; once
+  the role is granted again, it is active at logon again. Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
+  `sql/mariadb/19_user_apply_probe.py` measures it.
+- `verified` `uc4-mariadb-run-as-grants` (#1786) — **What does a run-as account
+  need to create an account, grant it a role, and set its default role?**
+  `CREATE USER`, `ADMIN OPTION` on each role it grants or revokes, and
+  `UPDATE` on the `mysql` schema for `SET DEFAULT ROLE … FOR` another
+  account: without it the statement is refused, `1044`, and `UPDATE ON
+  mysql.global_priv` is not enough. The maintainer chose to require it
+  (#1786). A grant or a revoke of a role the account does not administer is
+  refused, `1698`, SQLSTATE 28000. A grant of a role that does not exist
+  gives `1959`, and a revoke of a role not held `1962`; a grant of a role
+  already held succeeds. `CREATE USER` of a name that exists gives `1396`;
+  one whose user part differs only in case succeeds, as a second account.
+  Measured on 10.11.19, 11.4.13, 11.8.9 and 12.3.3.
+  `sql/mariadb/19_user_apply_probe.py` measures it.
 - `unverified` `uc4-mssql-create-text` — **What does SQL Server keep of
   `CREATE LOGIN … WITH PASSWORD = 0x… HASHED`?**
   Not run for the create. The server takes the statement (HV3), and for

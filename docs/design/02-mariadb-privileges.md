@@ -49,6 +49,13 @@ TG3). So:
 - the tool account holds nothing beyond §2.1. Every other privilege makes it
   stronger than it needs to be (§3).
 
+UC-4's `user apply` runs as the run-as account, not the tool account. It
+needs `CREATE USER`, `ADMIN OPTION` on each role it grants or revokes, and
+`UPDATE` on the `mysql` schema, without which `SET DEFAULT ROLE … FOR`
+another account is refused, `1044` (`19_user_apply_probe.py`, UA3, UA6;
+UC-4 §7.4, [#1786](../decisions/log.md#1786)). The tool account never needs
+them.
+
 ---
 
 ## 2. The grants
@@ -573,6 +580,12 @@ The value is the plugin's (`02_client_hash_probe.py`, CH1):
 
 `sopuli.driver.mariadb.password` computes both. Values computed in Python agree
 with the server's, and an account with only `CREATE USER` sets them (CH1, CH2).
+
+UC-4's `user apply` creates an account the same way, with `CREATE USER …
+IDENTIFIED VIA <plugin> USING '<value>'`. Every place above keeps that create
+as sent, with the value and never the password, for both plugins, and a
+create that fails to parse as well (`19_user_apply_probe.py`, UA1).
+
 **A password is at most 1024 bytes of UTF-8**
 ([#1270](../decisions/log.md#1270)). The server sees only the value, and a
 password of 1 byte to 1 MiB is set and logs in with PyMySQL

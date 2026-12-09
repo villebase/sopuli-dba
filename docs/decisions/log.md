@@ -7293,3 +7293,25 @@ the register.
   hold on it. Refusing the account for it: the roles are still right to
   grant. Reporting check 9's finding and granting anyway, as on MySQL: on
   MySQL `SYSTEM_USER` protects root, and on MariaDB nothing does.
+
+## #1786
+
+- **Decided:** 2026-12-08, #1786
+- **Question:** #1786 measured that `SET DEFAULT ROLE … FOR` another account
+  needs `UPDATE` on the `mysql` schema on MariaDB 10.11.19 to 12.3.3: with
+  `CREATE USER`, or with `UPDATE ON mysql.global_priv`, it is refused,
+  `1044`. A granted role is not in effect at logon unless it is the default
+  (UC-4 §4). What does `user apply` require of the run-as account?
+- **Decision:** The maintainer's, as recommended. The run-as account needs
+  `UPDATE ON mysql.*`. The plan checks it, and where it plans a default-role
+  step and the account lacks it, refuses the target at plan time, exit 5,
+  naming the grant.
+- **Why:** A role that is granted and not the default gives the account
+  nothing at logon, so without the default-role step `user apply` cannot set
+  an account up. The run-as account is close to root already: `CREATE USER`
+  lets it change root's password, and nothing protects root on MariaDB
+  (`02-mariadb-privileges.md` §1).
+- **Rejected:** no default-role step, reporting the role as not in effect:
+  the account would never count as set up, against UC-4 §4. Requiring the
+  run-as account to be an administrator with every privilege: broader than
+  the one grant the step needs.

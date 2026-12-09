@@ -27,6 +27,9 @@ ACCOUNT, NEW = "w2_acme_up_app", "w2_acme_up_new"
 RUN_AS, BARE, VIEWER = "w2_acme_up_dba", "w2_acme_up_bare", "w2_acme_up_viewer"
 PASSWORD = "W2-run-as-pw1"
 
+#: A role whose name ``HAS_PERMS_BY_NAME`` would parse as two parts, unquoted.
+DOTTED = "acme.read role"
+
 
 def _sa(live_mssql: Any, *statements: str, database: str = "master") -> None:
     connection = live_mssql.connect()
@@ -76,6 +79,8 @@ def made(live_mssql: Any) -> Iterator[Any]:
             f"CREATE USER [{RUN_AS}] FOR LOGIN [{RUN_AS}]",
             f"GRANT ALTER ANY USER TO [{RUN_AS}]",
             f"GRANT ALTER ON ROLE::acme_app_role TO [{RUN_AS}]",
+            f"CREATE ROLE [{DOTTED}]",
+            f"GRANT ALTER ON ROLE::[{DOTTED}] TO [{RUN_AS}]",
             f"GRANT VIEW DEFINITION TO [{RUN_AS}]",
             f"CREATE USER [{BARE}] FOR LOGIN [{BARE}]",
             f"CREATE USER [{VIEWER}] FOR LOGIN [{VIEWER}]",
@@ -186,6 +191,11 @@ def test_a_login_without_the_rights_is_named_for_each(made: Any) -> None:
 
 def test_an_existing_login_with_its_user_needs_no_alter_any_user(made: Any) -> None:
     assert _check(made, VIEWER, account=ACCOUNT) == ()
+
+
+def test_a_role_whose_name_holds_a_dot_and_a_space_is_checked_as_one_name(made: Any) -> None:
+    found = _check(made, create=NEW, roles=frozenset({f"{DB}.{DOTTED}".upper()}))
+    assert found == ()
 
 
 def test_a_login_the_run_as_login_cannot_see_is_named(made: Any) -> None:

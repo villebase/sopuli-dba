@@ -80,28 +80,47 @@ DATABASE = (
     "FROM sys.databases WHERE upper(name) = upper(?)"
 )
 
-#: The server principals whose name matches one by ``upper()``, with the SID.
-LOGIN = "SELECT name, sid FROM sys.server_principals WHERE upper(name) = upper(?)"
+#: The server principals whose name matches one by ``upper()``, with the SID
+#: and whether each is a server role rather than a login.
+LOGIN = (
+    "SELECT name, sid, CASE WHEN type = 'R' THEN 1 ELSE 0 END "
+    "FROM sys.server_principals WHERE upper(name) = upper(?)"
+)
 
-#: Whether the run-as login has a user in the database, and may create a
-#: login, as the server evaluates both.
-HAS_ACCESS = "SELECT HAS_DBACCESS(?)"
+#: Whether the run-as login may create a login, and may see every login, as
+#: the server evaluates both.
 ALTER_ANY_LOGIN = "SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN')"
+SEES_LOGINS = (
+    "SELECT CASE WHEN HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN') = 1 "
+    "OR HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION') = 1 THEN 1 ELSE 0 END"
+)
 
 #: What the run-as login may do in one database, read in that database's
 #: context: create a user, whether it is a member of ``db_owner``, and
 #: whether it may see every principal there. Without ``VIEW DEFINITION`` the
 #: catalog shows a login only the principals it owns or holds a right on, so a
 #: role or a user would read as missing (measured on 16.0.4325.4, #1793).
+#: Each name is passed through ``QUOTENAME``: ``HAS_PERMS_BY_NAME`` parses
+#: its first argument as a name that may have parts, so a bare name with a
+#: ``.``, a ``[`` or a space would read as another securable.
 _IN_DATABASE = (
-    "SELECT HAS_PERMS_BY_NAME(DB_NAME(), ''DATABASE'', ''ALTER ANY USER''), "
+    "SELECT HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''ALTER ANY USER''), "
     "IS_ROLEMEMBER(''db_owner''), "
-    "HAS_PERMS_BY_NAME(DB_NAME(), ''DATABASE'', ''VIEW DEFINITION'')"
+    "HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''VIEW DEFINITION'')"
 )
 
 #: Whether the run-as login may change one role's members, read in the
 #: role's database.
-_ALTER_ROLE = "SELECT HAS_PERMS_BY_NAME(@role, ''ROLE'', ''ALTER'')"
+_ALTER_ROLE = "SELECT HAS_PERMS_BY_NAME(QUOTENAME(@role), ''ROLE'', ''ALTER'')"
+
+
+def own_user_query(database: str) -> str:
+    """Whether the run-as login has a user of its own in ``database``.
+    ``HAS_DBACCESS`` is not asked: it answers yes through ``guest``."""
+    return (
+        f"SELECT count(*) FROM {bracketed(database)}.sys.database_principals "
+        "WHERE sid = SUSER_SID()"
+    )
 
 
 def user_query(database: str) -> str:
@@ -218,10 +237,32 @@ def _databases(cursor: Cursor, name: str) -> list[Database]:
     ]
 
 
-def _login_sid(cursor: Cursor, account: str) -> bytes | None:
+def _same_name(cursor: Cursor, account: str) -> list[tuple[str, bytes, bool]]:
+    """The server principals whose name is ``account`` by ``upper()``, each
+    with its SID and whether it is a server role."""
     cursor.execute(LOGIN, (account,))
-    rows = [(n, sid) for n, sid in cursor.fetchall() if _text(n).upper() == account.upper()]
-    return bytes(rows[0][1]) if len(rows) == 1 else None
+    return [
+        (_text(n), bytes(sid), bool(role))
+        for n, sid, role in cursor.fetchall()
+        if _text(n).upper() == account.upper()
+    ]
+
+
+def _login_sid(cursor: Cursor, account: str) -> bytes | None:
+    """The login's SID, where exactly one login matches."""
+    logins = [sid for _, sid, role in _same_name(cursor, account) if not role]
+    return logins[0] if len(logins) == 1 else None
+
+
+def _listed(databases: Iterable[str]) -> list[str]:
+    """``databases`` once each by ``upper()``, in the config's order."""
+    seen: set[str] = set()
+    names: list[str] = []
+    for name in databases:
+        if name.upper() not in seen:
+            seen.add(name.upper())
+            names.append(name)
+    return names
 
 
 def _user(cursor: Cursor, database: str, sid: bytes) -> tuple[int, str] | None:
@@ -254,7 +295,7 @@ def observe(cursor: Cursor, account: str, databases: Sequence[str]) -> Observed:
     roles: list[RoleGrantState] = []
     fixed: set[str] = set()
     direct: list[str] = []
-    for listed in dict.fromkeys(databases):
+    for listed in _listed(databases):
         found = _databases(cursor, listed)
         if len(found) != 1:
             continue
@@ -324,14 +365,22 @@ def missing(
         found += _create_problems(cursor, account)
     sid = None if create else _login_sid(cursor, account)
     if not create and sid is None:
-        # The plan read the login, so the run-as login cannot see it: the
-        # catalog shows a login only to one with a right on it.
+        # The plan read the login. The catalog shows a login only to one with
+        # a right on it, so either the run-as login lacks that right, or the
+        # login was dropped since, or another login now matches it.
+        cursor.execute(SEES_LOGINS)
+        row = cursor.fetchone()
+        if row and row[0]:
+            return (
+                f"login {account}: not found, or more than one login matches it; "
+                "run user apply again",
+            )
         return (
             f"login {account}: the run-as login cannot see it; it needs ALTER ANY LOGIN "
             "or VIEW ANY DEFINITION",
         )
     listed: dict[str, Database] = {}
-    for name in dict.fromkeys(desired.databases):
+    for name in _listed(desired.databases):
         problem, database = _database_problem(cursor, name, sid=sid, account=account)
         if problem is not None:
             found.append(problem)
@@ -353,8 +402,14 @@ def _create_problems(cursor: Cursor, account: str) -> list[str]:
     row = cursor.fetchone()
     if not (row and row[0]):
         problems.append("the run-as login: no ALTER ANY LOGIN (UC-4 §7.5)")
-    cursor.execute(LOGIN, (account,))
-    others = sorted(_text(n) for n, _ in cursor.fetchall() if _text(n).upper() == account.upper())
+    same = _same_name(cursor, account)
+    exact = sorted(n for n, _, _ in same if n == account)
+    others = sorted(n for n, _, _ in same if n != account)
+    if exact:
+        problems.append(
+            f"login {account}: the server has a principal of that name already, a login "
+            "made since the plan or a server role"
+        )
     if others:
         problems.append(
             f"login {account}: the server has {', '.join(others)}, whose name differs only "
@@ -379,7 +434,7 @@ def _database_problem(
     refusal = database.refusal()
     if refusal is not None:
         return f"database {database.name}: {refusal} (UC-4 §7.5)", None
-    cursor.execute(HAS_ACCESS, (database.name,))
+    cursor.execute(own_user_query(database.name))
     row = cursor.fetchone()
     if not (row and row[0]):
         return f"database {database.name}: the run-as login has no user there", None
@@ -445,8 +500,12 @@ def _revoke_problems(cursor: Cursor, subject: str, listed: dict[str, Database]) 
     if database is None:
         return []
     cursor.execute(role_query(database.name), (role,))
-    fixed = any(bool(f) for _, n, f in cursor.fetchall() if _text(n) == role)
-    return _right_to_change(cursor, database.name, role, fixed=fixed, shown=subject)
+    rows = [bool(f) for _, n, f in cursor.fetchall() if _text(n) == role]
+    if not rows:
+        # Dropped since the read: the membership went with it, so the revoke
+        # has nothing to do and the step issues nothing.
+        return []
+    return _right_to_change(cursor, database.name, role, fixed=rows[0], shown=subject)
 
 
 def _right_to_change(

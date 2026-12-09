@@ -11,8 +11,8 @@ import pytest
 from sopuli.driver.mssql.provisioning import (
     ALTER_ANY_LOGIN,
     DATABASE,
-    HAS_ACCESS,
     LOGIN,
+    SEES_LOGINS,
     Database,
     alter_role_query,
     direct_query,
@@ -21,6 +21,7 @@ from sopuli.driver.mssql.provisioning import (
     in_database_query,
     missing,
     observe,
+    own_user_query,
     refused_query,
     role_query,
     same_name_query,
@@ -67,7 +68,7 @@ def _db(name: str, **kw: Any) -> Answers:
     )
     return {
         (DATABASE, (name,)): [row],
-        (HAS_ACCESS, (name,)): [(kw.get("access_ok", 1),)],
+        own_user_query(name): [(kw.get("access_ok", 1),)],
         in_database_query(name): [
             (kw.get("alter_any_user", 1), kw.get("db_owner", 0), kw.get("view", 1))
         ],
@@ -75,7 +76,7 @@ def _db(name: str, **kw: Any) -> Answers:
 
 
 def _login(name: str = "acme_app") -> Answers:
-    return {(LOGIN, (name,)): [(name, SID)]}
+    return {(LOGIN, (name,)): [(name, SID, 0)]}
 
 
 def _user(database: str, principal_id: int = 5) -> Answers:
@@ -170,13 +171,38 @@ def test_an_existing_login_the_run_as_login_cannot_see_is_named() -> None:
     )
 
 
+def test_an_existing_login_a_login_that_sees_every_login_cannot_find_is_gone() -> None:
+    """Dropped since the plan read it, or another login now matches it."""
+    assert _missing({SEES_LOGINS: [(1,)], **_db("acme")}, "acme") == (
+        "login acme_app: not found, or more than one login matches it; run user apply again",
+    )
+
+
+def test_a_create_beside_a_principal_of_the_same_name_is_refused() -> None:
+    """A server role of the name, or a login made since the plan."""
+    found = _missing({(LOGIN, ("acme_app",)): [("acme_app", SID, 1)]}, create=True)
+    assert found == (
+        "login acme_app: the server has a principal of that name already, a login made "
+        "since the plan or a server role",
+    )
+
+
+def test_a_database_listed_twice_by_case_is_read_once() -> None:
+    assert _missing(_login(), "acme", "ACME") == ("database acme",)
+
+
+def test_a_revoke_of_a_role_dropped_since_the_read_needs_nothing() -> None:
+    answers = {**_login(), **_db("acme"), **_user("acme")}
+    assert _missing(answers, "acme", revokes={"acme.gone_role"}) == ()
+
+
 def test_a_create_needs_alter_any_login() -> None:
     found = _missing({ALTER_ANY_LOGIN: [(0,)]}, create=True)
     assert found == ("the run-as login: no ALTER ANY LOGIN (UC-4 §7.5)",)
 
 
 def test_a_create_is_refused_beside_a_login_whose_name_differs_only_in_case() -> None:
-    found = _missing({(LOGIN, ("acme_app",)): [("ACME_APP", SID)]}, create=True)
+    found = _missing({(LOGIN, ("acme_app",)): [("ACME_APP", SID, 0)]}, create=True)
     assert found == (
         "login acme_app: the server has ACME_APP, whose name differs only in case; user "
         "apply does not create a second login a DBA reads as the same name",
@@ -349,6 +375,7 @@ def test_a_revoke_needs_the_right_to_the_role_as_the_read_spelled_it() -> None:
         **_login(),
         **_db("acme"),
         **_user("acme"),
+        (role_query("acme"), ("hand_role",)): [(9, "hand_role", 0)],
         (alter_role_query("acme"), ("hand_role",)): [(0,)],
     }
     found = _missing(answers, "acme", revokes={"acme.hand_role"})

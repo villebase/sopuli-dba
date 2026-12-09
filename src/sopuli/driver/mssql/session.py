@@ -1006,10 +1006,12 @@ class MssqlSession(StatementRunning, ClosesConnection):
     def apply_attributes(self, *args: Any, **kwargs: Any) -> NoReturn:
         self._fault("apply login attributes")
 
-    def observe_account(self, account: str, databases: Sequence[str] = ()) -> Observed:
+    def observe_account(self, account: str, databases: Sequence[str]) -> Observed:
         """``account`` as `user apply` plans from it, in each of
         ``databases``, the entry's ``mssql.databases``
-        (:func:`~sopuli.driver.mssql.provisioning.observe`)."""
+        (:func:`~sopuli.driver.mssql.provisioning.observe`). Required, with
+        no default: a caller that left it out would plan a login that holds
+        users and roles as holding none."""
         return self._read(lambda cursor: provisioning.observe(cursor, account, databases))
 
     def check_provisionable(

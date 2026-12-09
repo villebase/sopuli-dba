@@ -226,6 +226,11 @@ class Desired:
     databases: tuple[str, ...] = ()
     """On SQL Server, ``mssql.databases``: where the login gets a user, in
     the config's order. Empty elsewhere."""
+    check_policy: bool = True
+    """On SQL Server, ``CHECK_POLICY``, which the create sends (#1790, S-B).
+    The default is the server's. No other product reads it."""
+    check_expiration: bool = False
+    """On SQL Server, ``CHECK_EXPIRATION``, as :attr:`check_policy`."""
 
 
 class ActionKind(StrEnum):

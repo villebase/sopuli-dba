@@ -14,7 +14,9 @@ from sopuli.driver.mssql.provisioning import (
     HAS_ACCESS,
     LOGIN,
     SEES_LOGINS,
+    ChangedSinceReadError,
     Database,
+    Step,
     alter_role_query,
     direct_query,
     fixed_query,
@@ -25,10 +27,12 @@ from sopuli.driver.mssql.provisioning import (
     refused_query,
     role_query,
     same_name_query,
+    spelled_database,
     split_key,
+    step,
     user_query,
 )
-from sopuli.provision import Desired, RoleGrantState
+from sopuli.provision import Action, ActionKind, Desired, RoleGrantState
 
 SID = b"\x01\x02"
 Answers = dict[Any, list[tuple[Any, ...]]]
@@ -421,3 +425,132 @@ def test_a_key_splits_at_its_first_dot() -> None:
 
 def test_a_usable_database_has_no_refusal() -> None:
     assert Database("acme", "ONLINE", False, "MULTI_USER", True, True).refusal() is None
+
+
+# ------------------------------------------------------------------- step ---
+
+
+def _step(answers: Answers, kind: ActionKind, subject: str) -> Step | None:
+    return step(_Cursor(answers), "acme_app", Action(kind, subject, None))
+
+
+def test_a_create_user_names_the_login_with_dbo_its_schema() -> None:
+    found = _step({**_login(), **_db("acme")}, ActionKind.CREATE_USER, "acme")
+    assert found == Step(
+        "acme", "CREATE USER [acme_app] FOR LOGIN [acme_app] WITH DEFAULT_SCHEMA = [dbo]"
+    )
+
+
+def test_a_create_user_where_the_login_has_a_user_by_now_sends_nothing() -> None:
+    assert (
+        _step({**_login(), **_db("acme"), **_user("acme")}, ActionKind.CREATE_USER, "acme") is None
+    )
+
+
+def test_a_grant_names_the_role_and_the_user_as_the_server_spells_them() -> None:
+    answers = {**_login(), **_db("acme"), **_user("acme"), **_role("acme", "Acme_App_Role")}
+    found = _step(answers, ActionKind.GRANT, "acme.ACME_APP_ROLE")
+    assert found == Step("acme", "ALTER ROLE [Acme_App_Role] ADD MEMBER [acme_app]")
+
+
+def test_a_grant_of_a_role_with_a_dot_and_a_bracket_is_quoted() -> None:
+    answers = {**_login(), **_db("acme"), **_user("acme"), **_role("acme", "acme.read]role")}
+    found = _step(answers, ActionKind.GRANT, "acme.ACME.READ]ROLE")
+    assert found == Step("acme", "ALTER ROLE [acme.read]]role] ADD MEMBER [acme_app]")
+
+
+def test_a_grant_of_a_role_the_user_holds_by_now_sends_nothing() -> None:
+    """The server takes an add of a member already in the role (RA4)."""
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "acme_app_role"),
+        (held_query("acme"), (5,)): [(7, "acme_app_role")],
+    }
+    assert _step(answers, ActionKind.GRANT, "acme.ACME_APP_ROLE") is None
+
+
+@pytest.mark.parametrize(
+    ("kw", "message"),
+    [
+        ({"state": "OFFLINE"}, "database acme: is OFFLINE, not ONLINE"),
+        ({"access_ok": 0}, "database acme: the run-as login has no user there"),
+        ({"as_user": 0}, "database acme: the run-as login has no user there"),
+        ({"view": 0}, "database acme: the run-as login has no VIEW DEFINITION there"),
+    ],
+)
+def test_a_database_that_changed_since_the_plan_is_not_read(
+    kw: dict[str, Any], message: str
+) -> None:
+    """Its catalog read would be refused, 916 or 942; the step says to run
+    again instead."""
+    cursor = _Cursor({**_login(), **_db("acme", **kw), **_user("acme")})
+    with pytest.raises(ChangedSinceReadError, match=message):
+        step(cursor, "acme_app", Action(ActionKind.CREATE_USER, "acme", None))
+    assert user_query("acme") not in [query for query, _ in cursor.sent]
+
+
+def test_a_create_user_in_a_database_now_in_a_group_is_refused() -> None:
+    with pytest.raises(ChangedSinceReadError, match="in an Availability Group"):
+        _step({**_login(), **_db("acme", group=1)}, ActionKind.CREATE_USER, "acme")
+
+
+def test_a_grant_of_a_role_check_4_refuses_by_now_is_refused() -> None:
+    """A DBA made the role a member of db_owner after the plan."""
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "acme_app_role"),
+        (held_query("acme"), (7,)): [(16384, "db_owner")],
+    }
+    with pytest.raises(ChangedSinceReadError, match="is a member of db_owner"):
+        _step(answers, ActionKind.GRANT, "acme.ACME_APP_ROLE")
+
+
+def test_the_default_database_is_spelled_as_the_server_does() -> None:
+    """Under a case-sensitive collation the config's spelling names none."""
+    answers = {(DATABASE, ("ACME",)): [("acme", "ONLINE", 0, "MULTI_USER", 0, 1)]}
+    assert spelled_database(_Cursor(answers), "ACME") == "acme"
+    with pytest.raises(ChangedSinceReadError, match="database other: not found"):
+        spelled_database(_Cursor(answers), "other")
+
+
+def test_a_revoke_drops_a_role_the_user_holds_as_the_plan_read_it() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        (held_query("acme"), (5,)): [(7, "acme_app_role")],
+    }
+    found = _step(answers, ActionKind.REVOKE, "acme.acme_app_role")
+    assert found == Step("acme", "ALTER ROLE [acme_app_role] DROP MEMBER [acme_app]")
+
+
+def test_a_revoke_of_a_role_no_longer_held_sends_nothing() -> None:
+    """The server takes a drop of a member not in the role (RA4), so the
+    answer would not say; the read does."""
+    answers = {**_login(), **_db("acme"), **_user("acme")}
+    assert _step(answers, ActionKind.REVOKE, "acme.acme_app_role") is None
+
+
+@pytest.mark.parametrize(
+    ("answers", "subject", "message"),
+    [
+        ({}, "acme.R", "login acme_app: not found"),
+        (_login(), "acme.R", "database acme: not found"),
+        ({**_login(), **_db("acme")}, "acme.R", "login acme_app has no user there"),
+        ({**_login(), **_db("acme"), **_user("acme")}, "acme.R", "role acme.R: not found"),
+    ],
+)
+def test_a_grant_of_what_changed_since_the_plan_is_refused(
+    answers: Answers, subject: str, message: str
+) -> None:
+    with pytest.raises(ChangedSinceReadError, match=message):
+        _step(answers, ActionKind.GRANT, subject)
+
+
+def test_a_step_no_sql_server_statement_runs_is_a_fault() -> None:
+    with pytest.raises(ValueError, match="no SQL Server statement"):
+        _step(_login(), ActionKind.DEFAULT_ROLE, "roles")

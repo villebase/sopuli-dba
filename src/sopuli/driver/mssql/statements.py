@@ -21,6 +21,7 @@ as :func:`quoted_name` writes it (§6.4).
 from __future__ import annotations
 
 from sopuli.config import charsets
+from sopuli.driver.mssql.admin import bracketed
 from sopuli.driver.mssql.password import hex_literal
 from sopuli.driver.protocol import DriverError
 from sopuli.exit_codes import ExitCode
@@ -95,6 +96,31 @@ def restore_policy(login: str, *, policy: bool, expiration: bool) -> str:
         f"ALTER LOGIN {quoted_name(login)} WITH CHECK_POLICY = {_on(policy)}, "
         f"CHECK_EXPIRATION = {_on(expiration)}"
     )
+
+
+def create_login(
+    login: str,
+    value: bytes,
+    *,
+    policy: bool,
+    expiration: bool,
+    default_database: str | None,
+) -> str:
+    """`user apply`'s create (UC-4 §7.5): the value, as a hex literal, and
+    the declared flags in the same statement. Unlike ``ALTER LOGIN``, the
+    create takes a value with ``CHECK_POLICY`` on, so a new login never has
+    the policy off (``02-mssql-privileges.md`` §9, CT0). Without a
+    ``default_database`` the login's default is the server's, ``master``.
+    """
+    if expiration and not policy:
+        raise ValueError("CHECK_EXPIRATION is on only with CHECK_POLICY on")
+    text = (
+        f"CREATE LOGIN {quoted_name(login)} WITH PASSWORD = {hex_literal(value)} HASHED, "
+        f"CHECK_POLICY = {_on(policy)}, CHECK_EXPIRATION = {_on(expiration)}"
+    )
+    if default_database is not None:
+        text += f", DEFAULT_DATABASE = {bracketed(default_database)}"
+    return text
 
 
 def disable(login: str) -> str:

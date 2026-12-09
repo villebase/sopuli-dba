@@ -10,6 +10,7 @@ what a dry run does not do. The delivery is a fake backend, the journal a
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -137,13 +138,13 @@ class PersonalSession(ProvisionSession):
         self.appears_on: int | None = None
         self.observes = 0
 
-    def observe_account(self, account: str) -> Any:
+    def observe_account(self, account: str, databases: Sequence[str] | None = None) -> Any:
         self.observes += 1
         if self.appears_on == self.observes:
             self.accounts[account.upper()] = self.appears_as or converged(roles=())
         if self.observe_error_on == self.observes:
             raise DriverError("ORA-03114: not connected to ORACLE", code="ORA-03114")
-        return super().observe_account(account)
+        return super().observe_account(account, databases)
 
     #: On this observe, counting from 1, the read fails.
     observe_error_on: int | None = None

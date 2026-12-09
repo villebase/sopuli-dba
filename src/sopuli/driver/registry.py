@@ -390,8 +390,11 @@ DRIVERS: dict[str, DatabaseDriver] = {
         # `expire-password`, refused at plan time by capability. And `sql run`
         # (UC-3, #1727). Each driver names `sql.run` itself rather than the
         # shared set holding it, so a driver added later runs it only once it
-        # has a runner and a dialect.
-        commands=CONNECTING_COMMANDS | {"sql.run"},
+        # has a runner and a dialect. UC-4: `user apply` for application
+        # accounts (#1794), each login given a user and its roles in each
+        # database its entry's `mssql.databases` lists. A personal rule's
+        # `roles` are refused at config load until #1795.
+        commands=CONNECTING_COMMANDS | {"sql.run", "user.apply"},
         not_applicable=frozenset({"profile", "valid_until"}),
         no_profiles="SQL Server has no profiles; declare these logins by name with `accounts:`",
         seen_reset_unmasked=(

@@ -2,7 +2,7 @@
 
 # sopuli user
 
-Create the declared accounts and keep their roles (UC-4). Oracle, PostgreSQL, MySQL, MariaDB.
+Create the declared accounts and keep their roles (UC-4). Every supported product.
 
 The work runs as the account `run_as:` or `--as` names, never as the
 account the tool uses for its own work.
@@ -45,18 +45,27 @@ with the plugin `mariadb.plugin` names, and makes the one declared role
 its default role. A role is named alone, with no host. An existing
 account's plugin is reported, never changed.
 
+On SQL Server it creates an application login as the config writes it,
+with the policy flags `mssql.check_policy` and `mssql.check_expiration`
+declare, policy on and expiration off by default, and gives it a user in
+each database `mssql.databases` lists, the first its default. Each role
+is a database role, granted in each of those databases. A personal
+account there is not built yet.
+
 It connects as the account `run_as:` or `--as` names. On Oracle that needs
 `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
 each role; on PostgreSQL, `CREATEROLE` without superuser, and `ADMIN
 OPTION` on each role; on MySQL, `CREATE USER`, and `WITH ADMIN OPTION` on
 each role or `ROLE_ADMIN`; on MariaDB, `CREATE USER`, `WITH ADMIN OPTION`
-on each role, and `UPDATE` on the `mysql` schema to set a default role.
-A PostgreSQL superuser, and a MySQL account
+on each role, and `UPDATE` on the `mysql` schema to set a default role;
+on SQL Server, `ALTER ANY LOGIN`, and in each database a user, `ALTER
+ANY USER`, `VIEW DEFINITION`, and `ALTER` on each role, or membership of
+`db_owner` for a fixed role. A PostgreSQL superuser, and a MySQL account
 that can use `SYSTEM_USER`, are refused with exit 9 before any account is
 read. Before anything changes, the command reads every account on every
 target and refuses the whole run, exit 5, where a target
-lacks a declared role, profile or tablespace, the run-as account lacks a
-right, or a target is of another product. An account to create with no
+lacks a declared role, profile or tablespace, or the run-as account lacks
+a right. An account to create with no
 `current` in the vault is refused, exit 1: seed it with `creds generate
 --promote`. While a `pending` is staged, the account is created with
 `current`, and `creds apply` finishes the rotation.

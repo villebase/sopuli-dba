@@ -37,6 +37,7 @@ from sopuli.config.kubernetes import build_kubernetes
 from sopuli.config.model import (
     Application,
     MariadbOptions,
+    MssqlOptions,
     OracleOptions,
     Override,
     Quota,
@@ -74,6 +75,7 @@ APPLICATION_KEYS = (
     "policy",
     "oracle",
     "mariadb",
+    "mssql",
     "kubernetes",
     "overrides",
     "roles",
@@ -86,6 +88,9 @@ MARIADB_KEYS = ("plugin",)
 #: The plugins `user apply` creates a MariaDB account with: the ones the
 #: driver computes a stored value for (UC-4 §7.4).
 MARIADB_PLUGINS = ("mysql_native_password", "ed25519")
+
+#: An application entry's `mssql:` block (UC-4 §7.5, #1790).
+MSSQL_KEYS = ("databases", "check_policy", "check_expiration")
 
 #: What an `overrides:` entry may patch. `accounts` is absent on purpose --
 #: see `_build_override`. `roles_exact` is absent too: whether an entry revokes
@@ -216,6 +221,7 @@ def _build_entry(raw: Any, *, at: KeyPath, named: bool) -> Application:
         policy=optional_string(entry, "policy", at=at),
         oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=ORACLE_KEYS),
         mariadb=build_mariadb(entry.get("mariadb"), at=at.key("mariadb")),
+        mssql=build_mssql(entry.get("mssql"), at=at.key("mssql")),
         kubernetes=build_kubernetes(entry.get("kubernetes"), at=at.key("kubernetes")),
         overrides=_build_overrides(entry.get("overrides"), at=at.key("overrides")),
         roles=build_roles(entry, at=at),
@@ -422,6 +428,60 @@ def build_mariadb(raw: Any, *, at: KeyPath) -> MariadbOptions:
             hint=f"name one of {', '.join(MARIADB_PLUGINS)}, the plugins it computes a value for",
         )
     return MariadbOptions(plugin=plugin)
+
+
+def build_mssql(raw: Any, *, at: KeyPath) -> MssqlOptions:
+    """An `mssql:` block: ``databases``, and the policy flags the create
+    sends.
+
+    A database name with a ``.`` is refused: the planner keys a role
+    ``<database>.<role>`` and splits the key at its first ``.``. A name the
+    list holds twice, by ``upper()``, is refused, as the server compares
+    database names. ``check_expiration`` on with ``check_policy`` off is
+    refused: the server keeps expiration only with the policy on.
+    """
+    if raw is None:
+        return MssqlOptions()
+    options = mapping(raw, at=at)
+    reject_unknown_keys(options, allowed=MSSQL_KEYS, at=at)
+    databases: tuple[str, ...] = ()
+    if "databases" in options:
+        databases = string_list(options["databases"], at=at.key("databases"))
+    seen: set[str] = set()
+    for index, name in enumerate(databases):
+        here = at.key("databases").index(index)
+        if name != name.strip(" "):
+            raise ConfigError(
+                f"`mssql: databases` holds {name!r}, which starts or ends with a space",
+                at=here,
+                hint="write the database's name as the server shows it",
+            )
+        if "." in name:
+            raise ConfigError(
+                f"`mssql: databases` holds {name!r}, with a `.`, which user apply cannot "
+                "address: a role is keyed `<database>.<role>`",
+                at=here,
+                hint="rename the database, or leave it out of the list",
+            )
+        if name.upper() in seen:
+            raise ConfigError(
+                f"`mssql: databases` holds {name!r} twice, by the server's comparison",
+                at=here,
+                hint="list each database once",
+            )
+        seen.add(name.upper())
+    check_policy = optional_bool(options, "check_policy", at=at)
+    check_expiration = optional_bool(options, "check_expiration", at=at)
+    if check_expiration and check_policy is False:
+        raise ConfigError(
+            "`mssql: check_expiration` is on and `check_policy` is off, which SQL Server "
+            "does not keep: expiration is checked only with the policy on",
+            at=at.key("check_expiration"),
+            hint="turn `check_policy` on, or `check_expiration` off",
+        )
+    return MssqlOptions(
+        databases=databases, check_policy=check_policy, check_expiration=check_expiration
+    )
 
 
 def _build_quota(raw: Any, *, at: KeyPath) -> tuple[Quota, ...]:

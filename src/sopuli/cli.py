@@ -6931,7 +6931,7 @@ def _open_sql_session(
 
 @cli.group("user")
 def user_group() -> None:
-    """Create the declared accounts and keep their roles (UC-4). Oracle, PostgreSQL, MySQL, MariaDB.
+    """Create the declared accounts and keep their roles (UC-4). Every supported product.
 
     The work runs as the account `run_as:` or `--as` names, never as the
     account the tool uses for its own work.
@@ -6995,18 +6995,27 @@ def user_apply_command(
     its default role. A role is named alone, with no host. An existing
     account's plugin is reported, never changed.
 
+    On SQL Server it creates an application login as the config writes it,
+    with the policy flags `mssql.check_policy` and `mssql.check_expiration`
+    declare, policy on and expiration off by default, and gives it a user in
+    each database `mssql.databases` lists, the first its default. Each role
+    is a database role, granted in each of those databases. A personal
+    account there is not built yet.
+
     It connects as the account `run_as:` or `--as` names. On Oracle that needs
     `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
     each role; on PostgreSQL, `CREATEROLE` without superuser, and `ADMIN
     OPTION` on each role; on MySQL, `CREATE USER`, and `WITH ADMIN OPTION` on
     each role or `ROLE_ADMIN`; on MariaDB, `CREATE USER`, `WITH ADMIN OPTION`
-    on each role, and `UPDATE` on the `mysql` schema to set a default role.
-    A PostgreSQL superuser, and a MySQL account
+    on each role, and `UPDATE` on the `mysql` schema to set a default role;
+    on SQL Server, `ALTER ANY LOGIN`, and in each database a user, `ALTER
+    ANY USER`, `VIEW DEFINITION`, and `ALTER` on each role, or membership of
+    `db_owner` for a fixed role. A PostgreSQL superuser, and a MySQL account
     that can use `SYSTEM_USER`, are refused with exit 9 before any account is
     read. Before anything changes, the command reads every account on every
     target and refuses the whole run, exit 5, where a target
-    lacks a declared role, profile or tablespace, the run-as account lacks a
-    right, or a target is of another product. An account to create with no
+    lacks a declared role, profile or tablespace, or the run-as account lacks
+    a right. An account to create with no
     `current` in the vault is refused, exit 1: seed it with `creds generate
     --promote`. While a `pending` is staged, the account is created with
     `current`, and `creds apply` finishes the rotation.
@@ -7623,8 +7632,12 @@ def _user_apply_intent(
     bindings: Sequence[Binding],
     candidates: Sequence[user_apply.PersonalCandidate] = (),
 ) -> list[str]:
-    """What `user apply` may do to each account; ``revoke`` only under `roles_exact`."""
-    exact = any(user_apply.desired_for(config, binding).exact for binding in bindings)
+    """What `user apply` may do to each account; ``revoke`` only under `roles_exact`,
+    and ``create_user`` only where an entry lists SQL Server databases. One list
+    serves every unit, so it names what any of them may do."""
+    desired = [user_apply.desired_for(config, binding) for binding in bindings]
+    exact = any(one.exact for one in desired)
+    users = ["create_user"] if any(one.databases for one in desired) else []
     # Only the entries that could declare a candidate on its own target: the
     # one that names it, and the predicates there.
     exact = exact or any(
@@ -7633,7 +7646,14 @@ def _user_apply_intent(
         for rule in rules_for(config, one.target)
         if rule.is_user_apply_entry and (rule == one.named or rule.is_predicate)
     )
-    return ["create", "grant", *(["revoke"] if exact else []), "default_role", "attribute"]
+    return [
+        "create",
+        *users,
+        "grant",
+        *(["revoke"] if exact else []),
+        "default_role",
+        "attribute",
+    ]
 
 
 #: `SOPULI-20007`'s hint where `user apply`'s session refused it, by product

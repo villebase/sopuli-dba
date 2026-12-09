@@ -485,6 +485,77 @@ def test_the_plugin_is_refused_on_another_products_target() -> None:
     assert "Oracle target 'appdb-dev-alpha'" in message
 
 
+MSSQL_SERVER: dict[str, Any] = {
+    "name": "ms-dev",
+    "type": "mssql",
+    "dsn": "ms-dev.example.com:1433",
+    "vault": "vault-dev",
+}
+
+
+def mssql(**keys: Any) -> dict[str, Any]:
+    return document(targets=[MSSQL_SERVER], applications=[{**APPLICATION, **keys}])
+
+
+def test_roles_databases_and_flags_load_on_a_sql_server_binding() -> None:
+    """#1794: a role is granted in each listed database (UC-4 §7.5)."""
+    config = build_config(
+        mssql(
+            roles=["acme_read_role"],
+            mssql={"databases": ["acme", "acme_hist"], "check_expiration": True},
+        )
+    )
+
+    options = config.applications[0].mssql
+    assert options.databases == ("acme", "acme_hist")
+    assert (options.policy, options.expiration) == (True, True)
+
+
+def test_the_flags_default_to_the_servers() -> None:
+    options = build_config(mssql(mssql={"databases": ["acme"]})).applications[0].mssql
+    assert (options.policy, options.expiration) == (True, False)
+
+
+def test_roles_without_databases_are_refused_on_sql_server() -> None:
+    """Without a database a role would be granted nowhere (#1790, S-C)."""
+    message = refused(mssql(roles=["acme_read_role"]))
+
+    assert "applications[0].mssql.databases" in message
+    assert "lists no `mssql: databases`" in message
+
+
+@pytest.mark.parametrize(
+    ("databases", "said"),
+    [
+        (["acme.hist"], "with a `.`"),
+        (["acme", "ACME"], "twice"),
+        ([" acme"], "starts or ends with a space"),
+    ],
+)
+def test_a_database_user_apply_cannot_address_is_refused(databases: list[str], said: str) -> None:
+    message = refused(mssql(mssql={"databases": databases}))
+
+    assert "applications[0].mssql.databases[" in message
+    assert said in message
+
+
+def test_expiration_without_the_policy_is_refused() -> None:
+    """The server keeps expiration only with the policy on (#1809)."""
+    message = refused(
+        mssql(mssql={"databases": ["acme"], "check_policy": False, "check_expiration": True})
+    )
+
+    assert "applications[0].mssql.check_expiration" in message
+
+
+def test_the_mssql_block_is_refused_on_another_products_target() -> None:
+    message = refused(application(mssql={"databases": ["acme"]}))
+
+    assert "applications[0].mssql" in message
+    assert "application 'acme' sets `mssql:`" in message
+    assert "Oracle target 'appdb-dev-alpha'" in message
+
+
 def test_a_personal_rules_roles_load_on_a_postgresql_target() -> None:
     config = build_config(
         document(
@@ -735,8 +806,8 @@ def test_declared_roles_on_a_target_the_entry_does_not_bind() -> None:
     assert declared_roles(config, "acme_app_user", "appdb-dev-alpha") == (frozenset(), False)
 
 
-def test_schema_5_9_validates_samples() -> None:
-    assert SCHEMA_VERSION == "5.9"
+def test_schema_5_10_validates_samples() -> None:
+    assert SCHEMA_VERSION == "5.10"
     path = Path(__file__).resolve().parents[2] / "docs" / "schemas" / SCHEMA_FILENAME
     validator = Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
     sample = {
@@ -786,3 +857,16 @@ def test_schema_5_9_validates_samples() -> None:
     assert list(validator.iter_errors({"version": 1, "applications": [other]}))
     personal = {"accounts": ["dev_alpha@%"], "mariadb": {"plugin": "ed25519"}}
     assert list(validator.iter_errors({"version": 1, "personal_accounts": [personal]})) == []
+    login = {
+        "name": "acme",
+        "accounts": ["acme_app_user"],
+        "mssql": {"databases": ["acme"], "check_policy": True, "check_expiration": False},
+    }
+    assert list(validator.iter_errors({"version": 1, "applications": [login]})) == []
+    dotted = {**login, "mssql": {"databases": ["acme.hist"]}}
+    assert list(validator.iter_errors({"version": 1, "applications": [dotted]}))
+    for spaced in (" acme", "acme ", " "):
+        padded = {**login, "mssql": {"databases": [spaced]}}
+        assert list(validator.iter_errors({"version": 1, "applications": [padded]}))
+    short = {**login, "mssql": {"databases": ["a", "acme hist"]}}
+    assert list(validator.iter_errors({"version": 1, "applications": [short]})) == []

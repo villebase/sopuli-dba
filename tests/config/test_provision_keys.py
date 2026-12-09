@@ -555,6 +555,21 @@ def test_a_personal_rule_with_only_a_plugin_is_a_user_apply_entry() -> None:
     assert config.personal_accounts[0].is_user_apply_entry
 
 
+@pytest.mark.parametrize("predicate", [{"role": "dev_hand_role"}, {"profile": "default"}])
+def test_a_plugin_on_a_predicate_entry_is_refused(predicate: dict[str, str]) -> None:
+    """A predicate entry creates no account, so a plugin there would do nothing."""
+    message = refused(
+        document(
+            targets=[PERSONAL_MARIADB],
+            personal_accounts=[{**predicate, "mariadb": {"plugin": "ed25519"}}],
+        )
+    )
+
+    assert "personal_accounts[0].mariadb.plugin" in message
+    assert f"declared by `{next(iter(predicate))}:`" in message
+    assert "creates no account" in message
+
+
 def test_a_personal_rules_role_with_a_host_is_refused_on_a_mariadb_target() -> None:
     """A MariaDB role has no host (UC-4 §7.4)."""
     message = refused(personal_mariadb(roles=["dev_read_role@%"]))

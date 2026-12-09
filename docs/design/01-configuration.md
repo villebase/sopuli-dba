@@ -962,7 +962,7 @@ entry of its own (C4).
 | `roles_exact` | an application entry, a `personal_accounts:` entry; not an override | `true` revokes the roles the config does not list (UC-4 §4). Default `false`. Refused without a non-empty `roles` |
 | `oracle.default_tablespace`, `oracle.temporary_tablespace` | an application entry, a `personal_accounts:` entry | the tablespaces of an account `user apply` creates or changes |
 | `oracle.quota` | the same | a mapping of tablespace to limit: `unlimited`, or digits with an optional `K`, `M`, `G` or `T`, such as `500M`. Case does not matter. A limit is text, so `100` is written `"100"` |
-| `mariadb.plugin` | an application entry, a `personal_accounts:` entry | the authentication plugin of a MariaDB account `user apply` creates: `mysql_native_password` or `ed25519`. No default, so a MariaDB create without it is refused at plan time. An existing account's plugin is never changed (UC-4 §7.4). Added in config schema 5.8 for an application entry (#1788), and in 5.9 for a personal entry (#1789) |
+| `mariadb.plugin` | an application entry, a `personal_accounts:` entry that names its `accounts:` | the authentication plugin of a MariaDB account `user apply` creates: `mysql_native_password` or `ed25519`. No default, so a MariaDB create without it is refused at plan time. On an entry declared by `role:` or `profile:`, which creates no account, it is refused when the file loads. An existing account's plugin is never changed (UC-4 §7.4). Added in config schema 5.8 for an application entry (#1788), and in 5.9 for a personal entry (#1789) |
 
 `roles` may sit on a `personal_accounts:` entry that declares its accounts by
 `profile:` or `role:`. The `oracle:` block of a personal entry takes the three

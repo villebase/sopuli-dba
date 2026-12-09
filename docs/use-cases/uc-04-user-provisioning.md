@@ -206,7 +206,8 @@ declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
 from its policy's `account.profile`, where the entry is a `user apply` entry.
 A `user apply` entry is an entry that declares non-empty `roles`, any Oracle
 creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`), or
-`mariadb.plugin`. An entry with none of these is not one: `user apply` neither grants roles to its
+`mariadb.plugin`, which only an entry that names its accounts may set. An
+entry with none of these is not one: `user apply` neither grants roles to its
 accounts nor assigns them a profile, so the check leaves it alone and a UC-2
 config that loads today keeps loading. The policy is the entry's `policy:`, or
 `defaults.policy`. A policy with no `account.profile` does not conflict. The comparison is by `upper()`, as the

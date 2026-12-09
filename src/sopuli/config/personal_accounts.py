@@ -118,6 +118,17 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
             at=at.key("roles_exact"),
             hint=f"add {role!r} to `roles:`: without it the accounts would leave the declared set",
         )
+    mariadb = build_mariadb(entry.get("mariadb"), at=at.key("mariadb"))
+    if mariadb.plugin is not None and "accounts" not in entry:
+        # A predicate entry creates no account, and the plugin of an existing
+        # one is never changed (UC-4 §7.4), so the key would load and do
+        # nothing but make the entry a `user apply` entry.
+        raise ConfigError(
+            "`mariadb: plugin` sits on an entry declared by "
+            f"`{declared[0]}:`, which creates no account",
+            at=at.key("mariadb").key("plugin"),
+            hint="name the accounts to create in an entry of their own, with `accounts:`",
+        )
     return PersonalAccountRule(
         accounts=_build_accounts(entry, at=at) if "accounts" in entry else (),
         profile=optional_string(entry, "profile", at=at),
@@ -127,7 +138,7 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
         roles=roles,
         roles_exact=roles_exact,
         oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=CREATION_KEYS),
-        mariadb=build_mariadb(entry.get("mariadb"), at=at.key("mariadb")),
+        mariadb=mariadb,
     )
 
 

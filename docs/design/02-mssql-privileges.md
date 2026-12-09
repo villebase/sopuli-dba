@@ -888,6 +888,17 @@ memberships there, as the run-as login, never as the tool login
   it, and the next batches run in that database; `USE [master]` moves it to
   `master`. `USE` and `CREATE USER` in one batch also work,
   and leave the session in the database (RA3).
+- **Reading the plan.** The catalog shows a login only the principals it owns
+  or holds a right on. Without `VIEW DEFINITION` in a database, its roles
+  and the account's user read as missing. Without `ALTER ANY LOGIN` or `VIEW
+  ANY DEFINITION`, a login that exists reads as missing. A login with no
+  user in a database is refused any read of its catalog, `916`, so the check
+  asks `HAS_DBACCESS` first. A `sysadmin` login enters as `dbo` and counts
+  as having a user; one that enters only as `guest` does not. The plan-time
+  check reads each right with `HAS_PERMS_BY_NAME` and names what is lacking,
+  the first in each database (#1793,
+  `tests/driver/test_mssql_provision_live.py`, run on the same three
+  releases).
 
 These statements give a run-as login `acme_dba` the rights in a database
 `acme`, for user-defined roles:
@@ -898,4 +909,5 @@ USE [acme];
 CREATE USER [acme_dba] FOR LOGIN [acme_dba];
 GRANT ALTER ANY USER TO [acme_dba];
 GRANT ALTER ANY ROLE TO [acme_dba];
+GRANT VIEW DEFINITION TO [acme_dba];
 ```

@@ -1,0 +1,227 @@
+"""What `user apply` reads and checks on a live SQL Server (#1793).
+
+Tier 1. `sa` makes a database with two roles: one a run-as login may change,
+and one that holds `ALTER` on the database, which guardrail check 4 refuses.
+It makes a login with a user there, a member of the first role, and a
+run-as login with the rights UC-4 §7.5 names, read through the driver's own
+session. Everything this file makes starts `w2_` and is dropped after.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+pytest.importorskip("pyodbc")
+session_module = pytest.importorskip("sopuli.driver.mssql.session")
+
+from sopuli.config.model import ExpandedTarget, Target, TargetMssql  # noqa: E402
+from sopuli.driver.protocol import Credential  # noqa: E402
+from sopuli.provision import Desired, RoleGrantState  # noqa: E402
+from sopuli.secrets import Secret  # noqa: E402
+
+DB = "w2_acme_up_db"
+ACCOUNT, NEW = "w2_acme_up_app", "w2_acme_up_new"
+RUN_AS, BARE, VIEWER = "w2_acme_up_dba", "w2_acme_up_bare", "w2_acme_up_viewer"
+#: A login with server rights and no user in the database, and a sysadmin
+#: login with none, which enters as dbo.
+OUTSIDER, ADMIN = "w2_acme_up_outsider", "w2_acme_up_admin"
+PASSWORD = "W2-run-as-pw1"
+
+#: A role whose name ``HAS_PERMS_BY_NAME`` would parse as two parts, unquoted.
+DOTTED = "acme.read role"
+
+
+def _sa(live_mssql: Any, *statements: str, database: str = "master") -> None:
+    connection = live_mssql.connect()
+    try:
+        cursor = connection.cursor()
+        if database != "master":
+            cursor.execute(f"USE [{database}]")
+        for statement in statements:
+            cursor.execute(statement)
+    finally:
+        connection.close()
+
+
+def _drop(live_mssql: Any) -> None:
+    _sa(
+        live_mssql,
+        f"IF DB_ID(N'{DB}') IS NOT NULL BEGIN ALTER DATABASE [{DB}] SET SINGLE_USER "
+        f"WITH ROLLBACK IMMEDIATE; DROP DATABASE [{DB}]; END",
+        *(
+            f"IF SUSER_ID(N'{name}') IS NOT NULL DROP LOGIN [{name}]"
+            for name in (ACCOUNT, NEW, RUN_AS, BARE, VIEWER, OUTSIDER, ADMIN)
+        ),
+    )
+
+
+@pytest.fixture
+def made(live_mssql: Any) -> Iterator[Any]:
+    _drop(live_mssql)
+    try:
+        _sa(
+            live_mssql,
+            f"CREATE DATABASE [{DB}]",
+            f"CREATE LOGIN [{ACCOUNT}] WITH PASSWORD = N'W2-app-pw1', CHECK_POLICY = OFF",
+            f"CREATE LOGIN [{RUN_AS}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
+            f"GRANT ALTER ANY LOGIN TO [{RUN_AS}]",
+            f"CREATE LOGIN [{BARE}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
+            f"CREATE LOGIN [{VIEWER}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
+            f"GRANT VIEW ANY DEFINITION TO [{VIEWER}]",
+            f"CREATE LOGIN [{OUTSIDER}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
+            f"GRANT ALTER ANY LOGIN TO [{OUTSIDER}]",
+            f"GRANT VIEW ANY DEFINITION TO [{OUTSIDER}]",
+            f"CREATE LOGIN [{ADMIN}] WITH PASSWORD = N'{PASSWORD}', CHECK_POLICY = OFF",
+            f"ALTER SERVER ROLE sysadmin ADD MEMBER [{ADMIN}]",
+        )
+        _sa(
+            live_mssql,
+            "CREATE ROLE acme_app_role",
+            "CREATE ROLE acme_ops_role",
+            "GRANT ALTER TO acme_ops_role",
+            f"CREATE USER [{ACCOUNT}] FOR LOGIN [{ACCOUNT}]",
+            f"ALTER ROLE acme_app_role ADD MEMBER [{ACCOUNT}]",
+            f"CREATE USER [{RUN_AS}] FOR LOGIN [{RUN_AS}]",
+            f"GRANT ALTER ANY USER TO [{RUN_AS}]",
+            f"GRANT ALTER ON ROLE::acme_app_role TO [{RUN_AS}]",
+            f"CREATE ROLE [{DOTTED}]",
+            f"GRANT ALTER ON ROLE::[{DOTTED}] TO [{RUN_AS}]",
+            f"GRANT VIEW DEFINITION TO [{RUN_AS}]",
+            f"CREATE USER [{BARE}] FOR LOGIN [{BARE}]",
+            f"CREATE USER [{VIEWER}] FOR LOGIN [{VIEWER}]",
+            f"GRANT VIEW DEFINITION TO [{VIEWER}]",
+            database=DB,
+        )
+        yield live_mssql
+    finally:
+        _drop(live_mssql)
+
+
+def _session(live_mssql: Any, login: str = RUN_AS) -> Any:
+    target = ExpandedTarget(
+        target=Target(
+            name="tier1-mssql",
+            type="mssql",
+            dsn=live_mssql.dsn,
+            mssql=TargetMssql(trust_server_certificate=True),
+        )
+    )
+    driver = session_module.MssqlDriver(correlation_id="tier1")
+    return driver.connect(target, Credential(login, Secret(PASSWORD)))
+
+
+def _desired(roles: frozenset[str] = frozenset()) -> Desired:
+    return Desired(
+        roles=roles,
+        exact=False,
+        profile=None,
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+        databases=(DB,),
+    )
+
+
+def _check(live_mssql: Any, login: str = RUN_AS, **kw: Any) -> tuple[str, ...]:
+    args: dict[str, Any] = {"profile": None, "tablespaces": frozenset(), "desired": _desired()}
+    args.update(kw)
+    roles = args.pop("roles", frozenset())
+    session = _session(live_mssql, login)
+    try:
+        return tuple(session.check_provisionable(roles, **args))
+    finally:
+        session.close()
+
+
+def test_a_login_is_read_with_its_user_and_its_role(made: Any) -> None:
+    session = _session(made)
+    try:
+        observed = session.observe_account(ACCOUNT, (DB,))
+    finally:
+        session.close()
+    assert observed.exists
+    assert observed.users == frozenset({DB.upper()})
+    assert observed.roles == (RoleGrantState(f"{DB}.acme_app_role", True),)
+    assert f"{DB}.public" in observed.maintained_roles
+    assert f"{DB}.db_owner" in observed.maintained_roles
+
+
+def test_a_login_that_does_not_exist_is_read_as_absent(made: Any) -> None:
+    session = _session(made)
+    try:
+        assert not session.observe_account(NEW, (DB,)).exists
+    finally:
+        session.close()
+
+
+def test_a_create_with_the_rights_uc4_names_lacks_nothing(made: Any) -> None:
+    found = _check(made, create=NEW, roles=frozenset({f"{DB}.ACME_APP_ROLE".upper()}))
+    assert found == ()
+
+
+def test_check_4_refuses_a_role_with_alter_on_the_database(made: Any) -> None:
+    found = _check(made, create=NEW, roles=frozenset({f"{DB}.ACME_OPS_ROLE".upper()}))
+    assert found == (
+        f"role {DB}.acme_ops_role: holds ALTER on DATABASE, which guardrail check 4 refuses",
+    )
+
+
+def test_a_fixed_role_needs_db_owner(made: Any) -> None:
+    found = _check(made, create=NEW, roles=frozenset({f"{DB}.DB_DATAREADER".upper()}))
+    assert found == (
+        f"role {DB}.db_datareader: a fixed role, and the run-as login is not a member of db_owner",
+    )
+
+
+def test_a_login_that_cannot_see_the_principals_is_refused_before_any_role(
+    made: Any,
+) -> None:
+    """Without VIEW DEFINITION the catalog hides the roles, so none is read."""
+    found = _check(made, BARE, create=NEW, roles=frozenset({f"{DB}.ACME_APP_ROLE".upper()}))
+    assert found == (
+        "the run-as login: no ALTER ANY LOGIN (UC-4 §7.5)",
+        f"database {DB}: the run-as login has no VIEW DEFINITION there, so it cannot read "
+        "the roles and users",
+    )
+
+
+def test_a_login_without_the_rights_is_named_for_each(made: Any) -> None:
+    found = _check(made, VIEWER, create=NEW, roles=frozenset({f"{DB}.ACME_APP_ROLE".upper()}))
+    assert found == (
+        "the run-as login: no ALTER ANY LOGIN (UC-4 §7.5)",
+        f"database {DB}: the run-as login has no ALTER ANY USER",
+        f"role {DB}.acme_app_role: the run-as login has no ALTER on it",
+    )
+
+
+def test_an_existing_login_with_its_user_needs_no_alter_any_user(made: Any) -> None:
+    assert _check(made, VIEWER, account=ACCOUNT) == ()
+
+
+def test_a_role_whose_name_holds_a_dot_and_a_space_is_checked_as_one_name(made: Any) -> None:
+    found = _check(made, create=NEW, roles=frozenset({f"{DB}.{DOTTED}".upper()}))
+    assert found == ()
+
+
+def test_a_login_the_run_as_login_cannot_see_is_named(made: Any) -> None:
+    assert _check(made, BARE, account=ACCOUNT) == (
+        f"login {ACCOUNT}: the run-as login cannot see it; it needs ALTER ANY LOGIN or "
+        "VIEW ANY DEFINITION",
+    )
+
+
+def test_a_login_with_no_user_in_the_database_is_named_not_refused_by_the_server(
+    made: Any,
+) -> None:
+    """Without a user, a read of the database's catalog is refused, 916, so
+    the check asks first."""
+    found = _check(made, OUTSIDER, create=NEW, roles=frozenset({f"{DB}.ACME_APP_ROLE".upper()}))
+    assert found == (f"database {DB}: the run-as login has no user there",)
+
+
+def test_a_sysadmin_login_enters_as_dbo_and_lacks_nothing(made: Any) -> None:
+    found = _check(made, ADMIN, create=NEW, roles=frozenset({f"{DB}.DB_DATAREADER".upper()}))
+    assert found == ()

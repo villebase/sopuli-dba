@@ -38,7 +38,8 @@ The parts are these:
 | `user apply` for personal accounts on MariaDB | built, in config schema 5.9 (#1789) |
 | SQL Server: what the server keeps of the create, and what the run-as login needs | measured (#1791) |
 | The planner for roles in several databases, and the `create user` step | built, in run schema 1.117 (#1792) |
-| The SQL Server statements and reads | not built (#1793) |
+| The SQL Server reads and plan-time checks | built (#1793) |
+| The SQL Server statements | not built (#1793) |
 | `user apply` for application accounts on SQL Server | not built (#1794) |
 | `user apply` for personal accounts on SQL Server | not built (#1795) |
 
@@ -1049,7 +1050,12 @@ change the policy flags of one that exists. In each
 database it needs a user, `ALTER ANY USER` to create the account's user, and,
 for each declared role, `ALTER` on the role or `ALTER ANY ROLE`, to add a
 member or drop one. A fixed role, such as `db_datareader`, needs membership
-of `db_owner` instead. The session starts in the run-as login's default
+of `db_owner` instead. To read the plan it needs `VIEW DEFINITION` in each
+database, or a role there reads as missing, and, for a login that exists,
+`ALTER ANY LOGIN` or `VIEW ANY DEFINITION`, or the login reads as missing.
+The plan-time check names what is lacking, the first in each database,
+exit 5. The
+session starts in the run-as login's default
 database, and reaches each database with `USE` as a batch of its own. The
 server answers a role the login may not change and a role that does not
 exist alike, `15151`, and takes the add of a member already in a role, so a

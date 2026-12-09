@@ -7252,3 +7252,44 @@ the register.
   a catalog read on every run for what UC-5 already reports. Reporting
   nothing: an account with a global privilege granted by hand would pass as
   set up with no word of it.
+
+## #1785
+
+- **Decided:** 2026-12-08, #1785
+- **Question:** five questions for `user apply` on MariaDB (UC-4 §7.4).
+  MariaDB compares user and role names exactly, and the config compares
+  names by `upper()`: how are names matched? What does the run do where the
+  user exists at another host? Where an existing account's plugin differs
+  from `mariadb.plugin`? With an existing account that check 9 refuses? And
+  what does it report as a privilege granted directly to the account?
+- **Decision:** The maintainer's, each as recommended. Names are matched as
+  on MySQL ([#1773](#1773)): a declared role by `upper()`, sent in the
+  server's spelling, and refused at plan time, exit 5, where it matches two
+  spellings. An account is created as the config writes it, and a create is
+  refused where the server has an account whose user part differs only in
+  case. A create is refused at plan time, exit 5, where the user exists at a
+  host the config does not declare on that target, naming that account. An
+  existing account whose plugin differs from `mariadb.plugin` is reported,
+  and its plugin is not changed. An existing account that check 9 refuses is
+  `SKIPPED`, with the finding, and is not counted as set up. The direct
+  privileges are the global ones, read as check 9 reads them, and none is
+  ever changed. The issue named `mysql.global_priv` as their source; the
+  review of #1797 found that it holds every account's stored password value,
+  and `doctor` reports a read of it as over-granted
+  (`02-mariadb-privileges.md` §2.2), so the
+  `*_priv` columns of the `mysql.user` view and `sopuli.global_privileges`
+  are read instead.
+- **Why:** The rules for names and hosts are MySQL's, for MySQL's reasons:
+  the server matches a host the same way, and a second account that differs
+  only in case is a second password for one name. A plugin change sets a new
+  password, and `user apply` never sets one on an existing account (UC-4
+  §4). On MariaDB nothing protects root, so check 9 already refuses an
+  administrator for verbs that set no password, `account suspend` among them
+  (`02-mariadb-privileges.md` §5). A role grant changes what an
+  administrator can do just as much.
+- **Rejected:** exact matching, warning or creating silently at another
+  host, and reading schema and table grants, as in [#1773](#1773). Ignoring
+  a differing plugin: the account would look set up for a key that does not
+  hold on it. Refusing the account for it: the roles are still right to
+  grant. Reporting check 9's finding and granting anyway, as on MySQL: on
+  MySQL `SYSTEM_USER` protects root, and on MariaDB nothing does.

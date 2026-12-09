@@ -501,7 +501,10 @@ where `--account` named the account, 1 ([#1352](../decisions/log.md#1352)).
 And it applies to
 `account suspend` and `account expire-password`, which set no password, and
 to the session's own account for those two: a `role:` rule admits a role's
-creator (§4), and this is what stops one locking root or the tool account. It
+creator (§4), and this is what stops one locking root or the tool account.
+It applies to `user apply` too: an existing account it refuses is `SKIPPED`
+and gets no role, and a declared role it would count is refused at plan time
+(UC-4 §7.4, [#1785](../decisions/log.md#1785)). It
 also refuses an administrator declared by name; such an account is locked by
 hand (#1272). `creds check` and `doctor` refuse nothing by it. Each finding
 names the privilege and its object, and the role it comes through, such as

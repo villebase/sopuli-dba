@@ -11,9 +11,9 @@ accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
 Oracle, PostgreSQL and MySQL, for application and personal accounts. It is
-not built on any other product.** On MariaDB and
-SQL Server UC-4 is specified only, and has no build issue. The umbrella issue
-is #1742.
+not built on any other product.** On MariaDB and SQL Server UC-4 is
+specified, and the table below names the issues that build it. The umbrella
+issue is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -32,6 +32,15 @@ The parts are these:
 | The MySQL statements and reads | built (#1775) |
 | `user apply` for application accounts on MySQL | built (#1776) |
 | `user apply` for personal accounts on MySQL | built (#1777) |
+| MariaDB: what the server keeps of the create, and what the run-as account needs | not built (#1786) |
+| The MariaDB statements and reads | not built (#1787) |
+| `user apply` for application accounts on MariaDB | not built (#1788) |
+| `user apply` for personal accounts on MariaDB | not built (#1789) |
+| SQL Server: what the server keeps of the create, and what the run-as login needs | not built (#1791) |
+| The planner for roles in several databases, and the `create user` step | not built (#1792) |
+| The SQL Server statements and reads | not built (#1793) |
+| `user apply` for application accounts on SQL Server | not built (#1794) |
+| `user apply` for personal accounts on SQL Server | not built (#1795) |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -821,9 +830,54 @@ keeps of this create statement is not measured
 plugin to read, so the entry names it in `mariadb.plugin`:
 `mysql_native_password` or `ed25519`, the plugins the driver computes a value
 for. The key has no default. An entry that would create a MariaDB account
-without it is refused at plan time. MariaDB has no profiles, so a policy with
-`account.profile` is refused by the absent `profile_management` capability,
-exit 5.
+without it is refused at plan time. On an existing account whose plugin
+differs, the plugin is not changed: a new plugin needs a new password, and
+`user apply` never sets one on an existing account (§4). The result lists it
+as an attribute reported and not changed, as Oracle's default tablespace on
+an account with segments (§6, §9). It does not count against the account
+being set up, and a second run reports `changed: false`. MariaDB has no profiles, so a policy with `account.profile` is
+refused by the absent `profile_management` capability, exit 5.
+
+**Roles.** A MariaDB role has no host, so `roles:` names a role alone, as a
+`role:` rule does (#1272). A role name with `@` is refused when the file
+loads, exit 9. A role that `PUBLIC` reaches cannot be declared: every account
+already holds it, and it is refused, exit 9, as for a `role:` rule.
+
+**Names and case.** MariaDB compares a user's and a role's name exactly, and
+the host part without case. The tool matches as on MySQL (§7.3). The
+maintainer decided this and the next three rules in
+[#1785](../decisions/log.md#1785). A declared role is matched by `upper()`,
+and each statement names it in the server's spelling. A declared role that
+matches two roles is refused at plan time, exit 5, naming both. So is an
+account that holds two roles whose names differ only in case: MariaDB
+compares role names exactly, so both can be granted to one account. The
+account is created as the config writes it. A create is refused at plan time, exit 5,
+where the server has an account, at any host, whose user part differs from
+the declared one only in case.
+
+**The same user at another host.** As on MySQL, a create is refused at plan
+time, exit 5, where the user exists at a host that the config does not
+declare on that target, and the message names that account. Where the config
+declares both, the run creates.
+
+**Check 9.** On MariaDB check 9 refuses an administrator for verbs that set
+no password too, such as `account suspend`
+(`../design/02-mariadb-privileges.md` §5). `user apply` follows it: an
+existing account that check 9 refuses is `SKIPPED`, with the finding, and
+gets no role. As with the checks of §4, it is not counted as set up, and the
+exit code follows §6. Unlike on MySQL, where `SYSTEM_USER` protects root,
+nothing protects it here. A declared role that check 9 would count, such as
+one that holds `SUPER`, is refused at plan time, exit 5, naming the privilege
+and its object, as on MySQL: the account would gain the privilege, and check
+9 would then refuse it for every other verb.
+
+**Direct privileges.** The global privileges granted to the account, read as
+check 9 reads them: the `*_priv` columns of the `mysql.user` view, and the
+optional view `sopuli.global_privileges` where it is installed
+(`../design/02-mariadb-privileges.md` §2.1). `mysql.global_priv` is not read,
+since it holds every account's stored password value. The privileges are
+reported, and never changed. Schema and table grants are not read: UC-5's
+`report privileges` lists them.
 
 **In effect at logon.** A granted role is not active at logon unless it is
 the account's default role, set with `SET DEFAULT ROLE … FOR`. MariaDB's
@@ -983,3 +1037,5 @@ DBA's run-as account.
 | In which spelling does PostgreSQL get a new account? | Lower case, as an unquoted `CREATE ROLE` gives (§7.2, [#1759](../decisions/log.md#1759)) |
 | What is a direct privilege on PostgreSQL? | The attributes `CREATEDB`, `CREATEROLE`, `REPLICATION` and `BYPASSRLS`, never changed. Check 4 turns away an account with any of the last three; `CREATEDB` is reported. Object grants are not read (§7.2, [#1759](../decisions/log.md#1759)) |
 | What does `roles_exact` do with a membership another role granted, on PostgreSQL 16 and later? | Keeps it, reports it, and counts it as kept (§7.2, [#1759](../decisions/log.md#1759)) |
+| What of an existing MariaDB account whose plugin differs from `mariadb.plugin`? | Reported, not changed (§7.4, [#1785](../decisions/log.md#1785)) |
+| What of an existing MariaDB account that check 9 refuses? | `SKIPPED`, with the finding (§7.4, [#1785](../decisions/log.md#1785)) |

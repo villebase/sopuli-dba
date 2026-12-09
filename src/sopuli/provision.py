@@ -188,7 +188,9 @@ class Observed:
 
 @dataclass(frozen=True)
 class Desired:
-    """What the config declares. ``profile`` is the policy's ``account.profile``."""
+    """What the config declares. ``profile`` is the policy's ``account.profile``.
+    ``plugin`` is the authentication plugin a MariaDB account is created with
+    (UC-4 §7.4); no other product reads it."""
 
     roles: frozenset[str]
     exact: bool
@@ -196,6 +198,7 @@ class Desired:
     default_tablespace: str | None
     temporary_tablespace: str | None
     quotas: tuple[Quota, ...]
+    plugin: str | None = None
 
 
 class ActionKind(StrEnum):

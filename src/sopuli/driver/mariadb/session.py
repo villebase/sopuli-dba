@@ -50,7 +50,13 @@ import pymysql
 from sopuli.config.model import ExpandedTarget, Runtime
 from sopuli.driver.clusters import Identity
 from sopuli.driver.grants import SYSTEM, GrantSurvey
-from sopuli.driver.mariadb import account_state, global_privileges, roles, verification
+from sopuli.driver.mariadb import (
+    account_state,
+    global_privileges,
+    provisioning,
+    roles,
+    verification,
+)
 from sopuli.driver.mariadb import accounts as accounts_module
 from sopuli.driver.mariadb import password as password_module
 from sopuli.driver.mariadb import privilege_survey as privilege_module
@@ -61,6 +67,7 @@ from sopuli.driver.mariadb.errors import from_error
 from sopuli.driver.mariadb.global_privileges import GlobalPrivileges
 from sopuli.driver.mariadb.limits import LIMIT
 from sopuli.driver.mariadb.privileges import audit as privilege_audit
+from sopuli.driver.mariadb.provisioning import RunAsRights
 from sopuli.driver.mariadb.scope import observe, read_password_checks, require_read_write
 from sopuli.driver.mysql_family import account_statements
 from sopuli.driver.mysql_family import privilege_survey as privilege_rows
@@ -112,6 +119,7 @@ from sopuli.driver.registry import no_profiles_hint
 from sopuli.driver.survey import SurveyedAccount
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
+from sopuli.provision import Desired, Observed
 from sopuli.secrets import Secret
 from sopuli.sql.statement import Dialect
 
@@ -135,6 +143,12 @@ def _rollover_caveat(plugin: str) -> str | None:
 #: The hint for a `profile:` rule on a MariaDB server, the registry's, so
 #: `account list`'s refusal with no connection says the same (#1598).
 NO_PROFILES = no_profiles_hint("mariadb")
+
+RUN_AS_GRANT_HINT = (
+    "user apply reads the mysql.user view (with its default_role column), "
+    "mysql.roles_mapping and the grant tables as the run-as account, which lacks "
+    "SELECT on one of them. 02-mariadb-privileges.md section 1 says what it needs"
+)
 
 MISSING_GRANT_HINT = (
     "the tool account lacks a grant of 02-mariadb-privileges.md section 2.1, which it "
@@ -300,6 +314,9 @@ class MariadbSession(StatementRunning, ClosesConnection):
     _session_user: str | None = field(default=None, init=False, repr=False)
     _account_states: AccountStates | None = field(default=None, init=False, repr=False)
     _global_privileges: GlobalPrivileges | None = field(default=None, init=False, repr=False)
+    #: The run-as session's rights for `user apply`, read on first use from
+    #: its own ``SHOW GRANTS`` (:func:`~sopuli.driver.mariadb.provisioning.run_as_rights`).
+    _rights: RunAsRights | None = field(default=None, init=False, repr=False)
     #: The password validation plugins that refuse the driver's value, read
     #: with the scope (#1310); ``None`` where that read failed.
     _password_checks: tuple[str, ...] | None = field(default=None, init=False, repr=False)
@@ -946,6 +963,66 @@ class MariadbSession(StatementRunning, ClosesConnection):
         if spelled is None:
             return ()
         return self._read_grants(lambda cursor: roles.members_of(cursor, spelled))
+
+    # ------------------------------------------------ UC-4's Provisioner ---
+
+    def _run_as(self, reader: Callable[[Any], T]) -> T:
+        """:meth:`_read`, with :data:`RUN_AS_GRANT_HINT` on a refused read."""
+        try:
+            return self._read(reader)
+        except DriverError as error:
+            if error.code in REFUSED_READ:
+                error.hint = RUN_AS_GRANT_HINT
+            raise
+
+    def _run_as_rights(self) -> RunAsRights:
+        """The session's own rights, read once: they do not change for the
+        life of a connection the run uses."""
+        if self._rights is None:
+            self._rights = self._read(provisioning.run_as_rights)
+        return self._rights
+
+    def observe_account(self, account: str) -> Observed:
+        """``account`` as `user apply` plans from it
+        (:func:`~sopuli.driver.mariadb.provisioning.observe`)."""
+        return self._run_as(lambda cursor: provisioning.observe(cursor, account))
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
+        account: str | None = None,
+        declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
+    ) -> tuple[str, ...]:
+        """What this server lacks for the run
+        (:func:`~sopuli.driver.mariadb.provisioning.missing`). ``profile`` is
+        ignored: the verb names a profile for every account, since MariaDB has
+        none. ``desired`` gives the declared roles and the plugin a create
+        names."""
+        del profile
+        rights = self._run_as_rights()
+        return self._run_as(
+            lambda cursor: provisioning.missing(
+                cursor,
+                roles=roles,
+                revokes=revokes,
+                tablespaces=tablespaces,
+                rights=rights,
+                target=self.target.name,
+                declared_roles=desired.roles if desired is not None else roles,
+                sets_default=sets_default,
+                plugin=desired.plugin if desired is not None else None,
+                create=create,
+                account=account,
+                declared=declared,
+            )
+        )
 
     def verify_password(
         self,

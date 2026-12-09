@@ -185,6 +185,8 @@ class ProvisionSession(FakeSession):
         create: str | None = None,
         account: str | None = None,
         declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
     ) -> tuple[str, ...]:
         self.checked_accounts.append(account)
         self.checked_declared.append(declared)

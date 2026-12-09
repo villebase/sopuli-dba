@@ -916,7 +916,12 @@ does not administer is refused, `1698`, with SQLSTATE 28000, the class of a
 failed login, so the driver maps it by its number, not as an authentication
 failure. A grant of a role that does not exist gives `1959`, and a revoke of
 a role the account does not hold gives `1962`, unlike MySQL, where it
-succeeds. So the plan reads the roles first, as on MySQL. A create of an
+succeeds. So the plan reads the roles first, as on MySQL. The run plans as
+the run-as account, which therefore needs the reads the tool account has, and
+the column grant `SELECT (default_role)` on `mysql.user`, which is optional
+for the tool account (`../design/02-mariadb-privileges.md` §2.1). The run
+reads its own rights from its `SHOW GRANTS`, and keeps only each privilege
+and where it applies, not the stored value that the lines carry. A create of an
 account that exists gives `1396` (UA4), which §6 reads as another actor's
 create where a read then finds the account. MariaDB has no `SYSTEM_USER`, so
 nothing protects root from the run-as account

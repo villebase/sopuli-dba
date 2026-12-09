@@ -66,6 +66,7 @@ from sopuli.driver.mssql import (
     capabilities,
     db_grants,
     groups,
+    provisioning,
     server_grants,
     statements,
     survey,
@@ -139,6 +140,7 @@ from sopuli.exit_codes import ExitCode
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
 from sopuli.policy_flags import PolicyFlags
+from sopuli.provision import Desired, Observed
 from sopuli.secrets import Secret
 
 LOG = logger("mssql")
@@ -1003,6 +1005,47 @@ class MssqlSession(StatementRunning, ClosesConnection):
 
     def apply_attributes(self, *args: Any, **kwargs: Any) -> NoReturn:
         self._fault("apply login attributes")
+
+    def observe_account(self, account: str, databases: Sequence[str] = ()) -> Observed:
+        """``account`` as `user apply` plans from it, in each of
+        ``databases``, the entry's ``mssql.databases``
+        (:func:`~sopuli.driver.mssql.provisioning.observe`)."""
+        return self._read(lambda cursor: provisioning.observe(cursor, account, databases))
+
+    def check_provisionable(
+        self,
+        roles: frozenset[str],
+        *,
+        profile: str | None,
+        tablespaces: frozenset[str],
+        revokes: frozenset[str] = frozenset(),
+        create: str | None = None,
+        account: str | None = None,
+        declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
+    ) -> tuple[str, ...]:
+        """What this server lacks for the run
+        (:func:`~sopuli.driver.mssql.provisioning.missing`). ``desired``
+        carries ``mssql.databases``. ``profile`` is ignored: the verb names a
+        profile for every account, since SQL Server has none, and so are
+        ``declared`` and ``sets_default``: a login has no host, and there is
+        no default-role step."""
+        del profile, declared, sets_default
+        name = create if create is not None else account
+        if name is None or desired is None:
+            raise ValueError("check_provisionable on SQL Server needs the login and `desired`")
+        return self._read(
+            lambda cursor: provisioning.missing(
+                cursor,
+                account=name,
+                desired=desired,
+                grants=roles,
+                revokes=revokes,
+                create=create is not None,
+                tablespaces=tablespaces,
+            )
+        )
 
     def resolve_profile(self, profile: str) -> NoReturn:
         """Refused by capability: SQL Server has no profiles, so a `profile:`

@@ -1,0 +1,373 @@
+"""What `user apply` reads and checks on SQL Server (#1793). Tier 0, on a
+scripted cursor.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from sopuli.driver.mssql.provisioning import (
+    ALTER_ANY_LOGIN,
+    DATABASE,
+    HAS_ACCESS,
+    LOGIN,
+    Database,
+    alter_role_query,
+    direct_query,
+    fixed_query,
+    held_query,
+    in_database_query,
+    missing,
+    observe,
+    refused_query,
+    role_query,
+    same_name_query,
+    split_key,
+    user_query,
+)
+from sopuli.provision import Desired, RoleGrantState
+
+SID = b"\x01\x02"
+Answers = dict[Any, list[tuple[Any, ...]]]
+
+
+class _Cursor:
+    """Answers each query with the rows scripted for it, by query and
+    parameters, or by query alone. A query with no script answers no rows."""
+
+    def __init__(self, answers: Answers) -> None:
+        self._answers = answers
+        self._rows: list[tuple[Any, ...]] = []
+        self.sent: list[tuple[str, Any]] = []
+
+    def execute(self, query: str, params: Any = None, /) -> None:
+        self.sent.append((query, params))
+        key = (query, tuple(params)) if params is not None else query
+        self._rows = list(self._answers.get(key, self._answers.get(query, [])))
+
+    def fetchone(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> Any:
+        return self._rows
+
+
+def _db(name: str, **kw: Any) -> Answers:
+    """``name`` exists, is usable, and the run-as login has a user there and
+    every right in it."""
+    row = (
+        name,
+        kw.get("state", "ONLINE"),
+        kw.get("read_only", 0),
+        kw.get("access", "MULTI_USER"),
+        kw.get("group", 0),
+        kw.get("primary", 1),
+    )
+    return {
+        (DATABASE, (name,)): [row],
+        (HAS_ACCESS, (name,)): [(kw.get("access_ok", 1),)],
+        in_database_query(name): [
+            (kw.get("alter_any_user", 1), kw.get("db_owner", 0), kw.get("view", 1))
+        ],
+    }
+
+
+def _login(name: str = "acme_app") -> Answers:
+    return {(LOGIN, (name,)): [(name, SID)]}
+
+
+def _user(database: str, principal_id: int = 5) -> Answers:
+    return {(user_query(database), (SID,)): [(principal_id, "acme_app")]}
+
+
+def _role(database: str, role: str, principal_id: int = 7, *, fixed: bool = False) -> Answers:
+    """``role`` exists as spelled, asked for by its upper-cased key as the
+    planner gives it, and the run-as login may alter it."""
+    return {
+        (role_query(database), (role.upper(),)): [(principal_id, role, int(fixed))],
+        (alter_role_query(database), (role,)): [(1,)],
+    }
+
+
+def _desired(*databases: str, roles: frozenset[str] = frozenset()) -> Desired:
+    return Desired(
+        roles=roles,
+        exact=False,
+        profile=None,
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+        databases=databases,
+    )
+
+
+def _missing(answers: Answers, *databases: str, **kw: Any) -> tuple[str, ...]:
+    args: dict[str, Any] = {
+        "account": "acme_app",
+        "desired": _desired(*databases),
+        "grants": (),
+        "revokes": (),
+        "create": False,
+    }
+    args.update(kw)
+    return missing(_Cursor({ALTER_ANY_LOGIN: [(1,)], **answers}), **args)
+
+
+# ---------------------------------------------------------------- observe ---
+
+
+def test_a_login_that_does_not_exist_is_observed_as_absent() -> None:
+    observed = observe(_Cursor({}), "acme_app", ("acme",))
+    assert not observed.exists
+    assert not observed.default_role_step
+
+
+def test_a_login_is_observed_in_each_listed_database() -> None:
+    """Its user where it has one, the roles keyed by database, and every
+    database's fixed roles and public as maintained."""
+    cursor = _Cursor(
+        {
+            **_login(),
+            **_db("acme"),
+            **_db("acme_hist"),
+            **_user("acme"),
+            (held_query("acme"), (5,)): [(7, "acme_app_role")],
+            (direct_query("acme"), (5,)): [("SELECT", "SCHEMA")],
+            fixed_query("acme"): [("public",), ("db_datareader",)],
+            fixed_query("acme_hist"): [("public",)],
+        }
+    )
+    observed = observe(cursor, "acme_app", ("acme", "acme_hist"))
+    assert observed.exists
+    assert observed.users == frozenset({"ACME"})
+    assert observed.roles == (RoleGrantState("acme.acme_app_role", True),)
+    assert observed.direct_privileges == ("acme: SELECT on SCHEMA",)
+    assert observed.maintained_roles == frozenset(
+        {"acme.public", "acme.db_datareader", "acme_hist.public"}
+    )
+
+
+def test_a_database_that_is_not_there_is_observed_as_holding_nothing() -> None:
+    observed = observe(_Cursor(_login()), "acme_app", ("acme",))
+    assert observed.exists
+    assert observed.users == frozenset()
+
+
+# --------------------------------------------------------------- missing ---
+
+
+def test_a_usable_database_where_the_login_has_a_user_lacks_nothing() -> None:
+    assert _missing({**_login(), **_db("acme"), **_user("acme")}, "acme") == ()
+
+
+def test_an_existing_login_the_run_as_login_cannot_see_is_named() -> None:
+    """The catalog shows a login only to a login with a right on it."""
+    assert _missing(_db("acme"), "acme") == (
+        "login acme_app: the run-as login cannot see it; it needs ALTER ANY LOGIN or "
+        "VIEW ANY DEFINITION",
+    )
+
+
+def test_a_create_needs_alter_any_login() -> None:
+    found = _missing({ALTER_ANY_LOGIN: [(0,)]}, create=True)
+    assert found == ("the run-as login: no ALTER ANY LOGIN (UC-4 §7.5)",)
+
+
+def test_a_create_is_refused_beside_a_login_whose_name_differs_only_in_case() -> None:
+    found = _missing({(LOGIN, ("acme_app",)): [("ACME_APP", SID)]}, create=True)
+    assert found == (
+        "login acme_app: the server has ACME_APP, whose name differs only in case; user "
+        "apply does not create a second login a DBA reads as the same name",
+    )
+
+
+@pytest.mark.parametrize(
+    ("kw", "why"),
+    [
+        ({"state": "OFFLINE"}, "is OFFLINE, not ONLINE"),
+        ({"read_only": 1}, "is read-only"),
+        ({"access": "SINGLE_USER"}, "is in SINGLE_USER mode, not MULTI_USER"),
+        ({"group": 1, "primary": 0}, "is on a replica that is not the primary"),
+    ],
+)
+def test_a_database_a_run_cannot_change_refuses_the_target(kw: dict[str, Any], why: str) -> None:
+    found = _missing({**_login(), **_db("acme", **kw)}, "acme")
+    assert found == (f"database acme: {why} (UC-4 §7.5)",)
+
+
+def test_a_database_that_does_not_exist_is_named() -> None:
+    assert _missing(_login(), "acme") == ("database acme",)
+
+
+def test_a_database_the_run_as_login_cannot_reach_is_named() -> None:
+    found = _missing({**_login(), **_db("acme", access_ok=0)}, "acme")
+    assert found == ("database acme: the run-as login has no user there",)
+
+
+def test_a_user_to_create_in_an_availability_group_database_is_refused() -> None:
+    found = _missing({**_login(), **_db("acme", group=1)}, "acme")
+    assert found[0].startswith("database acme: in an Availability Group")
+
+
+def test_a_user_of_the_logins_name_with_another_sid_is_refused() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        (same_name_query("acme"), ("acme_app",)): [("acme_app", b"\x09")],
+    }
+    found = _missing(answers, "acme")
+    assert found == (
+        "database acme: has a user acme_app mapped to another login, or to none; user "
+        "apply does not create a second user",
+    )
+
+
+def test_a_user_to_create_needs_alter_any_user() -> None:
+    found = _missing({**_login(), **_db("acme", alter_any_user=0)}, "acme")
+    assert found == ("database acme: the run-as login has no ALTER ANY USER",)
+
+
+def test_a_run_as_login_that_cannot_see_the_principals_is_refused_before_any_role() -> None:
+    """Without VIEW DEFINITION a role reads as missing, so none is read."""
+    found = _missing({**_login(), **_db("acme", view=0)}, "acme", grants={"ACME.ACME_APP_ROLE"})
+    assert found == (
+        "database acme: the run-as login has no VIEW DEFINITION there, so it cannot read "
+        "the roles and users",
+    )
+
+
+def test_a_role_that_is_not_there_is_named() -> None:
+    found = _missing(
+        {**_login(), **_db("acme"), **_user("acme")}, "acme", grants={"ACME.ACME_APP_ROLE"}
+    )
+    assert found == ("role acme.ACME_APP_ROLE",)
+
+
+def test_a_role_two_roles_match_is_refused() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        (role_query("acme"), ("ACME_APP_ROLE",)): [
+            (7, "acme_app_role", 0),
+            (8, "Acme_App_Role", 0),
+        ],
+    }
+    found = _missing(answers, "acme", grants={"ACME.ACME_APP_ROLE"})
+    assert found == (
+        "role acme.ACME_APP_ROLE: matches more than one role: acme.Acme_App_Role, "
+        "acme.acme_app_role",
+    )
+
+
+def test_a_role_that_may_be_granted_lacks_nothing() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "ACME_APP_ROLE"),
+    }
+    assert _missing(answers, "acme", grants={"ACME.ACME_APP_ROLE"}) == ()
+
+
+def test_check_4_refuses_a_role_that_is_a_member_of_db_owner() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "ACME_APP_ROLE"),
+        (held_query("acme"), (7,)): [(16384, "db_owner")],
+    }
+    found = _missing(answers, "acme", grants={"ACME.ACME_APP_ROLE"})
+    assert found == (
+        "role acme.ACME_APP_ROLE: is a member of db_owner, which guardrail check 4 refuses",
+    )
+
+
+def test_check_4_refuses_alter_on_the_database_held_through_another_role() -> None:
+    """ALTER on the database implies ALTER ANY USER (#1790, the review's Q3)."""
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "ACME_APP_ROLE"),
+        (held_query("acme"), (7,)): [(9, "acme_ops_role")],
+        (refused_query("acme"), (9,)): [("ALTER", "DATABASE")],
+    }
+    found = _missing(answers, "acme", grants={"ACME.ACME_APP_ROLE"})
+    assert found == (
+        "role acme.ACME_APP_ROLE: holds ALTER on DATABASE through acme_ops_role, which "
+        "guardrail check 4 refuses",
+    )
+
+
+def test_check_4_refuses_db_securityadmin_itself() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "db_securityadmin", 16390, fixed=True),
+    }
+    found = _missing(answers, "acme", grants={"ACME.DB_SECURITYADMIN"})
+    assert found == (
+        "role acme.db_securityadmin: is db_securityadmin, which guardrail check 4 refuses",
+    )
+
+
+def test_a_fixed_role_needs_db_owner() -> None:
+    """RA8: only a member of db_owner adds to a fixed role."""
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "db_datareader", 16390, fixed=True),
+    }
+    found = _missing(answers, "acme", grants={"ACME.DB_DATAREADER"})
+    assert found == (
+        "role acme.db_datareader: a fixed role, and the run-as login is not a member of db_owner",
+    )
+    answers.update(_db("acme", db_owner=1))
+    assert _missing(answers, "acme", grants={"ACME.DB_DATAREADER"}) == ()
+
+
+def test_a_role_the_run_as_login_may_not_alter_is_named() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "ACME_APP_ROLE"),
+        (alter_role_query("acme"), ("ACME_APP_ROLE",)): [(0,)],
+    }
+    found = _missing(answers, "acme", grants={"ACME.ACME_APP_ROLE"})
+    assert found == ("role acme.ACME_APP_ROLE: the run-as login has no ALTER on it",)
+
+
+def test_a_revoke_needs_the_right_to_the_role_as_the_read_spelled_it() -> None:
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        (alter_role_query("acme"), ("hand_role",)): [(0,)],
+    }
+    found = _missing(answers, "acme", revokes={"acme.hand_role"})
+    assert found == ("role acme.hand_role: the run-as login has no ALTER on it",)
+
+
+def test_a_role_in_a_database_already_named_is_not_read() -> None:
+    found = _missing(_login(), "acme", grants={"ACME.ACME_APP_ROLE"})
+    assert found == ("database acme",)
+
+
+def test_a_tablespace_is_named() -> None:
+    found = _missing({**_login(), **_db("acme"), **_user("acme")}, "acme", tablespaces={"users"})
+    assert found == ("tablespace users: user apply sets none on SQL Server",)
+
+
+def test_a_key_splits_at_its_first_dot() -> None:
+    assert split_key("acme.role.with.dots") == ("acme", "role.with.dots")
+
+
+def test_a_usable_database_has_no_refusal() -> None:
+    assert Database("acme", "ONLINE", False, "MULTI_USER", True, True).refusal() is None

@@ -92,6 +92,40 @@ class MariadbOptions:
 
 
 @dataclass(frozen=True)
+class MssqlOptions:
+    """``mssql:`` on an application entry (UC-4 §7.5, #1790).
+
+    ``databases`` are where `user apply` gives the login a database user, in
+    the config's order; the first is the login's default database. Each
+    declared role is granted in each of them. ``check_policy`` and
+    ``check_expiration`` are the flags the create sends, ``None`` where the
+    file writes none: the server's defaults, policy on and expiration off,
+    then apply (S-B).
+    """
+
+    databases: tuple[str, ...] = ()
+    check_policy: bool | None = None
+    check_expiration: bool | None = None
+
+    @property
+    def is_set(self) -> bool:
+        """Whether the block sets anything."""
+        return bool(self.databases) or (
+            self.check_policy is not None or self.check_expiration is not None
+        )
+
+    @property
+    def policy(self) -> bool:
+        """``CHECK_POLICY`` as the create sends it."""
+        return True if self.check_policy is None else self.check_policy
+
+    @property
+    def expiration(self) -> bool:
+        """``CHECK_EXPIRATION`` as the create sends it."""
+        return False if self.check_expiration is None else self.check_expiration
+
+
+@dataclass(frozen=True)
 class KubernetesOptions:
     """An application's ``kubernetes:`` block, as written (C18, C19).
 
@@ -214,6 +248,7 @@ class Application:
     policy: str | None = None
     oracle: OracleOptions = field(default_factory=OracleOptions)
     mariadb: MariadbOptions = field(default_factory=MariadbOptions)
+    mssql: MssqlOptions = field(default_factory=MssqlOptions)
     kubernetes: KubernetesOptions = field(default_factory=KubernetesOptions)
     overrides: tuple[Override, ...] = ()
     #: The roles each account of the entry must hold, as written (UC-4 §3).

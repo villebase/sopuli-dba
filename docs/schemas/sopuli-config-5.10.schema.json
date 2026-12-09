@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.9.schema.json",
+  "$id": "https://github.com/villebase/sopuli-dba/schemas/sopuli-config-5.10.schema.json",
   "title": "sopuli-dba configuration",
   "type": "object",
   "description": "A sopuli-dba configuration file (docs/design/01-configuration.md).\n\nStructural only, and deliberately so. It describes key names, types, closed sets, required keys, and rejects unknown keys -- which is what makes editor completion and P3's \"a typo in a credential tool must never be silently ignored\" work while somebody is typing.\n\nThe rules it does not express are enforced by `sopuli config validate`, whose errors name the offending key: the inline form and `applications:` are mutually exclusive; `secret` and `secret_template` are mutually exclusive; two accounts may not resolve to one secret ref; `require:` may not exceed `length:` or ask for specials a charset does not have; `allow:` belongs to `charset: custom`; an `auth:` block may carry only the keys its own `method:` takes; every vault, policy, group, profile and target name written anywhere must be declared in the section that declares it; a `for_each` must use one inner dimension throughout; a profile may not set a key that would change scope; a `reports.accounts` rule needs `login:`, `settings:`, `oracle.profile` or `postgresql.valid_until`, names each account once across the rules, and may not give an application account an `oracle.profile`; and a `reports.oracle.profiles` name appears once. A file this schema accepts may still be refused there.",
@@ -1535,6 +1535,9 @@
         "mariadb": {
           "$ref": "#/$defs/mariadb_options"
         },
+        "mssql": {
+          "$ref": "#/$defs/mssql_options"
+        },
         "kubernetes": {
           "$ref": "#/$defs/kubernetes_options"
         },
@@ -1660,6 +1663,30 @@
             "ed25519"
           ],
           "description": "The authentication plugin `user apply` creates an account with (UC-4 §7.4). No default; an existing account's plugin is never changed. Added in 5.8."
+        }
+      }
+    },
+    "mssql_options": {
+      "type": "object",
+      "description": "What `user apply` gives a SQL Server login. Added in 5.10.",
+      "additionalProperties": false,
+      "properties": {
+        "databases": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^.]+$"
+          },
+          "description": "The databases where `user apply` gives the login a user, and grants each declared role (UC-4 §7.5). The first is the login's default database. Required where `roles` is set. A name with a `.` is refused, and so is a name listed twice by the server's comparison. Added in 5.10."
+        },
+        "check_policy": {
+          "type": "boolean",
+          "description": "`CHECK_POLICY` for a login `user apply` creates. By default on. Added in 5.10."
+        },
+        "check_expiration": {
+          "type": "boolean",
+          "description": "`CHECK_EXPIRATION` for a login `user apply` creates. By default off; on only with `check_policy` on. Added in 5.10."
         }
       }
     },

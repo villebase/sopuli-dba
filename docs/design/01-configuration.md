@@ -11,7 +11,7 @@ Put the binding keys at the top level and the file reads like a straightforward
 target list. This is the shape most users will ever need.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.9.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.10.schema.json
 version: 1
 
 vaults: {}          # named secret stores
@@ -487,7 +487,7 @@ PDB per tenant across three environments, HashiCorp Vault as master. It needs no
 `applications:` section.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.9.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.10.schema.json
 version: 1
 
 runtime:
@@ -963,6 +963,8 @@ entry of its own (C4).
 | `oracle.default_tablespace`, `oracle.temporary_tablespace` | an application entry, a `personal_accounts:` entry | the tablespaces of an account `user apply` creates or changes |
 | `oracle.quota` | the same | a mapping of tablespace to limit: `unlimited`, or digits with an optional `K`, `M`, `G` or `T`, such as `500M`. Case does not matter. A limit is text, so `100` is written `"100"` |
 | `mariadb.plugin` | an application entry, a `personal_accounts:` entry that names its `accounts:` | the authentication plugin of a MariaDB account `user apply` creates: `mysql_native_password` or `ed25519`. No default, so a MariaDB create without it is refused at plan time. On an entry declared by `role:` or `profile:`, which creates no account, it is refused when the file loads. An existing account's plugin is never changed (UC-4 §7.4). Added in config schema 5.8 for an application entry (#1788), and in 5.9 for a personal entry (#1789) |
+| `mssql.databases` | an application entry | the databases where `user apply` gives a SQL Server login a user, and grants each declared role, in order; the first is the login's default database. Required where `roles` is set on a SQL Server target. A name with a `.` is refused, and so is a name listed twice by `upper()` (UC-4 §7.5). Added in config schema 5.10 (#1794) |
+| `mssql.check_policy`, `mssql.check_expiration` | an application entry | the policy flags of a login `user apply` creates. Default policy on, expiration off; expiration on with the policy off is refused (UC-4 §7.5). Added in config schema 5.10 (#1794) |
 
 `roles` may sit on a `personal_accounts:` entry that declares its accounts by
 `profile:` or `role:`. The `oracle:` block of a personal entry takes the three
@@ -4159,7 +4161,7 @@ error message for a file this long.
 ## 9b. The published schema
 
 P3 requires a published JSON Schema. It is
-[`docs/schemas/sopuli-config-5.9.schema.json`](../schemas/sopuli-config-5.9.schema.json),
+[`docs/schemas/sopuli-config-5.10.schema.json`](../schemas/sopuli-config-5.10.schema.json),
 Draft 2020-12, and it exists for the editor rather than for the tool: pointed at
 from a YAML language server, it gives completion and inline errors while somebody
 is editing a 130-line file, which is worth more than the validation itself.
@@ -4170,7 +4172,7 @@ the same constants the builders validate with — `TARGET_KEYS`, `VAULT_TYPES`,
 a section's keys and its type table disagree. Regenerate with:
 
 ```
-python -m sopuli.config.schema > docs/schemas/sopuli-config-5.9.schema.json
+python -m sopuli.config.schema > docs/schemas/sopuli-config-5.10.schema.json
 ```
 
 `tests/config/test_schema.py` fails when the committed file is not what the model
@@ -4263,7 +4265,7 @@ A schema nothing is pointed at is a file in a directory. The association is made
 from the config file itself, with a comment on the first line:
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.9.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.10.schema.json
 version: 1
 ```
 
@@ -4274,7 +4276,7 @@ description the generator wrote for it, and an unknown key is underlined where i
 was typed.
 
 **The path is relative to the YAML file**, not to the repository. Copy the schema
-next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.9.schema.json`
+next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.10.schema.json`
 is as valid as the form above.
 
 **The `$id` inside the schema is an identifier, not an address.** It reads like a

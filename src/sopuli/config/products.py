@@ -34,6 +34,7 @@ from sopuli.config.model import (
     ConfigWarning,
     ExpandedTarget,
     MariadbOptions,
+    MssqlOptions,
     OracleOptions,
     Override,
     Target,
@@ -576,9 +577,43 @@ def refuse_mariadb_options(
     )
 
 
+def refuse_mssql_options(
+    expanded: ExpandedTarget,
+    options: MssqlOptions,
+    *,
+    roles: bool,
+    who: str,
+    at: KeyPath,
+) -> None:
+    """An `mssql:` block binds to SQL Server targets only, as a `mariadb:`
+    block binds to MariaDB's. On a SQL Server target, an entry with
+    ``roles`` must list ``mssql.databases``: a role is a database role, and
+    without a database it would be granted nowhere (#1790, S-C). ``at`` is
+    where the entry's block is written."""
+    if expanded.target.type != MSSQL:
+        if not options.is_set:
+            return
+        product = _PRODUCTS[expanded.target.type]
+        raise ConfigError(
+            f"{who} sets `mssql:`, and binds to {product.name} target {expanded.name!r}",
+            at=at,
+            hint=(
+                "the block is SQL Server's. Move the SQL Server targets to an entry of their "
+                "own, or narrow this one's `targets:`"
+            ),
+        )
+    if roles and not options.databases:
+        raise ConfigError(
+            f"{who} sets `roles` on SQL Server target {expanded.name!r} and lists no "
+            "`mssql: databases`, so no database would hold them",
+            at=at.key("databases"),
+            hint="list the databases where the login gets a user and its roles",
+        )
+
+
 #: Where an application entry's `roles` load: `user apply` is built for
-#: application accounts there (UC-4 §1, #1748, #1763, #1776, #1788).
-APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL, MARIADB})
+#: application accounts there (UC-4 §1, #1748, #1763, #1776, #1788, #1794).
+APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL, MARIADB, MSSQL})
 
 #: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764,
 #: #1777, #1789).

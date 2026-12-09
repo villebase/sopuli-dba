@@ -10,7 +10,7 @@ through `_open_sql_session`, as `sql run`'s tests open them, and the store is a
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -158,6 +158,8 @@ class ProvisionSession(FakeSession):
         self.role_names: frozenset[str] = frozenset()
         self.applied: list[Action] = []
         self.observed: list[str] = []
+        #: Each ``databases`` a read was given, on SQL Server.
+        self.observed_databases: list[tuple[str, ...]] = []
         #: Each ``account`` the plan's check was given: an existing one's name.
         self.checked_accounts: list[str | None] = []
         #: Each ``declared`` the plan's check was given.
@@ -177,8 +179,11 @@ class ProvisionSession(FakeSession):
             encryption=Encryption(method=ENCRYPTION_NONE, hint="require NNE or TLS"),
         )
 
-    def observe_account(self, account: str) -> Observed:
+    def observe_account(self, account: str, databases: Sequence[str] | None = None) -> Observed:
+        """``databases`` is SQL Server's; the other drivers take none."""
         self.observed.append(account)
+        if databases is not None:
+            self.observed_databases.append(tuple(databases))
         return self.accounts.get(account.upper(), MISSING)
 
     def check_provisionable(
@@ -567,16 +572,37 @@ MSSQL = (
 )
 
 
-def test_refuses_a_sql_server_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
-    """A selected target of a product `user apply` is not built on refuses the
-    whole run, exit 5, before anything connects (UC-4 §4)."""
-    seed(estate, "appdb-alpha", current=CURRENT)
+#: The SQL Server entry declares a role, its databases and its flags (#1794).
+MSSQL_ROLES = MSSQL.replace(
+    "    accounts: [acme_report_user]\n",
+    "    accounts: [acme_report_user]\n    roles: [acme_read_role]\n"
+    "    mssql: { databases: [acme, acme_hist], check_expiration: true }\n",
+)
 
-    result = apply(write_config, config=MSSQL, json_out=True)
 
-    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
-    assert document(result)["error"]["code"] == "SOPULI-20006"
-    assert estate["opened"] == []
+def test_a_sql_server_login_is_read_checked_and_created_with_its_databases(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §7.5: the read, the plan's check and the create each see
+    `mssql.databases`, and the create the declared flags (#1790, S-B)."""
+    estate["store"].write(
+        "apps/acme/my-gamma", {"DB_CREDENTIALS": {"acme_report_user": CURRENT}}, cas=0
+    )
+    session = ProvisionSession("my-gamma")
+    session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+    estate["sessions"]["my-gamma"] = session
+
+    result = apply(write_config, "--target", "my-gamma", config=MSSQL_ROLES)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert session.observed_databases[0] == ("acme", "acme_hist")
+    checked = [one for one in session.checked_desired if one is not None]
+    assert checked[0].databases == ("acme", "acme_hist")
+    # A role is keyed by each listed database, as the planner expects.
+    assert checked[0].roles == frozenset({"acme.ACME_READ_ROLE", "acme_hist.ACME_READ_ROLE"})
+    (created,) = session.created_desired
+    assert (created.check_policy, created.check_expiration) == (True, True)
+    assert session.created == [("acme_report_user", CURRENT)]
 
 
 #: The MariaDB entry declares a role, named alone, and the plugin (#1788).

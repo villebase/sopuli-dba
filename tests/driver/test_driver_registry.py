@@ -404,14 +404,13 @@ def test_the_finished_drivers_share_the_connecting_commands(kind: str) -> None:
     assert commands - CONNECTING_COMMANDS <= {"sql.run", "user.apply"}
 
 
-def test_user_apply_is_let_through_on_four_products_and_refused_on_sql_server() -> None:
-    """UC-4 is built on Oracle, PostgreSQL (#1763), MySQL (#1776) and MariaDB
-    (#1788); SQL Server is still refused."""
+def test_user_apply_is_let_through_on_every_product() -> None:
+    """UC-4 is built on Oracle, PostgreSQL (#1763), MySQL (#1776), MariaDB
+    (#1788) and SQL Server (#1794)."""
     require_command(target("pg-dev", "postgresql"), "user.apply")
     require_command(target("my-dev", "mysql"), "user.apply")
     require_command(target("maria-dev", "mariadb"), "user.apply")
-    with pytest.raises(DriverNotImplementedError):
-        require_command(target("ms-dev", "mssql"), "user.apply")
+    require_command(target("ms-dev", "mssql"), "user.apply")
 
 
 def test_every_creds_account_and_report_verb_is_a_connecting_command() -> None:

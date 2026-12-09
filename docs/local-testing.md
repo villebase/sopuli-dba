@@ -4597,6 +4597,103 @@ nothing changed
 Each run exits 0, and prints the `ssl_mode: REQUIRED` warning of §*A MariaDB
 server*.
 
+### On SQL Server
+
+`user apply` creates application logins on the stack's SQL Server too (§*A
+SQL Server instance*), with the tool login set up there. The run-as login
+has `ALTER ANY LOGIN`, and in each database the entry lists a user, `ALTER
+ANY USER`, `VIEW DEFINITION`, and `ALTER` on each role it grants. As `sa`,
+with a password of your own:
+
+```sql
+CREATE LOGIN [dba_mssql] WITH PASSWORD = N'…', CHECK_POLICY = ON;
+GRANT ALTER ANY LOGIN TO [dba_mssql];
+CREATE DATABASE [acme];
+USE [acme];
+CREATE USER [dba_mssql] FOR LOGIN [dba_mssql];
+GRANT ALTER ANY USER TO [dba_mssql];
+GRANT VIEW DEFINITION TO [dba_mssql];
+CREATE ROLE acme_read_role;
+GRANT ALTER ON ROLE::acme_read_role TO [dba_mssql];
+```
+
+Export that password as `DBA_MSSQL_PASSWORD`, and save this as
+`user-apply-mssql.yaml`, with the vault and policy of the files above. A
+role is a database role, granted in each database `mssql.databases` lists:
+
+```yaml
+defaults:
+  run_as:
+    username: dba_mssql
+    auth: { method: env, password_env: DBA_MSSQL_PASSWORD }
+
+targets:
+  - name: mssql-dev
+    type: mssql
+    environment: dev
+    vault: vault-dev
+    dsn: "127.0.0.1:14322"
+    admin: { username: sopuli_admin, auth: { method: env } }
+    mssql: { trust_server_certificate: true }
+
+applications:
+  - name: acme-reports
+    accounts: [acme_report_user]
+    secret_template: "vault-dev:acme/{env}/{application}#DB_CREDENTIALS/{user}"
+    roles: [acme_read_role]
+    mssql: { databases: [acme] }
+```
+
+Seed `current` with `creds generate --promote`, as above. The run:
+
+```
+$ sopuli --config user-apply-mssql.yaml user apply --confirm
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT           TARGET     INTENT                      SECRET
+acme_report_user  mssql-dev  create, create_user, grant  vault-dev:acme/dev/acme-reports
+
+ACCOUNT           TARGET     STEP
+acme_report_user  mssql-dev  create the account with the vault's `current`
+acme_report_user  mssql-dev  create the login's user in database acme
+acme_report_user  mssql-dev  grant ACME.ACME_READ_ROLE
+
+ACCOUNT           TARGET     STATE    DETAIL
+acme_report_user  mssql-dev  CREATED  created the account with the vault's `current`; created the login's user in database acme; granted ACME.ACME_READ_ROLE
+
+1 of 1 accounts changed
+```
+
+A role is shown with its database, `<database>.<role>`. The login has the
+policy on and expiration off, the defaults, and the first listed database
+as its default; its user in `acme` is a member of the role:
+
+```
+$ docker exec sopuli-test-mssql-2022-1 /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Sopuli-test-1 -W -h -1 -Q "SET NOCOUNT ON; SELECT l.name, l.is_policy_checked, l.is_expiration_checked, l.default_database_name, r.name FROM sys.sql_logins AS l JOIN acme.sys.database_principals AS u ON u.sid = l.sid JOIN acme.sys.database_role_members AS m ON m.member_principal_id = u.principal_id JOIN acme.sys.database_principals AS r ON r.principal_id = m.role_principal_id WHERE l.name = 'acme_report_user'"
+acme_report_user 1 0 acme acme_read_role
+```
+
+A second run is `IN_SYNC`, and `creds check` logs in with the vault's
+password:
+
+```
+$ sopuli --config user-apply-mssql.yaml user apply
+...
+ACCOUNT           TARGET     STATE    DETAIL
+acme_report_user  mssql-dev  IN_SYNC  nothing to change
+
+nothing changed
+$ sopuli --config user-apply-mssql.yaml creds check
+...
+ACCOUNT           TARGET     STATE    DETAIL
+acme_report_user  mssql-dev  IN_SYNC  vault v1 verified by login
+```
+
+Each run exits 0, and prints the `trust_server_certificate` warning of §*A
+SQL Server instance*. A run-as login without `VIEW DEFINITION` in a listed
+database is refused at plan time, exit 5, since the roles there would read
+as missing.
+
 ### A personal account
 
 A personal account gets a new password, delivered by the unseen method in

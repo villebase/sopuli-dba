@@ -325,12 +325,12 @@ def test_two_spellings_of_one_login_are_refused() -> None:
 
 
 def test_the_written_commands() -> None:
-    """`doctor`, UC-1's commands, UC-5's three reports, UC-2's four and
-    `sql run` are written for SQL Server (#1549, #1551, #1552, #1554, #1555,
-    #1631, #1733)."""
+    """`doctor`, UC-1's commands, UC-5's three reports, UC-2's four, `sql
+    run` and `user apply` are written for SQL Server (#1549, #1551, #1552,
+    #1554, #1555, #1631, #1733, #1794)."""
     target = loaded(targets=[SERVER]).expanded_targets[0].target
 
-    assert DRIVERS["mssql"].commands == CONNECTING_COMMANDS | {"sql.run"}
+    assert DRIVERS["mssql"].commands == CONNECTING_COMMANDS | {"sql.run", "user.apply"}
     assert DRIVERS["mssql"].not_applicable == frozenset({"profile", "valid_until"})
     assert DRIVERS["mssql"].extra == "mssql"
     assert DRIVERS["mssql"].provides == frozenset({"pyodbc"})

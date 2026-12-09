@@ -59,6 +59,7 @@ from sopuli.config.products import (
     refuse_a_container_clause,
     refuse_a_mariadb_role_with_a_host,
     refuse_mariadb_options,
+    refuse_mssql_options,
     refuse_oracle_attributes,
     refuse_roles,
     typed_user,
@@ -558,6 +559,13 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
             who=named(application),
             at=roles_at,
             built=APPLICATION_ROLES,
+        )
+        refuse_mssql_options(
+            expanded,
+            application.mssql,
+            roles=bool(roles),
+            who=named(application),
+            at=at.key("mssql"),
         )
         # A MySQL role is an account, so it names its host, as a `role:`
         # rule's does (#1225, UC-4 §7.3). A MariaDB role has none (§7.4).

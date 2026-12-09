@@ -11,9 +11,10 @@ accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
 Oracle, PostgreSQL, MySQL and MariaDB, for application and personal
-accounts. It is not built on any other product.** On SQL Server UC-4 is
-specified; the table below names the issues that build it. The umbrella
-issue is #1742.
+accounts, and on SQL Server for application accounts.** On SQL Server the
+comparison of an existing login's policy flags and personal accounts are
+not built yet; the table below names the issues that build them. The
+umbrella issue is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -40,7 +41,8 @@ The parts are these:
 | The planner for roles in several databases, and the `create user` step | built, in run schema 1.117 (#1792) |
 | The SQL Server reads and plan-time checks | built (#1793) |
 | The SQL Server statements | built (#1793) |
-| `user apply` for application accounts on SQL Server | not built (#1794) |
+| `user apply` for application accounts on SQL Server | built, in config schema 5.10 (#1794) |
+| The comparison of an existing SQL Server login's policy flags | not built (#1794) |
 | `user apply` for personal accounts on SQL Server | not built (#1795) |
 
 A target of another product refuses the whole run, exit 5 (§4).
@@ -982,7 +984,11 @@ capability, exit 5.
 
 The maintainer decided this and the rules up to *In effect at logon* in
 [#1790](../decisions/log.md#1790). `mssql.databases` is required where
-`roles` is set. Without it, a login gets no database user. A listed
+`roles` is set, and refused on another product's target, when the file
+loads, exit 9. Without it, a login gets no database user. A listed name
+with a `.` is refused when the file loads, since a role is keyed
+`<database>.<role>`, and so is a name the list holds twice by `upper()`.
+A listed
 database that is not `ONLINE`, is read-only, is not `MULTI_USER`, or whose
 replica is not the primary, readable or not, refuses the target at plan
 time, exit 5.
@@ -997,8 +1003,10 @@ that holds two roles whose names differ only in case, in one database, as on
 the other products. The login is created as the config writes it.
 
 **The policy flags.** `CHECK_POLICY` and `CHECK_EXPIRATION` are a declared
-attribute, by default policy on and expiration off, as `CREATE LOGIN` sets
-them. The create sends the declared flags in its own statement, which the
+attribute, `mssql.check_policy` and `mssql.check_expiration`, by default
+policy on and expiration off, as `CREATE LOGIN` sets them. Expiration on
+with the policy off is refused when the file loads, exit 9: the server
+keeps expiration only with the policy on. The create sends the declared flags in its own statement, which the
 server takes with a `HASHED` value (`18_user_apply_probe.py`, CT0), so a new
 login never has the policy off. On a login that exists they are compared on
 every run, as any attribute (§4), and a difference is an `attribute` step.

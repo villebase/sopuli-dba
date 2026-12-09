@@ -34,6 +34,7 @@ from sopuli.config.errors import ConfigError
 from sopuli.config.model import (
     Binding,
     Config,
+    MssqlOptions,
     OracleOptions,
     PasswordPolicy,
     PersonalAccountRule,
@@ -41,6 +42,7 @@ from sopuli.config.model import (
 )
 from sopuli.config.products import account_matcher, fold_mysql_host, mysql_account
 from sopuli.config.selection import select
+from sopuli.config.targets import MSSQL
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
 from sopuli.driver.mysql_family.errors import CANNOT_USER
@@ -323,12 +325,19 @@ def desired_for(config: Config, binding: Binding) -> Desired:
     roles, exact = declared_roles(config, binding.account, binding.target)
     oracle = OracleOptions()
     plugin = None
+    mssql = MssqlOptions()
     for application in config.applications:
         named = {account.upper() for account in application.accounts}
         if application.name == binding.application and binding.account.upper() in named:
             oracle = application.oracle
             plugin = application.mariadb.plugin
+            mssql = application.mssql
             break
+    if mssql.databases:
+        # A SQL Server role is a database role, keyed `<database>.<role>` for
+        # each listed database (`sopuli.provision`). The config refuses the
+        # block on another product, and `roles` without it on SQL Server.
+        roles = frozenset(f"{database}.{role}" for database in mssql.databases for role in roles)
     return Desired(
         roles=roles,
         exact=exact,
@@ -337,6 +346,9 @@ def desired_for(config: Config, binding: Binding) -> Desired:
         temporary_tablespace=oracle.temporary_tablespace,
         quotas=oracle.quota,
         plugin=plugin,
+        databases=mssql.databases,
+        check_policy=mssql.policy,
+        check_expiration=mssql.expiration,
     )
 
 
@@ -558,7 +570,12 @@ def plan_target(
     others, problems = _other_rules(session, config, target) if bindings else ({}, [])
     for binding in bindings:
         desired = desired_for(config, binding)
-        observed = session.observe_account(binding.account)
+        # A SQL Server login has a part in each listed database (UC-4 §7.5).
+        observed = (
+            session.observe_account(binding.account, desired.databases)
+            if target_type == MSSQL
+            else session.observe_account(binding.account)
+        )
         actions, findings = plan(desired, observed)
         refusal = None
         if observed.exists:
@@ -649,9 +666,10 @@ def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, s
 
 #: Products whose driver names the right a create needs in its own
 #: ``check_provisionable``: on PostgreSQL `CREATEROLE`, which a grant and a
-#: revoke need too (UC-4 §7.2), and on MySQL `CREATE USER` (§7.3). Elsewhere
-#: it is Oracle's `CREATE USER`, named here from the scope.
-_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql", "mysql", "mariadb"})
+#: revoke need too (UC-4 §7.2), on MySQL and MariaDB `CREATE USER` (§7.3,
+#: §7.4), and on SQL Server `ALTER ANY LOGIN` (§7.5). Elsewhere it is
+#: Oracle's `CREATE USER`, named here from the scope.
+_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql", "mysql", "mariadb", MSSQL})
 
 #: The right ``account_alteration`` stands for, where it is not Oracle's
 #: `ALTER USER`: on MySQL, `SET DEFAULT ROLE` on another account needs

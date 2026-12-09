@@ -34,7 +34,14 @@ from sopuli.config.fields import (
     string_list,
 )
 from sopuli.config.kubernetes import build_kubernetes
-from sopuli.config.model import Application, OracleOptions, Override, Quota, TargetSelector
+from sopuli.config.model import (
+    Application,
+    MariadbOptions,
+    OracleOptions,
+    Override,
+    Quota,
+    TargetSelector,
+)
 from sopuli.config.secret_refs import parse_secret_ref
 
 #: What the inline form may carry at the top level -- the four keys §1's skeleton
@@ -66,11 +73,19 @@ APPLICATION_KEYS = (
     "secret_template",
     "policy",
     "oracle",
+    "mariadb",
     "kubernetes",
     "overrides",
     "roles",
     "roles_exact",
 )
+
+#: An application entry's `mariadb:` block (UC-4 §7.4).
+MARIADB_KEYS = ("plugin",)
+
+#: The plugins `user apply` creates a MariaDB account with: the ones the
+#: driver computes a stored value for (UC-4 §7.4).
+MARIADB_PLUGINS = ("mysql_native_password", "ed25519")
 
 #: What an `overrides:` entry may patch. `accounts` is absent on purpose --
 #: see `_build_override`. `roles_exact` is absent too: whether an entry revokes
@@ -200,6 +215,7 @@ def _build_entry(raw: Any, *, at: KeyPath, named: bool) -> Application:
         secret_template=secret_template,
         policy=optional_string(entry, "policy", at=at),
         oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=ORACLE_KEYS),
+        mariadb=build_mariadb(entry.get("mariadb"), at=at.key("mariadb")),
         kubernetes=build_kubernetes(entry.get("kubernetes"), at=at.key("kubernetes")),
         overrides=_build_overrides(entry.get("overrides"), at=at.key("overrides")),
         roles=build_roles(entry, at=at),
@@ -390,6 +406,22 @@ def build_oracle(raw: Any, *, at: KeyPath, allowed: tuple[str, ...]) -> OracleOp
         temporary_tablespace=optional_string(options, "temporary_tablespace", at=at),
         quota=_build_quota(options.get("quota"), at=at.key("quota")),
     )
+
+
+def build_mariadb(raw: Any, *, at: KeyPath) -> MariadbOptions:
+    """A `mariadb:` block: ``plugin``, one of :data:`MARIADB_PLUGINS`."""
+    if raw is None:
+        return MariadbOptions()
+    options = mapping(raw, at=at)
+    reject_unknown_keys(options, allowed=MARIADB_KEYS, at=at)
+    plugin = optional_string(options, "plugin", at=at)
+    if plugin is not None and plugin not in MARIADB_PLUGINS:
+        raise ConfigError(
+            f"`mariadb: plugin` is {plugin!r}, a plugin user apply creates no account with",
+            at=at.key("plugin"),
+            hint=f"name one of {', '.join(MARIADB_PLUGINS)}, the plugins it computes a value for",
+        )
+    return MariadbOptions(plugin=plugin)
 
 
 def _build_quota(raw: Any, *, at: KeyPath) -> tuple[Quota, ...]:

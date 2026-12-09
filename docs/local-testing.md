@@ -4506,6 +4506,97 @@ all 1 in sync
 Each run exits 0, and prints the `ssl_mode: REQUIRED` warning of §*A MySQL
 server*.
 
+### On MariaDB
+
+`user apply` creates application accounts on the stack's MariaDB too (§*A
+MariaDB server*). The run-as account has `CREATE USER`, holds each role it
+grants `WITH ADMIN OPTION`, and has `UPDATE` on the `mysql` schema, which
+`SET DEFAULT ROLE` for another account needs. It plans with the tool account's
+reads and the column `default_role`. As root, with a password of your own:
+
+```sql
+CREATE USER 'dba_maria'@'%' IDENTIFIED BY '…';
+GRANT CREATE USER ON *.* TO 'dba_maria'@'%';
+-- the SELECT grants of 02-mariadb-privileges.md §2.1, with 'dba_maria'@'%' as
+-- the account and default_role added to the mysql.user columns
+GRANT UPDATE ON mysql.* TO 'dba_maria'@'%';
+CREATE ROLE acme_read_role;
+GRANT acme_read_role TO 'dba_maria'@'%' WITH ADMIN OPTION;
+```
+
+Export that password as `DBA_MARIA_PASSWORD`, and save this as
+`user-apply-mariadb.yaml`. It is `user-apply-mysql.yaml` with the target of
+§*A MariaDB server*. A MariaDB role has no host, so it is named alone, and
+the entry names the plugin a new account gets:
+
+```yaml
+defaults:
+  run_as:
+    username: dba_maria
+    auth: { method: env, password_env: DBA_MARIA_PASSWORD }
+
+targets:
+  - name: mariadb-dev
+    type: mariadb
+    environment: dev
+    vault: vault-dev
+    dsn: "127.0.0.1:3307"
+    admin: { username: sopuli_admin, auth: { method: env } }
+    mariadb: { ssl_mode: REQUIRED }
+
+applications:
+  - name: acme-reports
+    accounts: [acme_report_user@%]
+    secret_template: "vault-dev:acme/{env}/{application}#DB_CREDENTIALS/{user}"
+    roles: [acme_read_role]
+    mariadb: { plugin: mysql_native_password }
+```
+
+Seed `current` with `creds generate --promote`, as above. The run:
+
+```
+$ sopuli --config user-apply-mariadb.yaml user apply --confirm
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT             TARGET       INTENT                       SECRET
+acme_report_user@%  mariadb-dev  create, grant, default_role  vault-dev:acme/dev/acme-reports
+
+ACCOUNT             TARGET       STEP
+acme_report_user@%  mariadb-dev  create the account with the vault's `current`
+acme_report_user@%  mariadb-dev  grant ACME_READ_ROLE
+acme_report_user@%  mariadb-dev  set the default roles to ACME_READ_ROLE
+
+ACCOUNT             TARGET       STATE    DETAIL
+acme_report_user@%  mariadb-dev  CREATED  created the account with the vault's `current`; granted ACME_READ_ROLE; set the default roles to ACME_READ_ROLE
+
+1 of 1 accounts changed
+```
+
+The account has the declared plugin, and the role as its one default role:
+
+```
+$ docker exec -e MYSQL_PWD=sopuli-test sopuli-test-mariadb-1 mariadb -uroot -N -e "select concat(User,'@',Host,' plugin=',plugin,' default=',default_role) from mysql.user where User='acme_report_user'"
+acme_report_user@% plugin=mysql_native_password default=acme_read_role
+```
+
+A second run is `IN_SYNC`, and `creds check` logs in with the vault's
+password, as on MySQL. An entry that declares a second role is refused at
+plan time, exit 5: a MariaDB account has one default role. Where the entry
+names another plugin, here `ed25519`, an existing account keeps its own, and
+the run says so:
+
+```
+$ sopuli --config user-apply-mariadb.yaml user apply
+...
+ACCOUNT             TARGET       STATE    DETAIL
+acme_report_user@%  mariadb-dev  IN_SYNC  nothing to change; plugin mysql_native_password not changed: another plugin needs a new password
+
+nothing changed
+```
+
+Each run exits 0, and prints the `ssl_mode: REQUIRED` warning of §*A MariaDB
+server*.
+
 ### A personal account
 
 A personal account gets a new password, delivered by the unseen method in

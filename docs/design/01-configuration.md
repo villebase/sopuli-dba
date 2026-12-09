@@ -11,7 +11,7 @@ Put the binding keys at the top level and the file reads like a straightforward
 target list. This is the shape most users will ever need.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.7.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.8.schema.json
 version: 1
 
 vaults: {}          # named secret stores
@@ -487,7 +487,7 @@ PDB per tenant across three environments, HashiCorp Vault as master. It needs no
 `applications:` section.
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.7.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.8.schema.json
 version: 1
 
 runtime:
@@ -962,6 +962,7 @@ entry of its own (C4).
 | `roles_exact` | an application entry, a `personal_accounts:` entry; not an override | `true` revokes the roles the config does not list (UC-4 §4). Default `false`. Refused without a non-empty `roles` |
 | `oracle.default_tablespace`, `oracle.temporary_tablespace` | an application entry, a `personal_accounts:` entry | the tablespaces of an account `user apply` creates or changes |
 | `oracle.quota` | the same | a mapping of tablespace to limit: `unlimited`, or digits with an optional `K`, `M`, `G` or `T`, such as `500M`. Case does not matter. A limit is text, so `100` is written `"100"` |
+| `mariadb.plugin` | an application entry | the authentication plugin of a MariaDB account `user apply` creates: `mysql_native_password` or `ed25519`. No default, so a MariaDB create without it is refused at plan time. An existing account's plugin is never changed (UC-4 §7.4). Added in config schema 5.8 (#1788) |
 
 `roles` may sit on a `personal_accounts:` entry that declares its accounts by
 `profile:` or `role:`. The `oracle:` block of a personal entry takes the three
@@ -969,15 +970,18 @@ attributes and no `container_clause`, and an override's `oracle:` block takes
 `container_clause` only.
 
 The three attributes are refused when the file loads if the entry binds a target
-of another product, as `container_clause` is. `roles` and `roles_exact` load on
+of another product, as `container_clause` is, and so is `mariadb.plugin` on a
+target that is not MariaDB. `roles` and `roles_exact` load on
 Oracle, PostgreSQL and MySQL targets, where `user apply` is built for both
-kinds of entry. On MySQL a role is an account, so each role names its host, as
+kinds of entry, and on MariaDB targets for an application entry. On MySQL a role is an account, so each role names its host, as
 `acme_read_role@%`, and a bare name is refused when the file loads, as a
-`role:` rule's is. On a MariaDB or SQL Server target they are refused when
-the file loads, and so is an override's `roles` that matches such
-a target: role names are compared by `upper()`, and those products have no
+`role:` rule's is. A MariaDB role has no host, so it is named alone, and one
+written with an `@` is refused when the file loads (UC-4 §7.4). On a SQL
+Server target they are refused when the file loads, and so is a personal
+entry's `roles` on a MariaDB target, and an override's `roles` that matches
+such a target: role names are compared by `upper()`, and those builds have no
 rule yet for two names that differ only in case (PostgreSQL's is UC-4 §7.2,
-MySQL's §7.3). A product's keys load once its `user apply` is built. An override may not set
+MySQL's §7.3, MariaDB's §7.4). A product's keys load once its `user apply` is built. An override may not set
 `roles: []`, because the entry's `roles_exact` would then revoke every role.
 The inline form takes `roles` and `roles_exact` at the top level.
 `config validate` does not check that a role or a tablespace exists: `user apply`
@@ -4158,7 +4162,7 @@ error message for a file this long.
 ## 9b. The published schema
 
 P3 requires a published JSON Schema. It is
-[`docs/schemas/sopuli-config-5.7.schema.json`](../schemas/sopuli-config-5.7.schema.json),
+[`docs/schemas/sopuli-config-5.8.schema.json`](../schemas/sopuli-config-5.8.schema.json),
 Draft 2020-12, and it exists for the editor rather than for the tool: pointed at
 from a YAML language server, it gives completion and inline errors while somebody
 is editing a 130-line file, which is worth more than the validation itself.
@@ -4169,7 +4173,7 @@ the same constants the builders validate with — `TARGET_KEYS`, `VAULT_TYPES`,
 a section's keys and its type table disagree. Regenerate with:
 
 ```
-python -m sopuli.config.schema > docs/schemas/sopuli-config-5.7.schema.json
+python -m sopuli.config.schema > docs/schemas/sopuli-config-5.8.schema.json
 ```
 
 `tests/config/test_schema.py` fails when the committed file is not what the model
@@ -4262,7 +4266,7 @@ A schema nothing is pointed at is a file in a directory. The association is made
 from the config file itself, with a comment on the first line:
 
 ```yaml
-# yaml-language-server: $schema=./sopuli-config-5.7.schema.json
+# yaml-language-server: $schema=./sopuli-config-5.8.schema.json
 version: 1
 ```
 
@@ -4273,7 +4277,7 @@ description the generator wrote for it, and an unknown key is underlined where i
 was typed.
 
 **The path is relative to the YAML file**, not to the repository. Copy the schema
-next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.7.schema.json`
+next to the config, or point at it where it lives — `$schema=../sopuli-dba/docs/schemas/sopuli-config-5.8.schema.json`
 is as valid as the form above.
 
 **The `$id` inside the schema is an identifier, not an address.** It reads like a

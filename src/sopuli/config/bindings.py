@@ -57,6 +57,8 @@ from sopuli.config.products import (
     named,
     refuse_a_bare_mysql_account,
     refuse_a_container_clause,
+    refuse_a_mariadb_role_with_a_host,
+    refuse_mariadb_options,
     refuse_oracle_attributes,
     refuse_roles,
     typed_user,
@@ -73,7 +75,7 @@ from sopuli.config.secret_refs import (
 )
 from sopuli.config.selection import matches, select
 from sopuli.config.sharing import STAGE_COLLISION_HINT, StageCollision, colliding_stages
-from sopuli.config.targets import USER_AT_HOST_TYPES
+from sopuli.config.targets import MARIADB, USER_AT_HOST_TYPES
 from sopuli.config.templates import PLACEHOLDER, substitute
 from sopuli.config.vaults import (
     OCI_NAME,
@@ -540,6 +542,9 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
         refuse_oracle_attributes(
             expanded, application.oracle, who=named(application), at=at.key("oracle")
         )
+        refuse_mariadb_options(
+            expanded, application.mariadb, who=named(application), at=at.key("mariadb")
+        )
         roles_key = "roles" if application.roles else None
         roles_at = at.key("roles")
         roles = application.roles
@@ -555,8 +560,17 @@ def _bind(config: Config, application: Application, *, at: KeyPath) -> list[Bind
             built=APPLICATION_ROLES,
         )
         # A MySQL role is an account, so it names its host, as a `role:`
-        # rule's does (#1225, UC-4 §7.3).
+        # rule's does (#1225, UC-4 §7.3). A MariaDB role has none (§7.4).
         for index, role in enumerate(roles):
+            if expanded.target.type == MARIADB:
+                refuse_a_mariadb_role_with_a_host(
+                    expanded,
+                    role,
+                    at=roles_at.index(index),
+                    declared_by=f"{named(application)}'s `roles`",
+                    default="acme_read_role",
+                )
+                continue
             refuse_a_bare_mysql_account(
                 expanded,
                 role,

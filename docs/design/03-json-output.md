@@ -6,7 +6,7 @@ for text output that keep it consistent with both.
 `sopuli/output/` produces them, and CI validates the output against the
 published schemas.
 
-Schemas: [`../schemas/sopuli-run-1.115.schema.json`](../schemas/sopuli-run-1.115.schema.json),
+Schemas: [`../schemas/sopuli-run-1.117.schema.json`](../schemas/sopuli-run-1.117.schema.json),
 [`../schemas/sopuli-event-1.25.schema.json`](../schemas/sopuli-event-1.25.schema.json)
 Examples, each from a real run:
 [`../schemas/example-creds-check-drift.json`](../schemas/example-creds-check-drift.json),
@@ -2680,7 +2680,9 @@ account owns segments. From run schema 1.115, on PostgreSQL: `GRANT_KEPT`, a
 role another role granted, which `roles_exact` cannot revoke on 16 and later
 (UC-4 §7.2); `NOT_INHERITED`, a declared role held through a membership that is
 not inherited; and `NOINHERIT`, an account with that attribute, subject
-`account`. `AMBIGUOUS_ROLE`, `AMBIGUOUS_PROFILE`, `NOT_INHERITED` and
+`account`. From run schema 1.117, on MariaDB: `PLUGIN_NOT_CHANGED`, an
+existing account whose plugin is not the entry's `mariadb.plugin`, subject the
+account's plugin, which the run leaves as it is (UC-4 §7.4). `AMBIGUOUS_ROLE`, `AMBIGUOUS_PROFILE`, `NOT_INHERITED` and
 `NOINHERIT` refuse the run at plan time, so they appear on a result only for a
 personal account another run created after the plan, which is then `SKIPPED`
 (#1749).

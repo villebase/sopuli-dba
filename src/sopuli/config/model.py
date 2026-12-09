@@ -80,6 +80,18 @@ class OracleOptions:
 
 
 @dataclass(frozen=True)
+class MariadbOptions:
+    """``mariadb:`` on an application entry (UC-4 §7.4).
+
+    ``plugin`` is the authentication plugin `user apply` creates a MariaDB
+    account with, ``mysql_native_password`` or ``ed25519``. It has no
+    default: a new account has no plugin to read.
+    """
+
+    plugin: str | None = None
+
+
+@dataclass(frozen=True)
 class KubernetesOptions:
     """An application's ``kubernetes:`` block, as written (C18, C19).
 
@@ -201,6 +213,7 @@ class Application:
     secret_template: str | None = None
     policy: str | None = None
     oracle: OracleOptions = field(default_factory=OracleOptions)
+    mariadb: MariadbOptions = field(default_factory=MariadbOptions)
     kubernetes: KubernetesOptions = field(default_factory=KubernetesOptions)
     overrides: tuple[Override, ...] = ()
     #: The roles each account of the entry must hold, as written (UC-4 §3).

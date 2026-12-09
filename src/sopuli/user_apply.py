@@ -322,10 +322,12 @@ def desired_for(config: Config, binding: Binding) -> Desired:
     """
     roles, exact = declared_roles(config, binding.account, binding.target)
     oracle = OracleOptions()
+    plugin = None
     for application in config.applications:
         named = {account.upper() for account in application.accounts}
         if application.name == binding.application and binding.account.upper() in named:
             oracle = application.oracle
+            plugin = application.mariadb.plugin
             break
     return Desired(
         roles=roles,
@@ -334,6 +336,7 @@ def desired_for(config: Config, binding: Binding) -> Desired:
         default_tablespace=oracle.default_tablespace,
         temporary_tablespace=oracle.temporary_tablespace,
         quotas=oracle.quota,
+        plugin=plugin,
     )
 
 

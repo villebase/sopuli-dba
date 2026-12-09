@@ -197,7 +197,7 @@ def _declared_dependencies() -> frozenset[str]:
     for entry in declared:
         distribution = _normalised(re.split(r"[<>=!~\[; ]", entry, maxsplit=1)[0])
         names.update(_IMPORT_NAMES.get(distribution, (distribution,)))
-        extras = re.search(r"\[([^\]]*)\]", entry)
+        extras = re.match(r"[^<>=!~\[; ]+\s*\[([^\]]*)\]", entry)
         for extra_name in extras.group(1).split(",") if extras else []:
             key = (distribution, _normalised(extra_name.strip()))
             names.update(_EXTRA_IMPORT_NAMES.get(key, ()))
@@ -442,6 +442,13 @@ def test_a_declared_extra_is_found_by_its_import_name() -> None:
     assert _declared_module("win32security")
     assert not _declared_module("onepassword_sdk")
     assert not _declared_module("no_such_dependency")
+
+
+def test_what_a_declared_extra_brings_is_declared() -> None:
+    """The `mariadb` extra's `PyMySQL[ed25519]` brings PyNaCl, imported as `nacl` (#1805)."""
+    assert _declared_module("nacl")
+    assert _declared_module("nacl.bindings")
+    assert _declared_module("cryptography")
 
 
 def test_a_reference_into_a_missing_extra_is_not_judged(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -172,13 +172,22 @@ _IMPORT_NAMES: dict[str, tuple[str, ...]] = {
     "pywin32": ("ntsecuritycon", "pywintypes", "win32security"),
 }
 
+#: The top-level modules a declared distribution's own extra brings, by the
+#: distribution and the extra, normalised. `PyMySQL[ed25519]` brings PyNaCl,
+#: which src/sopuli/driver/mariadb/password.py imports as `nacl`.
+_EXTRA_IMPORT_NAMES: dict[tuple[str, str], tuple[str, ...]] = {
+    ("pymysql", "ed25519"): ("nacl",),
+    ("pymysql", "rsa"): ("cryptography",),
+}
+
 
 @cache
 def _declared_dependencies() -> frozenset[str]:
     """The top-level import names of what `pyproject.toml` declares, extras included.
 
     Each is normalised, and taken from `_IMPORT_NAMES` where it differs from the
-    distribution's name.
+    distribution's name. An entry that asks for the distribution's own extras,
+    such as `PyMySQL[ed25519]`, adds what `_EXTRA_IMPORT_NAMES` lists for them.
     """
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     declared = list(project.get("dependencies", []))
@@ -188,6 +197,10 @@ def _declared_dependencies() -> frozenset[str]:
     for entry in declared:
         distribution = _normalised(re.split(r"[<>=!~\[; ]", entry, maxsplit=1)[0])
         names.update(_IMPORT_NAMES.get(distribution, (distribution,)))
+        extras = re.search(r"\[([^\]]*)\]", entry)
+        for extra_name in extras.group(1).split(",") if extras else []:
+            key = (distribution, _normalised(extra_name.strip()))
+            names.update(_EXTRA_IMPORT_NAMES.get(key, ()))
     return frozenset(names)
 
 

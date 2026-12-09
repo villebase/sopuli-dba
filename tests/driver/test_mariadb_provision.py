@@ -218,8 +218,8 @@ def test_a_create_with_no_plugin_is_refused() -> None:
     lacking = _missing({}, create="acme_app_user@%")
 
     assert lacking == (
-        "account acme_app_user@%: no `mariadb.plugin` names its plugin, a key only an "
-        "`applications:` entry takes (UC-4 §7.4)",
+        "account acme_app_user@%: no `mariadb.plugin` names its plugin, a key an "
+        "`applications:` or `personal_accounts:` entry takes (UC-4 §7.4)",
     )
 
 

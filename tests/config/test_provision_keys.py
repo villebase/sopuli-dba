@@ -529,17 +529,73 @@ def test_a_personal_rules_role_without_a_host_is_refused_on_a_mysql_target() -> 
     assert "`acme_read_role@%`" in message
 
 
-def test_a_personal_rules_roles_are_refused_on_a_mariadb_target() -> None:
+PERSONAL_MARIADB = {**PERSONAL_MYSQL, "name": "maria-dev", "type": "mariadb"}
+
+
+def personal_mariadb(**keys: Any) -> dict[str, Any]:
+    return document(
+        targets=[PERSONAL_MARIADB],
+        personal_accounts=[{"accounts": ["dev_alpha@%"], **keys}],
+    )
+
+
+def test_a_personal_rules_roles_and_plugin_load_on_a_mariadb_target() -> None:
+    config = build_config(personal_mariadb(roles=["dev_read_role"], mariadb={"plugin": "ed25519"}))
+
+    rule = config.personal_accounts[0]
+    assert rule.roles == ("dev_read_role",)
+    assert rule.mariadb.plugin == "ed25519"
+    assert rule.is_user_apply_entry
+
+
+def test_a_personal_rule_with_only_a_plugin_is_a_user_apply_entry() -> None:
+    """The plugin is a creation attribute, as Oracle's tablespaces are (UC-4 §3)."""
+    config = build_config(personal_mariadb(mariadb={"plugin": "mysql_native_password"}))
+
+    assert config.personal_accounts[0].is_user_apply_entry
+
+
+@pytest.mark.parametrize("predicate", [{"role": "dev_hand_role"}, {"profile": "default"}])
+def test_a_plugin_on_a_predicate_entry_is_refused(predicate: dict[str, str]) -> None:
+    """A predicate entry creates no account, so a plugin there would do nothing."""
     message = refused(
         document(
-            targets=[{**PERSONAL_MYSQL, "type": "mariadb"}],
-            personal_accounts=[{"accounts": ["dev_alpha@%"], "roles": ["acme_read_role"]}],
+            targets=[PERSONAL_MARIADB],
+            personal_accounts=[{**predicate, "mariadb": {"plugin": "ed25519"}}],
         )
     )
 
-    assert "personal_accounts[0].roles" in message
+    assert "personal_accounts[0].mariadb.plugin" in message
+    assert f"declared by `{next(iter(predicate))}:`" in message
+    assert "creates no account" in message
+
+
+def test_a_personal_rules_role_with_a_host_is_refused_on_a_mariadb_target() -> None:
+    """A MariaDB role has no host (UC-4 §7.4)."""
+    message = refused(personal_mariadb(roles=["dev_read_role@%"]))
+
+    assert "personal_accounts[0].roles[0]" in message
+    assert "a personal account rule's `roles`" in message
+    assert "`dev_read_role`" in message
+
+
+def test_an_unknown_plugin_on_a_personal_rule_is_refused() -> None:
+    message = refused(personal_mariadb(mariadb={"plugin": "unix_socket"}))
+
+    assert "personal_accounts[0].mariadb.plugin" in message
+
+
+def test_a_personal_rules_plugin_is_refused_on_a_mysql_target() -> None:
+    message = refused(
+        document(
+            targets=[PERSONAL_MYSQL],
+            personal_accounts=[{"accounts": ["dev_alpha@%"], "mariadb": {"plugin": "ed25519"}}],
+        )
+    )
+
+    assert "personal_accounts[0].mariadb.plugin" in message
+    assert "a personal account rule sets `mariadb: plugin`" in message
     assert "'my-dev'" in message
-    assert "MySQL, Oracle and PostgreSQL only" in message
 
 
 def test_an_override_roles_load_on_a_postgresql_target() -> None:
@@ -679,8 +735,8 @@ def test_declared_roles_on_a_target_the_entry_does_not_bind() -> None:
     assert declared_roles(config, "acme_app_user", "appdb-dev-alpha") == (frozenset(), False)
 
 
-def test_schema_5_8_validates_samples() -> None:
-    assert SCHEMA_VERSION == "5.8"
+def test_schema_5_9_validates_samples() -> None:
+    assert SCHEMA_VERSION == "5.9"
     path = Path(__file__).resolve().parents[2] / "docs" / "schemas" / SCHEMA_FILENAME
     validator = Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
     sample = {
@@ -728,3 +784,5 @@ def test_schema_5_8_validates_samples() -> None:
     assert list(validator.iter_errors({"version": 1, "applications": [plugin]})) == []
     other = {**plugin, "mariadb": {"plugin": "unix_socket"}}
     assert list(validator.iter_errors({"version": 1, "applications": [other]}))
+    personal = {"accounts": ["dev_alpha@%"], "mariadb": {"plugin": "ed25519"}}
+    assert list(validator.iter_errors({"version": 1, "personal_accounts": [personal]})) == []

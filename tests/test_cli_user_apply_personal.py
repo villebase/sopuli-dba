@@ -1318,3 +1318,107 @@ def test_created_name_folds_a_mysql_host_only() -> None:
         user_apply.created_name("Dev_Alpha@MyHost.Example.COM", "mysql")
         == "Dev_Alpha@myhost.example.com"
     )
+
+
+# --------------------------------------------------------- MariaDB, #1789 ---
+
+#: The target is a MariaDB server, under the same name, so the fixtures serve
+#: it. Each account names its host, a role does not, and the named entry gives
+#: the plugin a create needs (UC-4 §7.4).
+MARIADB = (
+    JOURNALLED.replace(
+        "    type: oracle\n    environment: dev\n    dsn: db-alpha.example.com:1521/ALPHA\n",
+        "    type: mariadb\n    environment: dev\n    dsn: db-alpha.example.com:3306\n",
+    )
+    .replace("[dev_alpha, dev_beta]", "['dev_alpha@%', 'dev_beta@%']")
+    .replace(
+        "['dev_alpha@%', 'dev_beta@%']\n    roles: [acme_read_role]\n",
+        "['dev_alpha@%', 'dev_beta@%']\n    roles: [acme_read_role]\n"
+        "    mariadb: { plugin: ed25519 }\n",
+    )
+)
+
+
+def maria_record_at(account: str = MY_ACCOUNT) -> str:
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    return record_path(records, target=TARGET, account=account, product="mariadb")
+
+
+def test_a_mariadb_personal_account_is_created_with_the_entrys_plugin(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """UC-4 §5.2 on MariaDB: deliver, create, grant, record, in that order,
+    and the create is given the entry's `mariadb.plugin`."""
+    assert "type: mariadb" in MARIADB
+    assert "plugin: ed25519" in MARIADB
+
+    result = apply(write_config, "--account", MY_ACCOUNT, config=MARIADB)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"], row["delivered"]) == ("CREATED", True, "vault_wrapped")
+    assert personal["events"][:3] == ["deliver", "create", "grant"]
+    assert [one.plugin for one in personal["session"].created_desired] == ["ed25519"]
+    assert personal["journal"].read(maria_record_at()) is not None
+
+
+def test_a_mariadb_role_rule_grants_to_an_existing_member(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A `role:` rule, its role named alone, admits an existing account that
+    holds it, and `user apply` grants it the rule's roles. Nothing is drawn or
+    delivered, so the rule needs no plugin."""
+    member = "dev_gamma@%"
+    personal["session"].accounts[member.upper()] = converged(roles=())
+    personal["session"].roles_of[member.upper()] = ("acme_hand_role",)
+
+    result = apply(write_config, "--account", member, config=MARIADB)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    assert personal["events"][0] == "grant"
+    assert personal["backend"].delivered == []
+
+
+def test_a_mariadb_create_another_actor_beat_hands_nothing_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """`1396` is MariaDB's answer to a `CREATE USER` whose account exists
+    (#1786, UA4): with a read that finds the account, another actor created it
+    after the read under the lock (UC-4 §6)."""
+    beaten = DriverError("1396 (HY000): Operation CREATE USER failed for 'dev_alpha'@'%'")
+    beaten.code = "1396"
+    beaten.password_sent = True
+    personal["session"].create_error = beaten
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", MY_ACCOUNT, config=MARIADB)
+
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "delivered" not in row
+    assert "1396" in row["error"]["message"]
+    assert "does not hold its password" in row["error"]["hint"]
+    assert TOKEN not in result.output
+    assert personal["journal"].read(maria_record_at()) is None
+
+
+def test_a_mariadb_store_that_keeps_the_database_name_gets_the_folded_host(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """`vault_path` writes under the name the server stores: the user part as
+    the config spells it, the host in lower case (#1786, UA5)."""
+    personal["backend"].stored_name = True
+
+    result = apply(
+        write_config,
+        "--account",
+        "Dev_Alpha@MyHost.Example.COM",
+        config=MARIADB.replace("'dev_alpha@%'", "'Dev_Alpha@MyHost.Example.COM'"),
+    )
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert [account for account, _ in personal["backend"].delivered] == [
+        "Dev_Alpha@myhost.example.com"
+    ]

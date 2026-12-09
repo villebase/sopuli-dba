@@ -311,8 +311,8 @@ def _create_problems(
         )
     if plugin is None:
         problems.append(
-            f"account {create}: no `mariadb.plugin` names its plugin, a key only an "
-            "`applications:` entry takes (UC-4 §7.4)"
+            f"account {create}: no `mariadb.plugin` names its plugin, a key an "
+            "`applications:` or `personal_accounts:` entry takes (UC-4 §7.4)"
         )
     elif plugin not in SHAPES:
         problems.append(f"account {create}: user apply creates no account with {plugin}")

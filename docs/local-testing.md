@@ -4792,6 +4792,70 @@ A second run is `IN_SYNC`, as on Oracle. Each run prints the `ssl_mode:
 REQUIRED` warning of §*A MySQL server*, and `account list` its note on a
 block after failed logins.
 
+On MariaDB, save `user-apply-personal-mariadb.yaml`: it is
+`user-apply-mariadb.yaml` with a personal entry, `delivery:` and
+`reset_records:` in place of the application. Each account names its host, a
+role is named alone, and the entry names the plugin a new account gets:
+
+```yaml
+personal_accounts:
+  - accounts: [dev_alpha@%, dev_beta@%]
+    roles: [acme_read_role]
+    mariadb: { plugin: mysql_native_password }
+```
+
+The run-as account `dba_maria`, set up for `user apply` on MariaDB above,
+creates the account:
+
+```
+$ sopuli --config user-apply-personal-mariadb.yaml user apply --account 'dev_alpha@%' --confirm
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT      TARGET       INTENT                       SECRET
+dev_alpha@%  mariadb-dev  create, grant, default_role  -
+
+ACCOUNT      TARGET       STEP
+dev_alpha@%  mariadb-dev  create the account with a new password, delivered by `vault_wrapped`
+dev_alpha@%  mariadb-dev  grant ACME_READ_ROLE
+dev_alpha@%  mariadb-dev  set the default roles to ACME_READ_ROLE
+
+ACCOUNT      TARGET       STATE    DETAIL
+dev_alpha@%  mariadb-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted ACME_READ_ROLE; set the default roles to ACME_READ_ROLE
+
+1 of 1 accounts changed
+
+hand this to dev_alpha@% for mariadb-dev; it unwraps once:
+
+    <TOKEN>
+
+It stops working at 2026-12-09T09:41:21.720323Z, and the first unwrap is the
+last. Do not unwrap it to check -- that spends the person's one read, and
+them finding it spent is the only warning either of you gets.
+```
+
+The owner logs in as `dev_alpha` with the unwrapped password, and
+`acme_read_role` is active at logon, as the default role. The account has the
+declared plugin:
+
+```
+$ docker exec -e MYSQL_PWD=sopuli-test sopuli-test-mariadb-1 mariadb -uroot -N -e "select concat(User,'@',Host,' plugin=',plugin,' default=',default_role) from mysql.user where User='dev_alpha'"
+dev_alpha@% plugin=mysql_native_password default=acme_read_role
+```
+
+`account list` shows the record, and a second run is `IN_SYNC`, as on
+Oracle. With the `mariadb:` line taken out of the entry, a create is refused
+at plan time, exit 5:
+
+```
+$ sopuli --config user-apply-personal-mariadb.yaml user apply --account 'dev_beta@%'
+...
+sopuli: user apply is refused, and nothing was changed on any target:
+  mariadb-dev: dev_beta@%: account dev_beta@%: no `mariadb.plugin` names its plugin, a key an `applications:` or `personal_accounts:` entry takes (UC-4 §7.4)
+  hint: create the role, profile or tablespace, give the run-as account the right it lacks, or correct the config; UC-4 §4 lists each refusal
+```
+
+Each run prints the `ssl_mode: REQUIRED` warning of §*A MariaDB server*.
+
 ---
 
 ## 10. Refusals worth seeing once

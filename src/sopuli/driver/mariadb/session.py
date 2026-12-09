@@ -1057,8 +1057,8 @@ class MariadbSession(StatementRunning, ClosesConnection):
             raise DriverError(
                 f'account "{account}" on target "{self.target.name}": no plugin to create it with',
                 hint=(
-                    "name it in an `applications:` entry's `mariadb.plugin`: "
-                    "mysql_native_password or ed25519"
+                    "name it in the `applications:` or `personal_accounts:` entry's "
+                    "`mariadb.plugin`: mysql_native_password or ed25519"
                 ),
             )
         if not self._run_as_rights().create_user:

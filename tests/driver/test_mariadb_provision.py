@@ -16,6 +16,7 @@ from sopuli.driver.mariadb.password import create_user
 from sopuli.driver.mariadb.provisioning import (
     ADMIN_OPTION,
     DEFAULT_ROLE,
+    PLUGIN,
     PLUGIN_ACTIVE,
     SAME_NAME,
     SAME_USER,
@@ -105,6 +106,14 @@ def test_a_missing_account_is_observed_absent_with_no_default_granted() -> None:
     assert observed.grants_default is False
     assert observed.spelling_exact is False
     assert observed.maintained_roles == frozenset({"PUBLIC"})
+
+
+def test_an_existing_accounts_plugin_is_read() -> None:
+    """The plan compares it with `mariadb.plugin` (UC-4 §7.4)."""
+    answers = _account("acme_app_user", "%")
+    answers[(PLUGIN, ("acme_app_user", "%"))] = [("mysql_native_password",)]
+
+    assert observe(_Cursor(answers), "acme_app_user@%").plugin == "mysql_native_password"
 
 
 def test_a_held_role_is_in_effect_only_when_it_is_the_default() -> None:
@@ -208,7 +217,10 @@ def test_a_plugin_not_loaded_is_refused_at_plan_time() -> None:
 def test_a_create_with_no_plugin_is_refused() -> None:
     lacking = _missing({}, create="acme_app_user@%")
 
-    assert lacking == ("account acme_app_user@%: no `mariadb.plugin` names its plugin (UC-4 §7.4)",)
+    assert lacking == (
+        "account acme_app_user@%: no `mariadb.plugin` names its plugin, a key only an "
+        "`applications:` entry takes (UC-4 §7.4)",
+    )
 
 
 def test_a_create_beside_a_user_part_that_differs_in_case_is_refused() -> None:

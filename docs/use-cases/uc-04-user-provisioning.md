@@ -10,9 +10,10 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle, PostgreSQL and MySQL, for application and personal accounts. It is
-not built on any other product.** On MariaDB and SQL Server UC-4 is
-specified, and the table below names the issues that build it. The umbrella
+Oracle, PostgreSQL and MySQL, for application and personal accounts, and on
+MariaDB for application accounts. It is not built on any other product.** On
+SQL Server UC-4 is specified, and on MariaDB for personal accounts; the table
+below names the issues that build them. The umbrella
 issue is #1742.
 The parts are these:
 
@@ -32,9 +33,9 @@ The parts are these:
 | The MySQL statements and reads | built (#1775) |
 | `user apply` for application accounts on MySQL | built (#1776) |
 | `user apply` for personal accounts on MySQL | built (#1777) |
-| MariaDB: what the server keeps of the create, and what the run-as account needs | not built (#1786) |
+| MariaDB: what the server keeps of the create, and what the run-as account needs | measured (#1786) |
 | The MariaDB statements and reads | built (#1787) |
-| `user apply` for application accounts on MariaDB | not built (#1788) |
+| `user apply` for application accounts on MariaDB | built, in config schema 5.8 and run schema 1.116 (#1788) |
 | `user apply` for personal accounts on MariaDB | not built (#1789) |
 | SQL Server: what the server keeps of the create, and what the run-as login needs | not built (#1791) |
 | The planner for roles in several databases, and the `create user` step | not built (#1792) |
@@ -839,7 +840,8 @@ without it is refused at plan time. On an existing account whose plugin
 differs, the plugin is not changed: a new plugin needs a new password, and
 `user apply` never sets one on an existing account (§4). The result lists it
 as an attribute reported and not changed, as Oracle's default tablespace on
-an account with segments (§6, §9). It does not count against the account
+an account with segments (§6, §9): the finding `PLUGIN_NOT_CHANGED`, whose
+subject is the account's plugin. It does not count against the account
 being set up, and a second run reports `changed: false`. MariaDB has no profiles, so a policy with `account.profile` is
 refused by the absent `profile_management` capability, exit 5.
 

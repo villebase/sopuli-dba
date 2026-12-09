@@ -69,6 +69,10 @@ SAME_USER = "select User, Host from mysql.user where User = %s and is_role = 'N'
 #: The account's default role: empty where it has none.
 DEFAULT_ROLE = "select default_role from mysql.user where User = %s and Host = %s"
 
+#: The account's authentication plugin, a column the tool account's grant
+#: names (`02-mariadb-privileges.md` §2.1).
+PLUGIN = "select plugin from mysql.user where User = %s and Host = %s"
+
 #: Whether the account holds the role with ``ADMIN OPTION``, by a direct grant.
 #: A grant through another role is not counted, as on MySQL.
 ADMIN_OPTION = (
@@ -157,6 +161,13 @@ def default_role(cursor: Cursor, account: Principal) -> str:
     return "" if row is None or row[0] is None else text(row[0])
 
 
+def account_plugin(cursor: Cursor, account: Principal) -> str | None:
+    """The account's authentication plugin, or ``None`` where the row is gone."""
+    cursor.execute(PLUGIN, (account.user, account.host))
+    row = cursor.fetchone()
+    return None if row is None or row[0] is None else text(row[0])
+
+
 def direct_privileges(cursor: Cursor, account: Principal) -> tuple[str, ...]:
     """The global privileges granted to the account itself, read as check 9
     reads them: the ``*_priv`` columns of the ``mysql.user`` view. Reported,
@@ -179,11 +190,20 @@ def observe(cursor: Cursor, account: str) -> Observed:
         return _observed(exists=False)
     stored = default_role(cursor, found)
     roles = tuple(RoleGrantState(role, role == stored) for role in held_roles(cursor, found))
-    return _observed(exists=True, roles=roles, direct=direct_privileges(cursor, found))
+    return _observed(
+        exists=True,
+        roles=roles,
+        direct=direct_privileges(cursor, found),
+        plugin=account_plugin(cursor, found),
+    )
 
 
 def _observed(
-    *, exists: bool, roles: tuple[RoleGrantState, ...] = (), direct: tuple[str, ...] = ()
+    *,
+    exists: bool,
+    roles: tuple[RoleGrantState, ...] = (),
+    direct: tuple[str, ...] = (),
+    plugin: str | None = None,
 ) -> Observed:
     return Observed(
         exists=exists,
@@ -197,6 +217,7 @@ def _observed(
         profile=None,
         spelling_exact=False,
         grants_default=False,
+        plugin=plugin,
     )
 
 
@@ -289,7 +310,10 @@ def _create_problems(
             "characters, the longest MariaDB keeps"
         )
     if plugin is None:
-        problems.append(f"account {create}: no `mariadb.plugin` names its plugin (UC-4 §7.4)")
+        problems.append(
+            f"account {create}: no `mariadb.plugin` names its plugin, a key only an "
+            "`applications:` entry takes (UC-4 §7.4)"
+        )
     elif plugin not in SHAPES:
         problems.append(f"account {create}: user apply creates no account with {plugin}")
     elif not _plugin_active(cursor, plugin):

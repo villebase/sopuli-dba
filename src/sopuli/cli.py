@@ -7632,8 +7632,12 @@ def _user_apply_intent(
     bindings: Sequence[Binding],
     candidates: Sequence[user_apply.PersonalCandidate] = (),
 ) -> list[str]:
-    """What `user apply` may do to each account; ``revoke`` only under `roles_exact`."""
-    exact = any(user_apply.desired_for(config, binding).exact for binding in bindings)
+    """What `user apply` may do to each account; ``revoke`` only under `roles_exact`,
+    and ``create_user`` only where an entry lists SQL Server databases. One list
+    serves every unit, so it names what any of them may do."""
+    desired = [user_apply.desired_for(config, binding) for binding in bindings]
+    exact = any(one.exact for one in desired)
+    users = ["create_user"] if any(one.databases for one in desired) else []
     # Only the entries that could declare a candidate on its own target: the
     # one that names it, and the predicates there.
     exact = exact or any(
@@ -7642,7 +7646,14 @@ def _user_apply_intent(
         for rule in rules_for(config, one.target)
         if rule.is_user_apply_entry and (rule == one.named or rule.is_predicate)
     )
-    return ["create", "grant", *(["revoke"] if exact else []), "default_role", "attribute"]
+    return [
+        "create",
+        *users,
+        "grant",
+        *(["revoke"] if exact else []),
+        "default_role",
+        "attribute",
+    ]
 
 
 #: `SOPULI-20007`'s hint where `user apply`'s session refused it, by product

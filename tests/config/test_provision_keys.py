@@ -865,3 +865,8 @@ def test_schema_5_10_validates_samples() -> None:
     assert list(validator.iter_errors({"version": 1, "applications": [login]})) == []
     dotted = {**login, "mssql": {"databases": ["acme.hist"]}}
     assert list(validator.iter_errors({"version": 1, "applications": [dotted]}))
+    for spaced in (" acme", "acme ", " "):
+        padded = {**login, "mssql": {"databases": [spaced]}}
+        assert list(validator.iter_errors({"version": 1, "applications": [padded]}))
+    short = {**login, "mssql": {"databases": ["a", "acme hist"]}}
+    assert list(validator.iter_errors({"version": 1, "applications": [short]})) == []

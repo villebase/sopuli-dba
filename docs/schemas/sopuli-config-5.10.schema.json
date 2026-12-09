@@ -1676,7 +1676,7 @@
           "items": {
             "type": "string",
             "minLength": 1,
-            "pattern": "^[^.]+$"
+            "pattern": "^[^. ]([^.]*[^. ])?$"
           },
           "description": "The databases where `user apply` gives the login a user, and grants each declared role (UC-4 §7.5). The first is the login's default database. Required where `roles` is set. A name with a `.` is refused, and so is a name listed twice by the server's comparison. Added in 5.10."
         },

@@ -987,9 +987,8 @@ The maintainer decided this and the rules up to *In effect at logon* in
 `roles` is set, and refused on another product's target, when the file
 loads, exit 9. Without it, a login gets no database user. A listed name
 with a `.` is refused when the file loads, since a role is keyed
-`<database>.<role>`, and so is a name the list holds twice by `upper()`.
-A listed
-database that is not `ONLINE`, is read-only, is not `MULTI_USER`, or whose
+`<database>.<role>`, and so are a name that starts or ends with a space and
+a name the list holds twice by `upper()`. A listed database that is not `ONLINE`, is read-only, is not `MULTI_USER`, or whose
 replica is not the primary, readable or not, refuses the target at plan
 time, exit 5.
 
@@ -1008,8 +1007,10 @@ policy on and expiration off, as `CREATE LOGIN` sets them. Expiration on
 with the policy off is refused when the file loads, exit 9: the server
 keeps expiration only with the policy on. The create sends the declared flags in its own statement, which the
 server takes with a `HASHED` value (`18_user_apply_probe.py`, CT0), so a new
-login never has the policy off. On a login that exists they are compared on
-every run, as any attribute (§4), and a difference is an `attribute` step.
+login never has the policy off. On a login that exists they are to be
+compared on every run, as any attribute (§4), and a difference is to be an
+`attribute` step. That comparison is not built yet (#1794): this build
+reports such a login `IN_SYNC` whatever its flags.
 That holds for a login whose entry sets neither flag: its flags are compared
 with the defaults, so a login a DBA gave `CHECK_EXPIRATION = ON` by hand is
 turned back to off unless the config declares it on. The plan leaves a

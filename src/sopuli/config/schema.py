@@ -1570,7 +1570,7 @@ def _mssql_options() -> Schema:
         keys=applications.MSSQL_KEYS,
         types={
             "databases": _array(
-                {**STRING, "pattern": r"^[^.]+$"},
+                {**STRING, "pattern": r"^[^. ]([^.]*[^. ])?$"},
                 description=(
                     "The databases where `user apply` gives the login a user, and grants "
                     "each declared role (UC-4 §7.5). The first is the login's default "

@@ -22,8 +22,10 @@ from jsonschema import Draft202012Validator
 
 from conftest import WriteConfig
 from sopuli import cli as sopuli_cli
+from sopuli import user_apply
 from sopuli.cli import cli
 from sopuli.config.model import Quota
+from sopuli.driver import registry
 from sopuli.driver.mysql.scope import SystemUserError
 from sopuli.driver.postgres.scope import SuperuserError
 from sopuli.driver.protocol import (
@@ -603,6 +605,28 @@ def test_a_sql_server_login_is_read_checked_and_created_with_its_databases(
     (created,) = session.created_desired
     assert (created.check_policy, created.check_expiration) == (True, True)
     assert session.created == [("acme_report_user", CURRENT)]
+
+
+def test_refuses_a_target_whose_driver_lacks_user_apply(
+    write_config: WriteConfig, estate: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A selected target of a product `user apply` is not built on refuses the
+    whole run, exit 5, before anything connects (UC-4 §4). Every product has
+    it now, so SQL Server's driver is made to lack it."""
+    seed(estate, "appdb-alpha", current=CURRENT)
+    driver = registry.DRIVERS["mssql"]
+    assert driver.commands is not None
+    monkeypatch.setitem(
+        registry.DRIVERS,
+        "mssql",
+        replace(driver, commands=driver.commands - {user_apply.COMMAND}),
+    )
+
+    result = apply(write_config, config=MSSQL, json_out=True)
+
+    assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    assert document(result)["error"]["code"] == "SOPULI-20006"
+    assert estate["opened"] == []
 
 
 #: The MariaDB entry declares a role, named alone, and the plugin (#1788).

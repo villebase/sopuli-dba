@@ -595,6 +595,19 @@ def drop_member(role: str, user: str) -> str:
     return f"ALTER ROLE {bracketed(role)} DROP MEMBER {quoted_name(user)}"
 
 
+def spelled_database(cursor: Cursor, name: str) -> str:
+    """The one database ``name`` matches, as the server spells it, for the
+    create's ``DEFAULT_DATABASE``: under a case-sensitive collation the
+    config's spelling may name no database. Raises
+    :class:`ChangedSinceReadError` where none or several match now."""
+    found = _databases(cursor, name)
+    if len(found) != 1:
+        raise ChangedSinceReadError(
+            f"database {name}: not found, or more than one database matches it"
+        )
+    return found[0].name
+
+
 def step(cursor: Cursor, account: str, action: Action) -> Step | None:
     """The statement that runs ``action`` for ``account``, read from the
     server now, or ``None`` where its target state holds already.
@@ -607,12 +620,14 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
     * a ``create_user`` in a database where the login has a user by now
       sends nothing;
     * a ``grant`` names the declared role and the login's user, each as the
-      server spells it;
+      server spells it, and sends nothing where the user is a member by now;
     * a ``revoke`` names the role as the plan read it, and sends nothing
       where the user is no longer a member of it.
 
-    Raises :class:`ChangedSinceReadError` for a login, database, role or user that is gone
-    or ambiguous since the plan.
+    Raises :class:`ChangedSinceReadError` for a login, database, role or
+    user that is gone or ambiguous since the plan, and for a database the
+    run can no longer change or the run-as login can no longer enter, before
+    its catalog is read, which the server would refuse.
     """
     logins = [(name, sid) for name, sid, role in _same_name(cursor, account) if not role]
     if len(logins) != 1:
@@ -632,6 +647,11 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
             f"database {listed}: not found, or more than one database matches it"
         )
     database = found[0].name
+    refusal = found[0].refusal()
+    if refusal is not None:
+        raise ChangedSinceReadError(f"database {database}: {refusal}")
+    if not _enters(cursor, database):
+        raise ChangedSinceReadError(f"database {database}: the run-as login has no user there")
     user = _user(cursor, database, sid)
     if action.kind is ActionKind.CREATE_USER:
         return None if user is not None else Step(database, create_user(login, login))
@@ -640,14 +660,15 @@ def step(cursor: Cursor, account: str, action: Action) -> Step | None:
             return None
         raise ChangedSinceReadError(f"database {database}: login {login} has no user there")
     user_id, user_name = user
+    cursor.execute(held_query(database), (user_id,))
+    held = {int(i): _text(n) for i, n in cursor.fetchall()}
     if action.kind is ActionKind.REVOKE:
-        cursor.execute(held_query(database), (user_id,))
-        held = [_text(n) for _, n in cursor.fetchall()]
-        return Step(database, drop_member(role, user_name)) if role in held else None
+        return Step(database, drop_member(role, user_name)) if role in held.values() else None
     cursor.execute(role_query(database), (role,))
-    roles = [_text(n) for _, n, _ in cursor.fetchall()]
+    roles = [(int(i), _text(n)) for i, n, _ in cursor.fetchall()]
     if len(roles) != 1:
         raise ChangedSinceReadError(
             f"role {action.subject}: not found, or more than one role matches it"
         )
-    return Step(database, add_member(roles[0], user_name))
+    ((role_id, spelled),) = roles
+    return None if role_id in held else Step(database, add_member(spelled, user_name))

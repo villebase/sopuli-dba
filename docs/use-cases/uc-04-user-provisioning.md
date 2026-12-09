@@ -946,9 +946,12 @@ CREATE USER [acme_app] FOR LOGIN [acme_app] WITH DEFAULT_SCHEMA = [dbo]
 
 Each statement is a batch of its own, never inside `EXEC`. Each step in a
 database reads the server again before it sends anything: a `create user`
-where the login has a user by now, and a `revoke` of a role the user no
-longer holds, send nothing. After a step's `USE`, a second `USE` returns
-the session to the database it started in. The server takes a
+where the login has a user by now, a `grant` of a role the user holds by
+now, and a `revoke` of a role the user no longer holds, send nothing. A
+database that the run can no longer change, or that the run-as login can
+no longer enter, refuses the step with a message to run again. After a
+step's `USE`, a second `USE` returns the session to the database it started
+in. The server takes a
 `CREATE LOGIN` with a value the driver computed, of the version the session
 reads (`18_user_apply_probe.py`, CT1). A `0x0300` value is refused on 2019,
 `15021` (`11_hash_version_probe.py`, HV5). Unlike `ALTER LOGIN`, the

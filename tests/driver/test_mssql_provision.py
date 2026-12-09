@@ -27,6 +27,7 @@ from sopuli.driver.mssql.provisioning import (
     refused_query,
     role_query,
     same_name_query,
+    spelled_database,
     split_key,
     step,
     user_query,
@@ -456,6 +457,44 @@ def test_a_grant_of_a_role_with_a_dot_and_a_bracket_is_quoted() -> None:
     answers = {**_login(), **_db("acme"), **_user("acme"), **_role("acme", "acme.read]role")}
     found = _step(answers, ActionKind.GRANT, "acme.ACME.READ]ROLE")
     assert found == Step("acme", "ALTER ROLE [acme.read]]role] ADD MEMBER [acme_app]")
+
+
+def test_a_grant_of_a_role_the_user_holds_by_now_sends_nothing() -> None:
+    """The server takes an add of a member already in the role (RA4)."""
+    answers = {
+        **_login(),
+        **_db("acme"),
+        **_user("acme"),
+        **_role("acme", "acme_app_role"),
+        (held_query("acme"), (5,)): [(7, "acme_app_role")],
+    }
+    assert _step(answers, ActionKind.GRANT, "acme.ACME_APP_ROLE") is None
+
+
+@pytest.mark.parametrize(
+    ("kw", "message"),
+    [
+        ({"state": "OFFLINE"}, "database acme: is OFFLINE, not ONLINE"),
+        ({"access_ok": 0}, "database acme: the run-as login has no user there"),
+    ],
+)
+def test_a_database_that_changed_since_the_plan_is_not_read(
+    kw: dict[str, Any], message: str
+) -> None:
+    """Its catalog read would be refused, 916 or 942; the step says to run
+    again instead."""
+    cursor = _Cursor({**_login(), **_db("acme", **kw), **_user("acme")})
+    with pytest.raises(ChangedSinceReadError, match=message):
+        step(cursor, "acme_app", Action(ActionKind.CREATE_USER, "acme", None))
+    assert user_query("acme") not in [query for query, _ in cursor.sent]
+
+
+def test_the_default_database_is_spelled_as_the_server_does() -> None:
+    """Under a case-sensitive collation the config's spelling names none."""
+    answers = {(DATABASE, ("ACME",)): [("acme", "ONLINE", 0, "MULTI_USER", 0, 1)]}
+    assert spelled_database(_Cursor(answers), "ACME") == "acme"
+    with pytest.raises(ChangedSinceReadError, match="database other: not found"):
+        spelled_database(_Cursor(answers), "other")
 
 
 def test_a_revoke_drops_a_role_the_user_holds_as_the_plan_read_it() -> None:

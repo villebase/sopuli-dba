@@ -1098,12 +1098,18 @@ class MssqlSession(StatementRunning, ClosesConnection):
         require_read_write(
             self.scope(), target=self.target.name, hint="a create is a write to master"
         )
+        default = None
+        if desired.databases:
+            first = desired.databases[0]
+            default = self._changed_since_read(
+                lambda cursor: provisioning.spelled_database(cursor, first)
+            )
         statement = statements.create_login(
             account,
             password_value(secret, self.hash_version()),
             policy=desired.check_policy,
             expiration=desired.check_expiration,
-            default_database=desired.databases[0] if desired.databases else None,
+            default_database=default,
         )
         with self._cursor() as cursor:
             try:
@@ -1123,21 +1129,20 @@ class MssqlSession(StatementRunning, ClosesConnection):
         (:func:`~sopuli.driver.mssql.provisioning.step`), since its answer to
         ``ALTER ROLE`` does not say what changed. ``USE`` reaches the
         database, as a batch of its own, and a second ``USE`` returns the
-        session to the database it was in, so a later read sees the server
-        as before (RA3). ``desired`` is not read: a login has no default-role
-        step, and its flags are #1794's ``attribute`` step.
+        session to the database it was in (RA3). Every read names its
+        database, and each step sends its own ``USE``, so a return that fails
+        after the step's statement is logged, and the step still reports
+        ``True``: the session commits each statement, and the change is made.
+        ``desired`` is not read: a login has no default-role step, and its
+        flags are #1794's ``attribute`` step.
         """
         del desired
         require_read_write(
             self.scope(), target=self.target.name, hint="a database user or role is a write"
         )
-        try:
-            planned = self._read(lambda cursor: provisioning.step(cursor, account, action))
-        except provisioning.ChangedSinceReadError as changed:
-            raise DriverError(
-                f'target "{self.target.name}": {changed}',
-                hint="it changed after the plan read it; run `user apply` again",
-            ) from None
+        planned = self._changed_since_read(
+            lambda cursor: provisioning.step(cursor, account, action)
+        )
         if planned is None:
             return False
         with self._cursor() as cursor:
@@ -1162,9 +1167,27 @@ class MssqlSession(StatementRunning, ClosesConnection):
             try:
                 cursor.execute(provisioning.use(start))
             except pyodbc.Error as error:
-                raise from_error(error).as_error() from None
+                LOG.warning(
+                    "%s: %s was made, and the return to %s failed: %s",
+                    self.target.name,
+                    planned.statement,
+                    start,
+                    from_error(error).as_error(),
+                )
         LOG.debug("%s: %s", self.target.name, planned.statement)
         return True
+
+    def _changed_since_read(self, reader: Callable[[Any], T]) -> T:
+        """:meth:`_read`, with a
+        :class:`~sopuli.driver.mssql.provisioning.ChangedSinceReadError` as
+        a :class:`DriverError` that says to run again."""
+        try:
+            return self._read(reader)
+        except provisioning.ChangedSinceReadError as changed:
+            raise DriverError(
+                f'target "{self.target.name}": {changed}',
+                hint="it changed after the plan read it; run `user apply` again",
+            ) from None
 
     def resolve_profile(self, profile: str) -> NoReturn:
         """Refused by capability: SQL Server has no profiles, so a `profile:`

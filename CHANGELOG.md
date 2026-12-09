@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.96.0](https://github.com/villebase/sopuli-dba/compare/v0.95.0...v0.96.0) (2026-12-09)
+
+
+### Features
+
+* **config:** roles, roles_exact and the Oracle creation attributes ([#1744](https://github.com/villebase/sopuli-dba/issues/1744)) ([#1751](https://github.com/villebase/sopuli-dba/issues/1751)) ([e0eac0c](https://github.com/villebase/sopuli-dba/commit/e0eac0cfd64f4638e96a3cd521bc661d124935e5))
+* look for kubectl while the plan is built ([#1756](https://github.com/villebase/sopuli-dba/issues/1756)) ([9392351](https://github.com/villebase/sopuli-dba/commit/9392351ef0aa8303a2f2f6cdc9977e94b2d49e18)), closes [#1711](https://github.com/villebase/sopuli-dba/issues/1711)
+* **mariadb:** create accounts and grant roles for user apply ([#1787](https://github.com/villebase/sopuli-dba/issues/1787)) ([#1802](https://github.com/villebase/sopuli-dba/issues/1802)) ([3635eae](https://github.com/villebase/sopuli-dba/commit/3635eae5e7727b7b7790dba0ffb12cc41d1a8675))
+* **mariadb:** read and check accounts for user apply ([#1787](https://github.com/villebase/sopuli-dba/issues/1787)) ([#1801](https://github.com/villebase/sopuli-dba/issues/1801)) ([ad85e9b](https://github.com/villebase/sopuli-dba/commit/ad85e9b1c020ccac0857ae968d3efd974d111673))
+* **mssql:** refuse a batch that is not one statement of the run's kind ([#1732](https://github.com/villebase/sopuli-dba/issues/1732)) ([#1737](https://github.com/villebase/sopuli-dba/issues/1737)) ([261b2f5](https://github.com/villebase/sopuli-dba/commit/261b2f5b2bde3ef66daf152923593c56c9f8e120))
+* **mssql:** run one statement in a guarded transaction ([#1731](https://github.com/villebase/sopuli-dba/issues/1731)) ([#1736](https://github.com/villebase/sopuli-dba/issues/1736)) ([380700a](https://github.com/villebase/sopuli-dba/commit/380700a709f5465c1759474b72c5fc2b21b2b820))
+* **mysql:** create an account and grant its roles for user apply ([#1775](https://github.com/villebase/sopuli-dba/issues/1775)) ([#1781](https://github.com/villebase/sopuli-dba/issues/1781)) ([c7a9b13](https://github.com/villebase/sopuli-dba/commit/c7a9b13bd5c8adfed1d07fbf6b21c566c7ef88d0))
+* **mysql:** read and check an account for user apply ([#1775](https://github.com/villebase/sopuli-dba/issues/1775)) ([#1780](https://github.com/villebase/sopuli-dba/issues/1780)) ([249a61d](https://github.com/villebase/sopuli-dba/commit/249a61df2e97fbb40503aa6f369da119babbdc94))
+* **oracle:** read, check and provision an account ([#1746](https://github.com/villebase/sopuli-dba/issues/1746)) ([#1753](https://github.com/villebase/sopuli-dba/issues/1753)) ([1e25113](https://github.com/villebase/sopuli-dba/commit/1e2511369a958cee04fc4055482b9c825d7f2843))
+* **postgres:** read, check and provision an account ([#1762](https://github.com/villebase/sopuli-dba/issues/1762)) ([#1768](https://github.com/villebase/sopuli-dba/issues/1768)) ([fc9986d](https://github.com/villebase/sopuli-dba/commit/fc9986dbf023ab93bccc5d696f034edcd5fe2d25))
+* **provision:** a pure planner for user apply ([#1745](https://github.com/villebase/sopuli-dba/issues/1745)) ([#1752](https://github.com/villebase/sopuli-dba/issues/1752)) ([138f361](https://github.com/villebase/sopuli-dba/commit/138f361ec4f0a1276bddb8b58e247ff7dc0ef1f1))
+* **provision:** plan a SQL Server login's database users ([#1792](https://github.com/villebase/sopuli-dba/issues/1792)) ([#1800](https://github.com/villebase/sopuli-dba/issues/1800)) ([0d40df0](https://github.com/villebase/sopuli-dba/commit/0d40df05177dc688d00c0fd60689574972e6b4f6))
+* **sql:** a T-SQL dialect for the statement check ([#1730](https://github.com/villebase/sopuli-dba/issues/1730)) ([#1734](https://github.com/villebase/sopuli-dba/issues/1734)) ([e333962](https://github.com/villebase/sopuli-dba/commit/e3339627adc78d65121f0891687291ab1d7fdf1e))
+* **sql:** sql run on SQL Server ([#1733](https://github.com/villebase/sopuli-dba/issues/1733)) ([#1738](https://github.com/villebase/sopuli-dba/issues/1738)) ([0eaa626](https://github.com/villebase/sopuli-dba/commit/0eaa6265f7dc002c7c8654b84193c79fb38e4122))
+* **user:** run user apply on MariaDB for application accounts ([#1788](https://github.com/villebase/sopuli-dba/issues/1788)) ([#1803](https://github.com/villebase/sopuli-dba/issues/1803)) ([8d3e9c0](https://github.com/villebase/sopuli-dba/commit/8d3e9c04df3cd5d0c830aaab405fb79c600545d3))
+* **user:** run user apply on MariaDB for personal accounts ([#1789](https://github.com/villebase/sopuli-dba/issues/1789)) ([#1804](https://github.com/villebase/sopuli-dba/issues/1804)) ([b925dd9](https://github.com/villebase/sopuli-dba/commit/b925dd94cb405a1907c5e901cda0eb79246f3948))
+* **user:** run user apply on MySQL for application accounts ([#1776](https://github.com/villebase/sopuli-dba/issues/1776)) ([#1782](https://github.com/villebase/sopuli-dba/issues/1782)) ([f35d1a1](https://github.com/villebase/sopuli-dba/commit/f35d1a14e32f4348405e233b02a2fc0568837fd0))
+* **user:** run user apply on MySQL for personal accounts ([#1777](https://github.com/villebase/sopuli-dba/issues/1777)) ([#1783](https://github.com/villebase/sopuli-dba/issues/1783)) ([100ae67](https://github.com/villebase/sopuli-dba/commit/100ae67acfd2af3fd617ec5adbd027ee95de2dd1))
+* **user:** run user apply on PostgreSQL for application accounts ([#1763](https://github.com/villebase/sopuli-dba/issues/1763)) ([#1769](https://github.com/villebase/sopuli-dba/issues/1769)) ([55bc241](https://github.com/villebase/sopuli-dba/commit/55bc24195e57534e4a1db7ebd124cdefcba2b0be))
+* **user:** run user apply on PostgreSQL for personal accounts ([#1764](https://github.com/villebase/sopuli-dba/issues/1764)) ([#1771](https://github.com/villebase/sopuli-dba/issues/1771)) ([4346185](https://github.com/villebase/sopuli-dba/commit/4346185f80460088b1290980b429c12640b00e60))
+* **user:** user apply for application accounts on Oracle ([#1748](https://github.com/villebase/sopuli-dba/issues/1748)) ([#1757](https://github.com/villebase/sopuli-dba/issues/1757)) ([440c1ac](https://github.com/villebase/sopuli-dba/commit/440c1ac486dc9ebfa2c8c3c74be7ac4f26842fbb))
+* **user:** user apply for personal accounts on Oracle ([#1749](https://github.com/villebase/sopuli-dba/issues/1749)) ([#1758](https://github.com/villebase/sopuli-dba/issues/1758)) ([c73fd24](https://github.com/villebase/sopuli-dba/commit/c73fd24c3fbe23666b0d5ac75a9dac9926151c2c))
+* write the promoted password to a Kubernetes Secret key ([#1740](https://github.com/villebase/sopuli-dba/issues/1740)) ([3a29921](https://github.com/villebase/sopuli-dba/commit/3a29921bf102c3f754dbadbb7978f3ecd839cbe8)), closes [#1704](https://github.com/villebase/sopuli-dba/issues/1704)
+
+
+### Bug Fixes
+
+* **user:** name run_as in SOPULI-20007's hint for user apply ([#1770](https://github.com/villebase/sopuli-dba/issues/1770)) ([#1772](https://github.com/villebase/sopuli-dba/issues/1772)) ([41292a0](https://github.com/villebase/sopuli-dba/commit/41292a039d1f90d544e4c537aeb9ea5d4f9781a2))
+
 ## [0.95.0](https://github.com/villebase/sopuli-dba/compare/v0.94.0...v0.95.0) (2026-11-28)
 
 

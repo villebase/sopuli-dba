@@ -41,7 +41,10 @@ Findings:
   it again, and the command refuses the target at plan time (UC-4 §7.2);
 * ``NOINHERIT``: on PostgreSQL 13 to 15, an existing account with the
   ``NOINHERIT`` attribute, so no declared role is in effect at logon. Its
-  subject is ``account``. The command refuses the target at plan time.
+  subject is ``account``. The command refuses the target at plan time;
+* ``PLUGIN_NOT_CHANGED``: on MariaDB, an existing account whose plugin is not
+  the declared one. Its subject is the account's plugin. A new plugin needs a
+  new password, so the plan leaves it (UC-4 §7.4).
 
 On SQL Server an account has a part in each database ``mssql.databases``
 names (UC-4 §7.5). :attr:`Desired.databases` lists them, and
@@ -79,6 +82,7 @@ AMBIGUOUS_PROFILE = "AMBIGUOUS_PROFILE"
 GRANT_KEPT = "GRANT_KEPT"
 NOT_INHERITED = "NOT_INHERITED"
 NOINHERIT = "NOINHERIT"
+PLUGIN_NOT_CHANGED = "PLUGIN_NOT_CHANGED"
 
 
 @dataclass(frozen=True)
@@ -197,6 +201,9 @@ class Observed:
     only once ``SET DEFAULT ROLE`` names it, and a new account has none (UC-4
     §7.3). The plan then names the full default set after its grants, also
     for an account it creates."""
+    plugin: str | None = None
+    """The account's authentication plugin, read on MariaDB only, where the
+    config names the one a create uses (UC-4 §7.4). ``None`` elsewhere."""
     users: frozenset[str] = frozenset()
     """On SQL Server, the databases where the login has a database user, by
     ``upper()``: a user mapped to the login by its SID, whatever its name
@@ -205,7 +212,9 @@ class Observed:
 
 @dataclass(frozen=True)
 class Desired:
-    """What the config declares. ``profile`` is the policy's ``account.profile``."""
+    """What the config declares. ``profile`` is the policy's ``account.profile``.
+    ``plugin`` is the authentication plugin a MariaDB account is created with
+    (UC-4 §7.4); no other product reads it."""
 
     roles: frozenset[str]
     exact: bool
@@ -213,6 +222,7 @@ class Desired:
     default_tablespace: str | None
     temporary_tablespace: str | None
     quotas: tuple[Quota, ...]
+    plugin: str | None = None
     databases: tuple[str, ...] = ()
     """On SQL Server, ``mssql.databases``: where the login gets a user, in
     the config's order. Empty elsewhere."""
@@ -373,6 +383,10 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
             actions.append(
                 Action(ActionKind.ATTRIBUTE, "default_tablespace", desired.default_tablespace)
             )
+    # A new plugin needs a new password, which user apply never sets on an
+    # existing account (UC-4 §7.4).
+    if desired.plugin and observed.plugin and desired.plugin != observed.plugin:
+        findings.append(Finding(PLUGIN_NOT_CHANGED, observed.plugin))
     # Oracle may drop the DBA_TS_QUOTAS row after QUOTA 0, so no row is 0 bytes.
     have = {q.tablespace.upper(): quota_bytes(q.limit) for q in observed.quotas}
     for q in sorted(desired.quotas, key=lambda q: q.tablespace.upper()):

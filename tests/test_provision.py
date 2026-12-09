@@ -251,6 +251,26 @@ def test_tablespace_change_with_segments_is_finding_not_action() -> None:
     )
 
 
+def test_another_plugin_is_reported_and_not_changed() -> None:
+    """UC-4 §7.4, #1785 R-C: a new plugin needs a new password, which user
+    apply never sets on an existing account."""
+    desired = _desired(plugin="ed25519")
+    observed = _observed(plugin="mysql_native_password")
+    finding = Finding("PLUGIN_NOT_CHANGED", "mysql_native_password")
+    assert plan(desired, observed) == ((), (finding,))
+
+
+@pytest.mark.parametrize(
+    ("declared", "held"),
+    [("ed25519", "ed25519"), (None, "mysql_native_password"), ("ed25519", None)],
+)
+def test_a_plugin_is_reported_only_where_both_are_known_and_differ(
+    declared: str | None, held: str | None
+) -> None:
+    """The same plugin, no declared one, or a product that reads none."""
+    assert plan(_desired(plugin=declared), _observed(plugin=held)) == ((), ())
+
+
 def test_tablespace_change_without_segments_is_attribute() -> None:
     desired = _desired(default_tablespace="acme_data")
     observed = _observed(default_tablespace="USERS")

@@ -33,6 +33,7 @@ from sopuli.config.model import (
     Config,
     ConfigWarning,
     ExpandedTarget,
+    MariadbOptions,
     OracleOptions,
     Override,
     Target,
@@ -556,9 +557,28 @@ def refuse_oracle_attributes(
     )
 
 
+def refuse_mariadb_options(
+    expanded: ExpandedTarget, options: MariadbOptions, *, who: str, at: KeyPath
+) -> None:
+    """A `mariadb:` block binds to MariaDB targets only, as an `oracle:`
+    block's creation attributes bind to Oracle's: elsewhere it would load and
+    do nothing. ``at`` is where the entry's block is written."""
+    if options.plugin is None or expanded.target.type == MARIADB:
+        return
+    product = _PRODUCTS[expanded.target.type]
+    raise ConfigError(
+        f"{who} sets `mariadb: plugin`, and binds to {product.name} target {expanded.name!r}",
+        at=at.key("plugin"),
+        hint=(
+            "the plugin is MariaDB's. Move the MariaDB targets to an entry of their own, "
+            "or narrow this one's `targets:`"
+        ),
+    )
+
+
 #: Where an application entry's `roles` load: `user apply` is built for
-#: application accounts there (UC-4 §1, #1748, #1763, #1776).
-APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL})
+#: application accounts there (UC-4 §1, #1748, #1763, #1776, #1788).
+APPLICATION_ROLES = frozenset({ORACLE, POSTGRESQL, MYSQL, MARIADB})
 
 #: Where a `personal_accounts:` rule's `roles` load (UC-4 §1, #1749, #1764,
 #: #1777).
@@ -817,13 +837,22 @@ def typed_user(name: str, *, default: str) -> str:
     return (split[0] if split else name).strip("'\"` \t@") or default
 
 
-def refuse_a_mariadb_role_with_a_host(expanded: ExpandedTarget, role: str, *, at: KeyPath) -> None:
-    """Refuse a MariaDB ``role:`` written with an ``@``, as a MySQL role is
+def refuse_a_mariadb_role_with_a_host(
+    expanded: ExpandedTarget,
+    role: str,
+    *,
+    at: KeyPath,
+    declared_by: str = "a personal account rule's `role:`",
+    default: str = "dev_role",
+) -> None:
+    """Refuse a MariaDB role written with an ``@``, as a MySQL role is
     written, or between SQL's quotes or with a space at an end. A MariaDB role
     has no host (TG7), and the tool quotes the name itself, so either rule would
     match nothing. A role whose own name holds an ``@`` cannot be declared:
-    it reads as a MySQL role, and refusing it is the safer direction."""
-    name = typed_user(role, default="dev_role")
+    it reads as a MySQL role, and refusing it is the safer direction.
+    ``declared_by`` begins the message, and ``default`` is the name the hint
+    shows where nothing is left of the role's."""
+    name = typed_user(role, default=default)
     if "@" in role:
         problem = "with a host, and a MariaDB role has none"
     elif role != role.strip("'\"` \t"):
@@ -831,8 +860,7 @@ def refuse_a_mariadb_role_with_a_host(expanded: ExpandedTarget, role: str, *, at
     else:
         return
     raise ConfigError(
-        f"a personal account rule's `role:` declares {role!r} on MariaDB target "
-        f"{expanded.name!r} {problem}",
+        f"{declared_by} declares {role!r} on MariaDB target {expanded.name!r} {problem}",
         at=at,
         hint=f"write the role alone, as `{name}`: CREATE ROLE {name} makes a role with no host",
     )

@@ -418,18 +418,71 @@ def test_a_bare_role_name_in_an_override_is_refused_on_a_mysql_target() -> None:
     assert "'acme_ops_role'" in message
 
 
-def test_roles_are_refused_on_a_mariadb_binding() -> None:
-    server = {"name": "maria-dev", "type": "mariadb", "dsn": "maria-dev.example.com:3306"}
+MARIADB_SERVER: dict[str, Any] = {
+    "name": "maria-dev",
+    "type": "mariadb",
+    "dsn": "maria-dev.example.com:3306",
+    "vault": "vault-dev",
+}
+
+
+def mariadb(**keys: Any) -> dict[str, Any]:
+    return document(targets=[MARIADB_SERVER], applications=[{**MYSQL_APPLICATION, **keys}])
+
+
+def test_roles_and_the_plugin_load_on_a_mariadb_binding() -> None:
+    """#1788: a MariaDB role is named alone, and the entry names the plugin
+    a create uses (UC-4 §7.4)."""
+    config = build_config(mariadb(roles=["acme_read_role"], mariadb={"plugin": "ed25519"}))
+
+    assert config.applications[0].roles == ("acme_read_role",)
+    assert config.applications[0].mariadb.plugin == "ed25519"
+
+
+def test_a_role_with_a_host_is_refused_on_a_mariadb_binding() -> None:
+    """A MariaDB role has no host (TG7): `acme_read_role@%` would match none."""
+    message = refused(mariadb(roles=["acme_read_role@%"]))
+
+    assert "applications[0].roles[0]" in message
+    assert "application 'acme''s `roles` declares 'acme_read_role@%'" in message
+    assert "a MariaDB role has none" in message
+    assert "as `acme_read_role`" in message
+
+
+def test_a_role_with_a_host_in_an_override_is_refused_on_a_mariadb_target() -> None:
+    override = {"where": {"tier": "db"}, "roles": ["acme_read_role", "acme_ops_role@%"]}
     message = refused(
         document(
-            targets=[{**server, "vault": "vault-dev"}],
-            applications=[{**APPLICATION, "accounts": ["acme_app_user@%"], "roles": ["r"]}],
+            targets=[{**MARIADB_SERVER, "labels": {"tier": "db"}}],
+            applications=[{**MYSQL_APPLICATION, "overrides": [override]}],
         )
     )
 
-    assert "applications[0].roles" in message
-    assert "'maria-dev'" in message
-    assert "MySQL, Oracle and PostgreSQL only" in message
+    assert "applications[0].overrides[0].roles[1]" in message
+
+
+def test_a_plugin_user_apply_cannot_compute_is_refused() -> None:
+    message = refused(mariadb(mariadb={"plugin": "unix_socket"}))
+
+    assert "applications[0].mariadb.plugin" in message
+    assert "'unix_socket'" in message
+    assert "mysql_native_password, ed25519" in message
+
+
+def test_an_unknown_key_in_the_mariadb_block_is_refused() -> None:
+    message = refused(mariadb(mariadb={"plugins": "ed25519"}))
+
+    assert "applications[0].mariadb" in message
+    assert "plugins" in message
+
+
+def test_the_plugin_is_refused_on_another_products_target() -> None:
+    """It would load and do nothing, as Oracle's tablespaces would elsewhere."""
+    message = refused(application(mariadb={"plugin": "ed25519"}))
+
+    assert "applications[0].mariadb.plugin" in message
+    assert "application 'acme' sets `mariadb: plugin`" in message
+    assert "Oracle target 'appdb-dev-alpha'" in message
 
 
 def test_a_personal_rules_roles_load_on_a_postgresql_target() -> None:
@@ -626,8 +679,8 @@ def test_declared_roles_on_a_target_the_entry_does_not_bind() -> None:
     assert declared_roles(config, "acme_app_user", "appdb-dev-alpha") == (frozenset(), False)
 
 
-def test_schema_5_7_validates_samples() -> None:
-    assert SCHEMA_VERSION == "5.7"
+def test_schema_5_8_validates_samples() -> None:
+    assert SCHEMA_VERSION == "5.8"
     path = Path(__file__).resolve().parents[2] / "docs" / "schemas" / SCHEMA_FILENAME
     validator = Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
     sample = {
@@ -671,3 +724,7 @@ def test_schema_5_7_validates_samples() -> None:
         "applications": [{"name": "acme", "accounts": ["a"], "overrides": [override]}],
     }
     assert list(validator.iter_errors(on_override))
+    plugin = {"name": "acme", "accounts": ["a@%"], "mariadb": {"plugin": "ed25519"}}
+    assert list(validator.iter_errors({"version": 1, "applications": [plugin]})) == []
+    other = {**plugin, "mariadb": {"plugin": "unix_socket"}}
+    assert list(validator.iter_errors({"version": 1, "applications": [other]}))

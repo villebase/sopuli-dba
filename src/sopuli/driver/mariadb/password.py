@@ -138,6 +138,22 @@ def alter_user(user: str, host: str, plugin: str, secret: Secret, *, expire: boo
     return f"{statement} PASSWORD EXPIRE" if expire else statement
 
 
+def create_user(user: str, host: str, plugin: str, secret: Secret) -> str:
+    """The statement `user apply` creates an account with: ``CREATE USER …
+    IDENTIFIED VIA <plugin> USING '<value>'``, and no other attribute (UC-4
+    §7.4). The plugin is the entry's ``mariadb.plugin``, one of
+    :data:`VALUES`; the value is checked against its shape, as
+    :func:`alter_user`'s is, so nothing but a value goes between the quotes
+    (invariant 15). The server keeps the statement as sent, with the value
+    and never the password (``19_user_apply_probe.py``, UA1)."""
+    if plugin not in VALUES:
+        raise ValueError(f"no account is created with the plugin {plugin!r}")
+    return (
+        f"CREATE USER {Principal(user, host).sql()} IDENTIFIED VIA {plugin} "
+        f"USING '{_value(plugin, secret)}'"
+    )
+
+
 def alter_user_rollover(user: str, host: str, plugin: str, new: Secret, old: Secret) -> str:
     """The statement that opens a rollover: ``ALTER USER … IDENTIFIED VIA
     <plugin> USING '<new>' OR <plugin> USING '<old>'`` (#1271). Both passwords

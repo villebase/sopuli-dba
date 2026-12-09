@@ -10,10 +10,11 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle, PostgreSQL and MySQL, for application and personal accounts. It is
-not built on any other product.** On MariaDB and
-SQL Server UC-4 is specified only, and has no build issue. The umbrella issue
-is #1742.
+Oracle, PostgreSQL and MySQL, for application and personal accounts, and on
+MariaDB for application accounts. It is not built on any other product.** On
+SQL Server UC-4 is specified, and on MariaDB for personal accounts; the table
+below names the issues that build them. The umbrella
+issue is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -32,7 +33,15 @@ The parts are these:
 | The MySQL statements and reads | built (#1775) |
 | `user apply` for application accounts on MySQL | built (#1776) |
 | `user apply` for personal accounts on MySQL | built (#1777) |
-| The planner's database users, for SQL Server | built, in run schema 1.116 (#1792) |
+| MariaDB: what the server keeps of the create, and what the run-as account needs | measured (#1786) |
+| The MariaDB statements and reads | built (#1787) |
+| `user apply` for application accounts on MariaDB | built, in config schema 5.8 and run schema 1.116 (#1788) |
+| `user apply` for personal accounts on MariaDB | not built (#1789) |
+| SQL Server: what the server keeps of the create, and what the run-as login needs | not built (#1791) |
+| The planner for roles in several databases, and the `create user` step | built, in run schema 1.117 (#1792) |
+| The SQL Server statements and reads | not built (#1793) |
+| `user apply` for application accounts on SQL Server | not built (#1794) |
+| `user apply` for personal accounts on SQL Server | not built (#1795) |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -814,39 +823,113 @@ CREATE USER `acme_app`@`10.%` IDENTIFIED VIA ed25519 USING '<value>'
 ```
 
 MariaDB keeps every other form of the password in its logs and its statement
-history as sent, `CREATE USER … IDENTIFIED BY` among them. What the server
-keeps of this create statement is not measured
-(unverified: uc4-mariadb-create-text).
+history as sent, `CREATE USER … IDENTIFIED BY` among them. It keeps this
+create as sent too, so the general log, the slow log, the statement history
+and the binary log hold the value, and none holds the password, on 10.11.19,
+11.4.13, 11.8.9 and 12.3.3 (`sql/mariadb/19_user_apply_probe.py`, UA1). The
+`ed25519` plugin is not installed by default, and a create that names it
+then fails, `1524` (UA4). So the plan reads `information_schema.plugins`, and
+refuses a create whose plugin is not active at plan time, exit 5, naming the
+plugin.
 
 **The attributes.** The name is `user@host`, as on MySQL. A new account has no
 plugin to read, so the entry names it in `mariadb.plugin`:
 `mysql_native_password` or `ed25519`, the plugins the driver computes a value
 for. The key has no default. An entry that would create a MariaDB account
-without it is refused at plan time. MariaDB has no profiles, so a policy with
-`account.profile` is refused by the absent `profile_management` capability,
-exit 5.
+without it is refused at plan time. On an existing account whose plugin
+differs, the plugin is not changed: a new plugin needs a new password, and
+`user apply` never sets one on an existing account (§4). The result lists it
+as an attribute reported and not changed, as Oracle's default tablespace on
+an account with segments (§6, §9): the finding `PLUGIN_NOT_CHANGED`, whose
+subject is the account's plugin. It does not count against the account
+being set up, and a second run reports `changed: false`. MariaDB has no profiles, so a policy with `account.profile` is
+refused by the absent `profile_management` capability, exit 5.
+
+**Roles.** A MariaDB role has no host, so `roles:` names a role alone, as a
+`role:` rule does (#1272). A role name with `@` is refused when the file
+loads, exit 9. A role that `PUBLIC` reaches cannot be declared: every account
+already holds it, and it is refused, exit 9, as for a `role:` rule.
+
+**Names and case.** MariaDB compares a user's and a role's name exactly, and
+the host part without case. The tool matches as on MySQL (§7.3). The
+maintainer decided this and the next three rules in
+[#1785](../decisions/log.md#1785). A declared role is matched by `upper()`,
+and each statement names it in the server's spelling. A declared role that
+matches two roles is refused at plan time, exit 5, naming both. So is an
+account that holds two roles whose names differ only in case: MariaDB
+compares role names exactly, so both can be granted to one account. The
+account is created as the config writes it. A create is refused at plan time, exit 5,
+where the server has an account, at any host, whose user part differs from
+the declared one only in case.
+
+**The same user at another host.** As on MySQL, a create is refused at plan
+time, exit 5, where the user exists at a host that the config does not
+declare on that target, and the message names that account. Where the config
+declares both, the run creates.
+
+**Check 9.** On MariaDB check 9 refuses an administrator for verbs that set
+no password too, such as `account suspend`
+(`../design/02-mariadb-privileges.md` §5). `user apply` follows it: an
+existing account that check 9 refuses is `SKIPPED`, with the finding, and
+gets no role. As with the checks of §4, it is not counted as set up, and the
+exit code follows §6. Unlike on MySQL, where `SYSTEM_USER` protects root,
+nothing protects it here. A declared role that check 9 would count, such as
+one that holds `SUPER`, is refused at plan time, exit 5, naming the privilege
+and its object, as on MySQL: the account would gain the privilege, and check
+9 would then refuse it for every other verb.
+
+**Direct privileges.** The global privileges granted to the account, read as
+check 9 reads them: the `*_priv` columns of the `mysql.user` view, and the
+optional view `sopuli.global_privileges` where it is installed
+(`../design/02-mariadb-privileges.md` §2.1). `mysql.global_priv` is not read,
+since it holds every account's stored password value. The privileges are
+reported, and never changed. Schema and table grants are not read: UC-5's
+`report privileges` lists them.
 
 **In effect at logon.** A granted role is not active at logon unless it is
-the account's default role, set with `SET DEFAULT ROLE … FOR`. MariaDB's
-documentation says an account has one default role, not a set
-(unverified: uc4-mariadb-default-role). If that holds, an entry that declares
-more than one role for a MariaDB target is refused at plan time. A DBA who
+the account's default role, set with `SET DEFAULT ROLE … FOR`. An account
+has one default role, not a set: `SET DEFAULT ROLE` naming two roles does not
+parse (UA3). So an entry that declares more than one role for a MariaDB
+target is refused at plan time, exit 5. A DBA who
 wants several roles in effect grants them to one role, and declares that role.
 Setting the declared role replaces the account's default role. So under
 add-only, where the account's default role is an extra role, the plan refuses
 that account at plan time and names the role, instead of taking it out of
 effect.
 
+A revoke leaves a revoked default role stored, and the account then logs in
+with no role (UA3). A grant of that role later makes it active again (UA4). So a
+role counts as in effect only when the account holds it and it is the
+default, and where `roles_exact` revokes the default role and no declared
+role replaces it, the run also sends `SET DEFAULT ROLE NONE FOR` the account.
+
 **Never revoked by `roles_exact`.** `PUBLIC`, which every account holds. A role
 `PUBLIC` holds is in effect for every account, and is not revoked from one.
 
-**The run-as account** needs `CREATE USER` to create an account, and `ADMIN
-OPTION` on each role the run would grant or revoke. Which privilege `SET DEFAULT ROLE
-… FOR` needs for another account is not measured
-(unverified: uc4-mariadb-run-as-grants). MariaDB has no `SYSTEM_USER`, so
+**The run-as account** needs `CREATE USER` to create an account, `ADMIN
+OPTION` on each role the run would grant or revoke, and `UPDATE` on the
+`mysql` schema for `SET DEFAULT ROLE … FOR` another account. Without that,
+the statement is refused, `1044`, and `UPDATE ON mysql.global_priv` alone is
+not enough (UA3, UA6). The maintainer chose to require it
+([#1786](../decisions/log.md#1786)). The plan checks it, and where it plans a
+default-role step and the run-as account lacks it, refuses the target at plan
+time, exit 5, naming the grant. A grant or a revoke of a role the account
+does not administer is refused, `1698`, with SQLSTATE 28000, the class of a
+failed login, so the driver maps it by its number, not as an authentication
+failure. A grant of a role that does not exist gives `1959`, and a revoke of
+a role the account does not hold gives `1962`, unlike MySQL, where it
+succeeds. So the plan reads the roles first, as on MySQL. The run plans as
+the run-as account, which therefore needs the reads the tool account has, and
+the column grant `SELECT (default_role)` on `mysql.user`, which is optional
+for the tool account (`../design/02-mariadb-privileges.md` §2.1). The run
+reads its own rights from its `SHOW GRANTS`, and keeps only each privilege
+and where it applies, not the stored value that the lines carry. A create of an
+account that exists gives `1396` (UA4), which §6 reads as another actor's
+create where a read then finds the account. MariaDB has no `SYSTEM_USER`, so
 nothing protects root from the run-as account
 (`../design/02-mariadb-privileges.md` §1). That is the run-as account's own
-power, not one the tool adds.
+power, not one the tool adds: `CREATE USER` alone already lets it change
+root's password, so `UPDATE` on `mysql` adds little to it.
 
 ### 7.5 SQL Server
 
@@ -953,7 +1036,8 @@ DBA's run-as account.
   schema 1.114, a minor bump, and a sample is checked against the schema
   (invariant 12). Run schema 1.115 adds the three finding codes of §7.2,
   PostgreSQL's `GRANT_KEPT`, `NOT_INHERITED` and `NOINHERIT`. Run schema 1.116
-  adds SQL Server's step, `create_user` (§4).
+  adds MariaDB's `PLUGIN_NOT_CHANGED` (§7.4), and 1.117 SQL Server's step,
+  `create_user` (§4).
   `03-json-output.md` §3 has the state `CREATED`, the six action kinds and
   `results[].provision_findings`.
 - **A personal account's create** names the delivery method in
@@ -985,3 +1069,6 @@ DBA's run-as account.
 | In which spelling does PostgreSQL get a new account? | Lower case, as an unquoted `CREATE ROLE` gives (§7.2, [#1759](../decisions/log.md#1759)) |
 | What is a direct privilege on PostgreSQL? | The attributes `CREATEDB`, `CREATEROLE`, `REPLICATION` and `BYPASSRLS`, never changed. Check 4 turns away an account with any of the last three; `CREATEDB` is reported. Object grants are not read (§7.2, [#1759](../decisions/log.md#1759)) |
 | What does `roles_exact` do with a membership another role granted, on PostgreSQL 16 and later? | Keeps it, reports it, and counts it as kept (§7.2, [#1759](../decisions/log.md#1759)) |
+| What of an existing MariaDB account whose plugin differs from `mariadb.plugin`? | Reported, not changed (§7.4, [#1785](../decisions/log.md#1785)) |
+| What of an existing MariaDB account that check 9 refuses? | `SKIPPED`, with the finding (§7.4, [#1785](../decisions/log.md#1785)) |
+| What does the run-as account need on MariaDB to set a default role? | `UPDATE` on the `mysql` schema, checked at plan time (§7.4, [#1786](../decisions/log.md#1786)) |

@@ -101,6 +101,7 @@ KEY_SETS: dict[str, tuple[str, ...]] = {
     "override": applications.OVERRIDE_KEYS,
     "oracle_options": applications.ORACLE_KEYS,
     "override_oracle_options": applications.OVERRIDE_ORACLE_KEYS,
+    "mariadb_options": applications.MARIADB_KEYS,
     "personal_oracle_options": applications.CREATION_KEYS,
     "kubernetes_options": kubernetes.KUBERNETES_KEYS,
     "personal_account": personal_accounts.PERSONAL_ACCOUNT_KEYS,

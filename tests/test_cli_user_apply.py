@@ -162,6 +162,12 @@ class ProvisionSession(FakeSession):
         self.checked_accounts: list[str | None] = []
         #: Each ``declared`` the plan's check was given.
         self.checked_declared: list[frozenset[str]] = []
+        #: Each ``desired`` the plan's check was given.
+        self.checked_desired: list[Desired | None] = []
+        #: Each ``desired`` `create_account` was given.
+        self.created_desired: list[Desired] = []
+        #: The account `create_account` leaves; Oracle's, with no role, if unset.
+        self.after_create: Observed | None = None
 
     def scope(self) -> Scope:
         return Scope(
@@ -185,9 +191,12 @@ class ProvisionSession(FakeSession):
         create: str | None = None,
         account: str | None = None,
         declared: frozenset[str] = frozenset(),
+        desired: Desired | None = None,
+        sets_default: bool = False,
     ) -> tuple[str, ...]:
         self.checked_accounts.append(account)
         self.checked_declared.append(declared)
+        self.checked_desired.append(desired)
         if create is not None and create.upper() in self.role_names:
             return (*self.lacks, f"account {create.upper()}: a role of that name exists")
         return self.lacks
@@ -211,7 +220,8 @@ class ProvisionSession(FakeSession):
         if self.create_error is not None:
             raise self.create_error
         self.created.append((account, secret.reveal()))
-        self.accounts[account.upper()] = converged(roles=())
+        self.created_desired.append(desired)
+        self.accounts[account.upper()] = self.after_create or converged(roles=())
 
     def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
         self.applied.append(action)
@@ -550,19 +560,103 @@ MYSQL = (
 )
 
 
-MARIADB = MYSQL.replace("    type: mysql\n", "    type: mariadb\n")
+MSSQL = (
+    MYSQL.replace("    type: mysql\n", "    type: mssql\n")
+    .replace("my-gamma.example.com:3306", "ms-gamma.example.com:1433")
+    .replace("['acme_report_user@%']", "[acme_report_user]")
+)
 
 
-def test_refuses_a_mariadb_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
+def test_refuses_a_sql_server_target(write_config: WriteConfig, estate: dict[str, Any]) -> None:
     """A selected target of a product `user apply` is not built on refuses the
     whole run, exit 5, before anything connects (UC-4 §4)."""
     seed(estate, "appdb-alpha", current=CURRENT)
 
-    result = apply(write_config, config=MARIADB, json_out=True)
+    result = apply(write_config, config=MSSQL, json_out=True)
 
     assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
     assert document(result)["error"]["code"] == "SOPULI-20006"
     assert estate["opened"] == []
+
+
+#: The MariaDB entry declares a role, named alone, and the plugin (#1788).
+MARIADB_ROLES = (
+    MYSQL.replace("    type: mysql\n", "    type: mariadb\n")
+    .replace("product: mysql", "product: mariadb")
+    .replace("name: my-gamma", "name: maria-gamma")
+    .replace(
+        "    accounts: ['acme_report_user@%']\n",
+        "    accounts: ['acme_report_user@%']\n    roles: [acme_read_role]\n"
+        "    mariadb: { plugin: ed25519 }\n",
+    )
+)
+
+
+MARIADB_ACCOUNT = "acme_report_user@%"
+
+
+def mariadb_account(*, plugin: str) -> Observed:
+    """``acme_report_user@%`` holding ``acme_read_role`` as its default role,
+    as the MariaDB driver reads it."""
+    return Observed(
+        exists=True,
+        roles=(RoleGrantState("acme_read_role", True),),
+        direct_privileges=(),
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+        owns_segments=False,
+        maintained_roles=frozenset({"PUBLIC"}),
+        profile=None,
+        spelling_exact=False,
+        grants_default=False,
+        plugin=plugin,
+    )
+
+
+def test_a_mariadb_create_is_given_the_entrys_plugin(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """UC-4 §7.4: the plan's check and the create both see `mariadb.plugin`,
+    which the driver names in `CREATE USER … IDENTIFIED VIA`."""
+    estate["store"].write(
+        "apps/acme/maria-gamma", {"DB_CREDENTIALS": {MARIADB_ACCOUNT: CURRENT}}, cas=0
+    )
+    session = ProvisionSession("maria-gamma")
+    session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+    session.after_create = replace(mariadb_account(plugin="ed25519"), roles=())
+    estate["sessions"]["maria-gamma"] = session
+
+    result = apply(write_config, "--target", "maria-gamma", config=MARIADB_ROLES)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert [one.plugin for one in session.checked_desired if one is not None] == ["ed25519"]
+    assert session.created_desired[0].plugin == "ed25519"
+    assert session.created == [(MARIADB_ACCOUNT, CURRENT)]
+
+
+def test_a_mariadb_account_on_another_plugin_is_reported_not_changed(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A new plugin needs a new password, which `user apply` never sets on an
+    existing account (#1785, R-C): the account converges, and the finding
+    names its plugin."""
+    session = ProvisionSession(
+        "maria-gamma",
+        accounts={MARIADB_ACCOUNT: mariadb_account(plugin="mysql_native_password")},
+    )
+    session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+    estate["sessions"]["maria-gamma"] = session
+
+    result = apply(write_config, "--target", "maria-gamma", config=MARIADB_ROLES, json_out=True)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    (row,) = document(result)["results"]
+    assert row["changed"] is False
+    assert row["provision_findings"] == [
+        {"code": "PLUGIN_NOT_CHANGED", "subject": "mysql_native_password"}
+    ]
+    assert session.changes == []
 
 
 #: The PostgreSQL entry declares roles, so `user apply` acts on it (#1763).
@@ -963,7 +1057,7 @@ def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[st
     result = apply(write_config, json_out=True)
 
     loaded = document(result)
-    assert loaded["schema_version"] == "1.116"
+    assert loaded["schema_version"] == "1.117"
     assert loaded["command"] == "user.apply"
     beta = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
     assert beta["provision_findings"] == [

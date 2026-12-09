@@ -348,6 +348,9 @@ DRIVERS: dict[str, DatabaseDriver] = {
     # `sopuli.global_privileges`, and is not checked without it, or for a role
     # or `PUBLIC` (#1483, decisions A and C). UC-3: `sql run`, as on MySQL
     # (#1716, #1723), where a role is never an account, so no role check.
+    # UC-4: `user apply` for application accounts (#1788), creating each with
+    # the plugin its entry's `mariadb.plugin` names. A personal rule's `roles`
+    # are refused at config load until #1789.
     "mariadb": DatabaseDriver(
         module="sopuli.driver.mariadb.session",
         extra="mariadb",
@@ -363,7 +366,7 @@ DRIVERS: dict[str, DatabaseDriver] = {
             "MariaDB has no profiles; declare these accounts by name with `accounts:`, "
             "or by a role they hold with `role:`"
         ),
-        commands=CONNECTING_COMMANDS | {"sql.run"},
+        commands=CONNECTING_COMMANDS | {"sql.run", "user.apply"},
     ),
     # The session connects and reports the instance for `doctor` (#1549),
     # changes a password for UC-1 (#1551), reads a login for `creds status`

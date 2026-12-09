@@ -322,10 +322,12 @@ def desired_for(config: Config, binding: Binding) -> Desired:
     """
     roles, exact = declared_roles(config, binding.account, binding.target)
     oracle = OracleOptions()
+    plugin = None
     for application in config.applications:
         named = {account.upper() for account in application.accounts}
         if application.name == binding.application and binding.account.upper() in named:
             oracle = application.oracle
+            plugin = application.mariadb.plugin
             break
     return Desired(
         roles=roles,
@@ -334,6 +336,7 @@ def desired_for(config: Config, binding: Binding) -> Desired:
         default_tablespace=oracle.default_tablespace,
         temporary_tablespace=oracle.temporary_tablespace,
         quotas=oracle.quota,
+        plugin=plugin,
     )
 
 
@@ -647,7 +650,7 @@ def _other_rules(session: Any, config: Config, target: str) -> tuple[dict[str, s
 #: ``check_provisionable``: on PostgreSQL `CREATEROLE`, which a grant and a
 #: revoke need too (UC-4 §7.2), and on MySQL `CREATE USER` (§7.3). Elsewhere
 #: it is Oracle's `CREATE USER`, named here from the scope.
-_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql", "mysql"})
+_DRIVER_NAMES_CREATE_RIGHT = frozenset({"postgresql", "mysql", "mariadb"})
 
 #: The right ``account_alteration`` stands for, where it is not Oracle's
 #: `ALTER USER`: on MySQL, `SET DEFAULT ROLE` on another account needs
@@ -657,6 +660,11 @@ _ALTER_RIGHT = {"mysql": "CREATE USER"}
 #: Products whose driver names that right itself for an account that gets a
 #: grant, since every grant is followed by the default-role step.
 _DRIVER_NAMES_ALTER_RIGHT = frozenset({"mysql"})
+
+#: Products whose driver names that right itself for every step that needs
+#: it: on MariaDB, `UPDATE` on the `mysql` schema, for `SET DEFAULT ROLE`
+#: (UC-4 §7.4, #1786).
+_DRIVER_NAMES_EVERY_ALTER_RIGHT = frozenset({"mariadb"})
 
 
 def _lacks(
@@ -704,6 +712,8 @@ def _lacks(
             create=account if creates else None,
             account=account if exists else None,
             declared=declared,
+            desired=desired,
+            sets_default=any(a.kind is ActionKind.DEFAULT_ROLE for a in actions),
         )
     )
     scope = session.scope()
@@ -726,7 +736,9 @@ def _lacks(
     alters = any(a.kind in (ActionKind.DEFAULT_ROLE, ActionKind.ATTRIBUTE) for a in actions)
     # On MySQL the right is CREATE USER, which the driver names already where
     # the account gets a grant (UC-4 §7.3).
-    named_by_driver = target_type in _DRIVER_NAMES_ALTER_RIGHT and bool(grants)
+    named_by_driver = target_type in _DRIVER_NAMES_EVERY_ALTER_RIGHT or (
+        target_type in _DRIVER_NAMES_ALTER_RIGHT and bool(grants)
+    )
     if exists and alters and not named_by_driver and not scope.supports(ACCOUNT_ALTERATION):
         lacking.append(f"privilege {_ALTER_RIGHT.get(target_type or '', 'ALTER USER')}")
     if actions and scope.read_write is False:

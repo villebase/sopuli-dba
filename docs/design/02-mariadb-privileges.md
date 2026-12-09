@@ -49,6 +49,17 @@ TG3). So:
 - the tool account holds nothing beyond §2.1. Every other privilege makes it
   stronger than it needs to be (§3).
 
+UC-4's `user apply` runs as the run-as account, not the tool account. It
+needs `CREATE USER`, `ADMIN OPTION` on each role it grants or revokes, and
+`UPDATE` on the `mysql` schema, without which `SET DEFAULT ROLE … FOR`
+another account is refused, `1044` (`19_user_apply_probe.py`, UA3, UA6;
+UC-4 §7.4, [#1786](../decisions/log.md#1786)). The tool account never needs
+them.
+
+The run-as account also needs the reads of §2.1 and its optional column
+grant `SELECT (default_role)`, since the plan reads each account's roles and
+default role as it.
+
 ---
 
 ## 2. The grants
@@ -501,7 +512,10 @@ where `--account` named the account, 1 ([#1352](../decisions/log.md#1352)).
 And it applies to
 `account suspend` and `account expire-password`, which set no password, and
 to the session's own account for those two: a `role:` rule admits a role's
-creator (§4), and this is what stops one locking root or the tool account. It
+creator (§4), and this is what stops one locking root or the tool account.
+It applies to `user apply` too: an existing account it refuses is `SKIPPED`
+and gets no role, and a declared role it would count is refused at plan time
+(UC-4 §7.4, [#1785](../decisions/log.md#1785)). It
 also refuses an administrator declared by name; such an account is locked by
 hand (#1272). `creds check` and `doctor` refuse nothing by it. Each finding
 names the privilege and its object, and the role it comes through, such as
@@ -570,6 +584,12 @@ The value is the plugin's (`02_client_hash_probe.py`, CH1):
 
 `sopuli.driver.mariadb.password` computes both. Values computed in Python agree
 with the server's, and an account with only `CREATE USER` sets them (CH1, CH2).
+
+UC-4's `user apply` creates an account the same way, with `CREATE USER …
+IDENTIFIED VIA <plugin> USING '<value>'`. Every place above keeps that create
+as sent, with the value and never the password, for both plugins, and a
+create that fails to parse as well (`19_user_apply_probe.py`, UA1).
+
 **A password is at most 1024 bytes of UTF-8**
 ([#1270](../decisions/log.md#1270)). The server sees only the value, and a
 password of 1 byte to 1 MiB is set and logs in with PyMySQL

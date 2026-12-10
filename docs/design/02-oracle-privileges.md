@@ -730,8 +730,10 @@ Without the view, a plain TCP connection's encryption is `unknown`, never
 look", and `doctor` names this grant. Any other failure reading either value is
 `unknown` too, with the server's code and message in the hint. That includes
 `ORA-00904`, which no grant fixes. So is a session that finds no row of its own
-in the view, since every connection measured has at least one. Nothing branches
-on this answer, so it never stops a run, unlike a failed capability probe. A connection over any transport other than TCP or
+in the view, since every connection measured has at least one. Only
+`safety.require_encryption` branches on this answer: it refuses the target at
+plan time with exit 5, and counts `unknown` as not encrypted. Without it the
+answer never stops a run, unlike a failed capability probe. A connection over any transport other than TCP or
 TCPS is also `unknown`, because none has been measured.
 
 ### Whether a reset is audited, and the optional grant on the audit policy views
@@ -1112,7 +1114,7 @@ install:
 
 ```
 TARGET    REACHABLE  SCOPE  CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-free-pdb  yes        pdb    FREEPDB1   READ WRITE  7             none
+free-pdb  yes        pdb    FREEPDB1   READ WRITE  8             none
   free-pdb: the connection is not encrypted, so a password the tool sets crosses it in clear: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
   free-pdb: not checked, and not visible from here: EXECUTE ON DBMS_LOCK, SYSDBA, SYSOPER
   free-pdb: SYSDBA and SYSOPER need SELECT on V$PWFILE_USERS, which 02-oracle-privileges.md §2 leaves optional: GRANT SELECT ON SYS.V_$PWFILE_USERS to the service account to audit them
@@ -1123,7 +1125,7 @@ left unchecked, and there is nothing to suggest about it:
 
 ```
 TARGET    REACHABLE  SCOPE  CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-free-pdb  yes        pdb    FREEPDB1   READ WRITE  7             none
+free-pdb  yes        pdb    FREEPDB1   READ WRITE  8             none
   free-pdb: the connection is not encrypted, so a password the tool sets crosses it in clear: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
   free-pdb: not checked, and not visible from here: EXECUTE ON DBMS_LOCK
 ```
@@ -1133,7 +1135,7 @@ not fatal: the run exits 0.
 
 ```
 TARGET    REACHABLE  SCOPE  CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-free-pdb  yes        pdb    FREEPDB1   READ WRITE  7             none
+free-pdb  yes        pdb    FREEPDB1   READ WRITE  8             none
   free-pdb: the connection is not encrypted, so a password the tool sets crosses it in clear: require NNE or TLS on the server (SQLNET.ENCRYPTION_SERVER = REQUIRED in its sqlnet.ora, or a TCPS listener endpoint)
   free-pdb: not checked, and not visible from here: EXECUTE ON DBMS_LOCK
   free-pdb: over-granted, and the tool needs none of it: SYSDBA
@@ -1172,10 +1174,13 @@ Before any `ALTER USER`, the tool refuses when the target account:
    PostgreSQL driver reports one: a role in supautils' `reserved_roles`, as on
    Supabase;
 9. holds or can activate a global privilege: a privilege beyond its own data.
-   Only the MySQL and MariaDB drivers report one: any privilege `ON *.*`
-   except `USAGE`, any privilege on the `mysql` schema, or any `PROXY` grant,
-   held directly or through a role (`02-mariadb-privileges.md` §5 has
-   MariaDB's sources). The refusal names the first five and counts the rest.
+   Only the MySQL, MariaDB and SQL Server drivers report one. On MySQL and
+   MariaDB it is any privilege `ON *.*` except `USAGE`, any privilege on the
+   `mysql` schema, or any `PROXY` grant, held directly or through a role
+   (`02-mariadb-privileges.md` §5 has MariaDB's sources). On SQL Server it is
+   membership of an administrative server role, or a server-level grant that
+   can change logins, held directly or through a server role
+   (`02-mssql-privileges.md` §5 has the list, #1567). The refusal names the first five and counts the rest.
    On MySQL it applies only to a verb that sets a password: `account suspend`
    and `account expire-password` take power away, and may act on such an
    account. The account the session is connected as is exempt, because the

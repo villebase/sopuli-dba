@@ -544,7 +544,7 @@ client
   psycopg           3.3.6
   libpq             18.4
   require_auth      accepted
-  pymysql           1.2.3
+  pymysql           1.2.4
   pyodbc            5.5.0
   odbc_driver       ODBC Driver 18 for SQL Server
 

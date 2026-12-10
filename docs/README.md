@@ -1683,9 +1683,9 @@ No 1Password store exists. These answer #1193, whether one could. The probe is
 
 UC-5 has a document and is built. UC-3 has a document and is built on
 Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. UC-4 has a document and is
-built on the same five, for application and personal accounts. UC-1b is not specified. Each has
-a number so that work deferred from a
-specified use case can name where it goes. A number does not change once it is
+built on the same five, for application and personal accounts. UC-1b is not
+specified. Each has a number so that work deferred from a specified use case
+can name where it goes. A number does not change once it is
 written down, because documents, issues and pull requests cite it. A new use case
 takes the next free number.
 

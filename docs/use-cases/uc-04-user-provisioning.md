@@ -135,8 +135,8 @@ The example below declares one application account and two personal accounts.
 The Oracle keys are built (#1744), and so are MariaDB's `mariadb.plugin`
 (§7.4) and SQL Server's `mssql:` block (§7.5). PostgreSQL has no keys of its
 own (§7.2), nor does MySQL (§7.3). `roles` and `roles_exact` load on an
-application entry or a `personal_accounts:` entry on all five products. On MySQL a role is
-an account, so it names its host, as `acme_read_role@%`. A bare name is
+application entry or a `personal_accounts:` entry on all five products. On
+MySQL a role is an account, so it names its host, as `acme_read_role@%`. A bare name is
 refused when the file loads, exit 9, as a `role:` rule's is (#1225). An
 override may not empty `roles`.
 

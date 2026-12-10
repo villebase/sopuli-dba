@@ -45,7 +45,14 @@ from dataclasses import dataclass
 from sopuli.driver.mssql.admin import bracketed
 from sopuli.driver.mssql.statements import quoted_name
 from sopuli.driver.protocol import Cursor
-from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
+from sopuli.provision import (
+    POLICY_FLAGS,
+    Action,
+    ActionKind,
+    Desired,
+    Observed,
+    RoleGrantState,
+)
 
 #: The roles guardrail check 4 refuses by name (#1790, S-H): each lets its
 #: holder manage other users in the database.
@@ -100,10 +107,6 @@ FLAGS = (
     "CAST(LOGINPROPERTY(name, 'IsMustChange') AS int) "
     "FROM sys.sql_logins WHERE sid = ?"
 )
-
-#: The subject of the ``attribute`` step that sets a login's two policy
-#: flags, in one statement (#1790, S-B).
-POLICY_FLAGS = "policy_flags"
 
 #: Whether the run-as login may create a login, and may see every login, as
 #: the server evaluates both.
@@ -441,6 +444,8 @@ def missing(
             f"login {account}: the run-as login cannot see it; it needs ALTER ANY LOGIN "
             "or VIEW ANY DEFINITION",
         )
+    if sid is not None:
+        found += _flags_problems(cursor, account, sid, desired)
     listed: dict[str, Database] = {}
     for name in _listed(desired.databases):
         problem, database = _database_problem(cursor, name, sid=sid, account=account)
@@ -456,6 +461,34 @@ def missing(
     for tablespace in sorted(set(tablespaces)):
         found.append(f"tablespace {tablespace}: user apply sets none on SQL Server")
     return tuple(found)
+
+
+def _flags_problems(cursor: Cursor, account: str, sid: bytes, desired: Desired) -> list[str]:
+    """What the run lacks for the ``policy_flags`` step, where the plan has
+    one: the login's flags differ from the declared ones and ``MUST_CHANGE``
+    is not pending (:func:`sopuli.provision.plan`). The step needs ALTER ANY
+    LOGIN, and a ``MUST_CHANGE`` the session cannot read refuses it, since
+    the server refuses a flag turned off while it is pending (``15128``)."""
+    flags = _flags(cursor, sid)
+    if flags is None or flags.must_change:
+        return []
+    if (flags.check_policy, flags.check_expiration) == (
+        desired.check_policy,
+        desired.check_expiration,
+    ):
+        return []
+    cursor.execute(ALTER_ANY_LOGIN)
+    row = cursor.fetchone()
+    if not (row and row[0]):
+        return [
+            "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)"
+        ]
+    if flags.must_change is None:
+        return [
+            f"login {account}: whether MUST_CHANGE is pending could not be read, so its "
+            "policy flags cannot be set (UC-4 §7.5)"
+        ]
+    return []
 
 
 def _create_problems(cursor: Cursor, account: str) -> list[str]:

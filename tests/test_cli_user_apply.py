@@ -42,8 +42,9 @@ from sopuli.driver.protocol import (
     UserState,
 )
 from sopuli.exit_codes import ExitCode
+from sopuli.output import user_apply_view
 from sopuli.output.document import SCHEMA_VERSION
-from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
+from sopuli.provision import Action, ActionKind, Desired, Finding, Observed, RoleGrantState
 from sopuli.secrets import Secret
 from sopuli.store import MemoryStore
 from test_cli_sql_run import (
@@ -607,6 +608,123 @@ def test_a_sql_server_login_is_read_checked_and_created_with_its_databases(
     assert session.created == [("acme_report_user", CURRENT)]
 
 
+def _mssql_login(estate: dict[str, Any], record: Any = None) -> ProvisionSession:
+    """``acme_report_user`` on my-gamma as `MSSQL_ROLES` declares it, but
+    with both flags off, and its document, holding ``record`` as UC-1's
+    `policy_flags` record for the target where it is given."""
+    body: dict[str, Any] = {"DB_CREDENTIALS": {"acme_report_user": CURRENT}}
+    if record is not None:
+        body["policy_flags"] = {"acme_report_user": {"my-gamma": record}}
+    estate["store"].write("apps/acme/my-gamma", body, cas=0)
+    login = converged(
+        roles=(
+            RoleGrantState("acme.ACME_READ_ROLE", True),
+            RoleGrantState("acme_hist.ACME_READ_ROLE", True),
+        ),
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+        maintained_roles=frozenset(),
+        profile=None,
+        default_role_step=False,
+        spelling_exact=False,
+        users=frozenset({"ACME", "ACME_HIST"}),
+        check_policy=False,
+        check_expiration=False,
+    )
+    session = ProvisionSession("my-gamma", accounts={"acme_report_user": login})
+    # SQL Server's driver names ALTER ANY LOGIN itself (UC-4 §7.5).
+    session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+    estate["sessions"]["my-gamma"] = session
+    return session
+
+
+FLAGS_STEP = Action(
+    ActionKind.ATTRIBUTE, "policy_flags", "CHECK_POLICY = ON, CHECK_EXPIRATION = ON"
+)
+
+
+def test_a_sql_server_logins_other_flags_are_set_to_the_declared_ones(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    session = _mssql_login(estate)
+
+    result = apply(write_config, "--target", "my-gamma", config=MSSQL_ROLES, json_out=True)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert session.applied == [FLAGS_STEP]
+    (row,) = document(result)["results"]
+    assert row["actions"] == [
+        {
+            "kind": "attribute",
+            "applied": True,
+            "detail": "set policy_flags to CHECK_POLICY = ON, CHECK_EXPIRATION = ON",
+        }
+    ]
+
+
+def test_a_sql_server_logins_flags_wait_while_the_vault_records_them(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A `creds apply` turned the policy off for a password change and sets
+    the recorded flags back itself (UC-4 §7.5)."""
+    session = _mssql_login(estate, {"check_policy": True, "check_expiration": False})
+
+    result = apply(write_config, "--target", "my-gamma", config=MSSQL_ROLES, json_out=True)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert session.applied == []
+    (row,) = document(result)["results"]
+    assert (row["state"], row["changed"], row["actions"]) == ("IN_SYNC", False, [])
+    assert row["provision_findings"] == [{"code": "POLICY_FLAGS_HELD", "subject": "policy_flags"}]
+    assert estate["writes"]["count"] == 0
+
+
+def test_a_sql_server_login_with_must_change_pending_keeps_its_flags(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Reported, not refused (#1790, Q2)."""
+    session = _mssql_login(estate)
+    held = session.accounts["ACME_REPORT_USER"]
+    session.accounts["ACME_REPORT_USER"] = replace(
+        held, check_policy=True, check_expiration=True, must_change=True
+    )
+
+    result = apply(
+        write_config,
+        "--target",
+        "my-gamma",
+        config=MSSQL.replace(
+            "    accounts: [acme_report_user]\n",
+            "    accounts: [acme_report_user]\n    roles: [acme_read_role]\n"
+            "    mssql: { databases: [acme, acme_hist] }\n",
+        ),
+        json_out=True,
+    )
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert session.applied == []
+    (row,) = document(result)["results"]
+    assert row["provision_findings"] == [{"code": "MUST_CHANGE_PENDING", "subject": "policy_flags"}]
+    assert "MUST_CHANGE is pending" in user_apply_view.found(
+        Finding("MUST_CHANGE_PENDING", "policy_flags")
+    )
+
+
+def test_a_policy_flags_record_of_the_wrong_shape_refuses_the_run(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """It may be the only copy of the login's flags, so nothing guesses at
+    it, and nothing changes."""
+    session = _mssql_login(estate, {"check_policy": "true", "check_expiration": False})
+
+    result = apply(write_config, "--target", "my-gamma", config=MSSQL_ROLES)
+
+    assert exit_of(result) == ExitCode.FAILURE, result.output
+    assert "record of the policy flags" in message(result)
+    assert session.changes == []
+
+
 def test_refuses_a_target_whose_driver_lacks_user_apply(
     write_config: WriteConfig, estate: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1107,7 +1225,7 @@ def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[st
     result = apply(write_config, json_out=True)
 
     loaded = document(result)
-    assert loaded["schema_version"] == "1.117"
+    assert loaded["schema_version"] == "1.118"
     assert loaded["command"] == "user.apply"
     beta = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
     assert beta["provision_findings"] == [

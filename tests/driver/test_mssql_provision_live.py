@@ -199,7 +199,17 @@ def test_a_login_without_the_rights_is_named_for_each(made: Any) -> None:
 
 
 def test_an_existing_login_with_its_user_needs_no_alter_any_user(made: Any) -> None:
-    assert _check(made, VIEWER, account=ACCOUNT) == ()
+    """The login's own flags are declared, so no step needs ALTER ANY LOGIN."""
+    desired = replace(_desired(), check_policy=False)
+    assert _check(made, VIEWER, account=ACCOUNT, desired=desired) == ()
+
+
+def test_an_existing_login_whose_flags_differ_needs_alter_any_login(made: Any) -> None:
+    """The login was made with the policy off; the default declares it on."""
+    assert _check(made, VIEWER, account=ACCOUNT) == (
+        "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)",
+    )
+    assert _check(made, account=ACCOUNT) == ()
 
 
 def test_a_role_whose_name_holds_a_dot_and_a_space_is_checked_as_one_name(made: Any) -> None:

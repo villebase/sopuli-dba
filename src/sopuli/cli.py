@@ -6999,8 +6999,10 @@ def user_apply_command(
     with the policy flags `mssql.check_policy` and `mssql.check_expiration`
     declare, policy on and expiration off by default, and gives it a user in
     each database `mssql.databases` lists, the first its default. Each role
-    is a database role, granted in each of those databases. A personal
-    account there is not built yet.
+    is a database role, granted in each of those databases. An existing
+    login's flags are set to the declared ones, except while `MUST_CHANGE` is
+    pending or a `creds apply` has recorded them in the vault, which the run
+    reports. A personal account there is not built yet.
 
     It connects as the account `run_as:` or `--as` names. On Oracle that needs
     `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for
@@ -7141,6 +7143,7 @@ def user_apply_command(
             # A dry run that could not reach a target cannot tell, so it
             # reports that target as failed instead.
             refuse_undeclared_account(named)
+        plans = _user_apply_flag_holds(plans, config, run)
         secrets, notes = _user_apply_secrets(plans, config, run)
         planned = [one for each in plans.values() for one in each.accounts]
         # The plan again, with each unit's intent the steps planned for it, and
@@ -7751,6 +7754,39 @@ def _plan_user_apply(
             if refusal is not None:
                 raise refusal
     return plans
+
+
+def _user_apply_flag_holds(
+    plans: Mapping[str, user_apply.TargetPlan], config: Config, run: Invocation
+) -> dict[str, user_apply.TargetPlan]:
+    """``plans`` with each SQL Server login's ``policy_flags`` step held
+    where the vault records the login's flags (UC-4 §7.5): a `creds apply`
+    has its policy off for a password change, and sets them back itself.
+
+    Only the documents of the accounts whose plan sets the flags are read,
+    never written, and nothing is locked. A record of the wrong shape refuses
+    the run, exit 1, before anything changes
+    (:class:`~sopuli.policy_flags.PolicyFlagsUnreadableError`): it may be the
+    only copy of the login's flags, and nothing here guesses at it.
+    """
+    setting = user_apply.setting_flags(plans)
+    readable = [one for one in setting if one.secret is not None and one.vault is not None]
+    if not readable:
+        return dict(plans)
+    keys = _document_keys(readable)
+    stores = _staged_stores(_stores_for({key.store for key in keys}, config, run=run), run)
+    documents = _read_documents(keys, stores, run=run)
+
+    def held(binding: Binding) -> bool:
+        if binding not in readable or binding.secret is None:
+            return False
+        stored = _stored_document(binding, documents)
+        if stored is None:
+            return False
+        layout = stage_layout(binding.secret)
+        return policy_flags.recorded(stored.data, layout, binding.target) is not None
+
+    return user_apply.hold_held_flags(plans, held)
 
 
 def _user_apply_secrets(

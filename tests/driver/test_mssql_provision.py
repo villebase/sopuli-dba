@@ -16,7 +16,6 @@ from sopuli.driver.mssql.provisioning import (
     HAS_ACCESS,
     LOGIN,
     MUST_CHANGE_KEPT,
-    POLICY_FLAGS,
     SEES_LOGINS,
     ChangedSinceReadError,
     Database,
@@ -37,7 +36,7 @@ from sopuli.driver.mssql.provisioning import (
     step,
     user_query,
 )
-from sopuli.provision import Action, ActionKind, Desired, RoleGrantState
+from sopuli.provision import POLICY_FLAGS, Action, ActionKind, Desired, RoleGrantState
 
 SID = b"\x01\x02"
 Answers = dict[Any, list[tuple[Any, ...]]]
@@ -655,3 +654,44 @@ def test_the_flags_step_needs_the_declared_flags() -> None:
 def test_expiration_without_the_policy_is_never_sent() -> None:
     with pytest.raises(ValueError, match="needs CHECK_POLICY = ON"):
         alter_flags("acme_app", check_policy=False, check_expiration=True)
+
+
+_NO_ALTER_ANY_LOGIN = (
+    "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)"
+)
+
+
+def _flags_missing(flags: Answers, *, alter_any_login: int = 1) -> tuple[str, ...]:
+    answers = {**_login(), **_db("acme"), **_user("acme"), **flags}
+    return _missing({**answers, ALTER_ANY_LOGIN: [(alter_any_login,)]}, "acme")
+
+
+def test_flags_to_set_need_alter_any_login() -> None:
+    assert _flags_missing(_flags(0, 0), alter_any_login=0) == (_NO_ALTER_ANY_LOGIN,)
+
+
+def test_flags_to_set_with_alter_any_login_lack_nothing() -> None:
+    assert _flags_missing(_flags(0, 0)) == ()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        pytest.param(_flags(1, 0), id="the declared flags"),
+        pytest.param(_flags(1, 1, 1), id="must change pending"),
+        pytest.param({}, id="not a SQL login"),
+    ],
+)
+def test_flags_the_plan_does_not_set_need_no_right(flags: Answers) -> None:
+    """No step, so no right: the declared flags already, a pending
+    MUST_CHANGE, which the plan reports, and a login with no flags."""
+    assert _flags_missing(flags, alter_any_login=0) == ()
+
+
+def test_flags_to_set_where_must_change_could_not_be_read_are_refused() -> None:
+    """The server refuses a flag turned off while it is pending, 15128, so
+    an unknown one refuses the plan rather than the run part way."""
+    assert _flags_missing(_flags(1, 1, None)) == (
+        "login acme_app: whether MUST_CHANGE is pending could not be read, so its policy "
+        "flags cannot be set (UC-4 §7.5)",
+    )

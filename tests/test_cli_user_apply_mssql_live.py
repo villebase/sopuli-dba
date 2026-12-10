@@ -236,6 +236,66 @@ def test_user_apply_creates_and_converges_on_sql_server_live(
     assert [(one["state"], one["changed"]) for one in again["results"]] == [("IN_SYNC", False)]
 
 
+def _flags(estate: Estate) -> list[tuple[Any, ...]]:
+    return estate.rows(
+        "SELECT is_policy_checked, is_expiration_checked FROM sys.sql_logins WHERE name = ?",
+        estate.account,
+    )
+
+
+def _record_flags(vault_stack: Any, mount: str, account: str, record: dict[str, bool]) -> None:
+    """UC-1's `policy_flags` record for mssql-dev, beside `current`, as a
+    `creds apply` writes it while a change has the login's policy off."""
+    url = f"/v1/{mount}/data/acme/dev/acme"
+    headers = {"X-Vault-Token": vault_stack.token}
+    read = vault_stack.client.get(url, headers=headers)
+    read.raise_for_status()
+    data = read.json()["data"]["data"]
+    data["policy_flags"] = {account: {"mssql-dev": record}}
+    vault_stack.client.post(url, headers=headers, json={"data": data}).raise_for_status()
+
+
+def test_user_apply_sets_a_logins_flags_unless_the_vault_records_them_live(
+    write_config: WriteConfig,
+    vault_stack: Any,
+    private_mount: str,
+    estate: Estate,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A login a DBA changed by hand is set back to the declared flags in one
+    step, and left alone while UC-1's record holds them (UC-4 §7.5)."""
+    path = configure(write_config, estate, vault_stack, private_mount, monkeypatch)
+    seeded = sopuli(path, "creds", "generate", "--promote")
+    assert seeded.exit_code == ExitCode.SUCCESS, seeded.output
+    created = sopuli(path, "user", "apply")
+    assert created.exit_code == ExitCode.SUCCESS, created.output
+
+    estate.sql(f"ALTER LOGIN [{estate.account}] WITH CHECK_EXPIRATION = OFF")
+    set_back = sopuli(path, "user", "apply")
+    assert set_back.exit_code == ExitCode.SUCCESS, set_back.output
+    (row,) = loaded(set_back)["results"]
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    assert row["actions"] == [
+        {
+            "kind": "attribute",
+            "applied": True,
+            "detail": "set policy_flags to CHECK_POLICY = ON, CHECK_EXPIRATION = ON",
+        }
+    ]
+    assert _flags(estate) == [(True, True)]
+
+    estate.sql(f"ALTER LOGIN [{estate.account}] WITH CHECK_POLICY = OFF")
+    _record_flags(
+        vault_stack, private_mount, estate.account, {"check_policy": True, "check_expiration": True}
+    )
+    held = sopuli(path, "user", "apply")
+    assert held.exit_code == ExitCode.SUCCESS, held.output
+    (row,) = loaded(held)["results"]
+    assert (row["changed"], row["actions"]) == (False, [])
+    assert row["provision_findings"] == [{"code": "POLICY_FLAGS_HELD", "subject": "policy_flags"}]
+    assert _flags(estate) == [(False, False)]
+
+
 def test_a_run_as_login_that_cannot_read_a_database_is_refused_on_sql_server_live(
     write_config: WriteConfig,
     vault_stack: Any,

@@ -35,6 +35,14 @@ _FOUND = {
     "NOT_INHERITED": "{} is granted but not inherited, so it is not in effect at logon",
     "NOINHERIT": "the account has NOINHERIT, so no granted role is in effect at logon",
     "PLUGIN_NOT_CHANGED": "plugin {} not changed: another plugin needs a new password",
+    "MUST_CHANGE_PENDING": (
+        "policy flags not changed: MUST_CHANGE is pending, and the server turns no flag "
+        "off until the owner changes the password"
+    ),
+    "POLICY_FLAGS_HELD": (
+        "policy flags not changed: the vault records them while a password change is in "
+        "progress; `creds apply` sets them back"
+    ),
 }
 
 

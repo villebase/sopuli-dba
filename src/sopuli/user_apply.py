@@ -65,7 +65,9 @@ from sopuli.provision import (
     Desired,
     Finding,
     Observed,
+    hold_flags,
     plan,
+    sets_flags,
 )
 from sopuli.secrets import Secret
 from sopuli.store.protocol import StoreError
@@ -682,8 +684,9 @@ _DRIVER_NAMES_ALTER_RIGHT = frozenset({"mysql"})
 
 #: Products whose driver names that right itself for every step that needs
 #: it: on MariaDB, `UPDATE` on the `mysql` schema, for `SET DEFAULT ROLE`
-#: (UC-4 §7.4, #1786).
-_DRIVER_NAMES_EVERY_ALTER_RIGHT = frozenset({"mariadb"})
+#: (UC-4 §7.4, #1786), and on SQL Server `ALTER ANY LOGIN`, for a login's
+#: policy flags (§7.5).
+_DRIVER_NAMES_EVERY_ALTER_RIGHT = frozenset({"mariadb", MSSQL})
 
 
 def _lacks(
@@ -777,6 +780,42 @@ def refuse_problems(plans: Sequence[TargetPlan]) -> None:
             "it lacks, or correct the config; UC-4 §4 lists each refusal"
         ),
     )
+
+
+def setting_flags(plans: Mapping[str, TargetPlan]) -> list[Binding]:
+    """The application accounts whose plan sets a SQL Server login's policy
+    flags: the ones whose vault document :func:`hold_held_flags` asks
+    about."""
+    return [
+        one.binding
+        for plan in plans.values()
+        for one in plan.accounts
+        if not one.personal and one.refusal is None and sets_flags(one.actions)
+    ]
+
+
+def hold_held_flags(
+    plans: Mapping[str, TargetPlan], held: Callable[[Binding], bool]
+) -> dict[str, TargetPlan]:
+    """``plans`` with each ``policy_flags`` step that ``held`` says UC-1's
+    record holds replaced by the finding ``POLICY_FLAGS_HELD`` (UC-4 §7.5).
+
+    UC-1 records a login's flags in the vault while a password change has its
+    policy off, and sets them back when the login has passed. A step here
+    would set them under that change, and the change would then set the
+    recorded ones back. So the flags wait for it, and a later run compares
+    them again.
+    """
+    out: dict[str, TargetPlan] = {}
+    for name, target in plans.items():
+        accounts = []
+        for one in target.accounts:
+            if not one.personal and sets_flags(one.actions) and held(one.binding):
+                actions, findings = hold_flags(one.actions, one.findings)
+                one = replace(one, actions=actions, findings=findings)
+            accounts.append(one)
+        out[name] = replace(target, accounts=tuple(accounts))
+    return out
 
 
 def refuse_no_current(missing: Sequence[Binding]) -> None:

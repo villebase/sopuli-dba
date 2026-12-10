@@ -8,6 +8,9 @@ import pytest
 
 from sopuli.config.model import Quota
 from sopuli.provision import (
+    MUST_CHANGE_PENDING,
+    POLICY_FLAGS,
+    POLICY_FLAGS_HELD,
     Action,
     ActionKind,
     Desired,
@@ -15,8 +18,11 @@ from sopuli.provision import (
     Observed,
     RoleGrantState,
     default_roles_after,
+    flags_value,
+    hold_flags,
     plan,
     quota_bytes,
+    sets_flags,
 )
 
 CREATE = Action(ActionKind.CREATE, "account", None)
@@ -635,6 +641,90 @@ def test_roles_exact_compares_roles_keyed_by_database() -> None:
         (Action(ActionKind.REVOKE, "acme_hist.acme_app_role", None),),
         (),
     )
+
+
+def _flags_step(policy: bool, expiration: bool) -> Action:
+    return Action(ActionKind.ATTRIBUTE, POLICY_FLAGS, flags_value(policy, expiration))
+
+
+_ACME = {"roles": frozenset({"acme.acme_app_role"}), "databases": ("acme",)}
+
+
+def test_a_login_with_the_declared_flags_plans_nothing() -> None:
+    observed = _mssql(check_policy=True, check_expiration=False)
+    assert plan(_desired(**_ACME), observed) == ((), ())
+
+
+@pytest.mark.parametrize(
+    ("held", "declared"),
+    [
+        ((False, False), (True, False)),
+        ((True, True), (True, False)),
+        ((True, False), (True, True)),
+        ((True, False), (False, False)),
+    ],
+)
+def test_a_login_with_other_flags_plans_one_step_that_sets_both(
+    held: tuple[bool, bool], declared: tuple[bool, bool]
+) -> None:
+    """A login a DBA changed by hand is turned back to the declared flags,
+    the defaults included (UC-4 §7.5, #1790 S-B)."""
+    desired = _desired(**_ACME, check_policy=declared[0], check_expiration=declared[1])
+    observed = _mssql(check_policy=held[0], check_expiration=held[1])
+    assert plan(desired, observed) == ((_flags_step(*declared),), ())
+
+
+def test_the_flags_step_comes_after_the_users_and_grants() -> None:
+    desired = _desired(roles=frozenset({"acme_hist.acme_read_role"}), databases=("acme_hist",))
+    observed = _mssql(roles=(), users=frozenset(), check_policy=False, check_expiration=False)
+    assert plan(desired, observed)[0] == (
+        _user("acme_hist"),
+        Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None),
+        _flags_step(True, False),
+    )
+
+
+def test_a_pending_must_change_keeps_the_flags_and_reports_them() -> None:
+    """The server turns no flag off while MUST_CHANGE is pending, 15128, so
+    the plan leaves them and does not refuse (#1790, Q2)."""
+    observed = _mssql(check_policy=True, check_expiration=True, must_change=True)
+    assert plan(_desired(**_ACME), observed) == ((), (Finding(MUST_CHANGE_PENDING, POLICY_FLAGS),))
+
+
+def test_a_must_change_the_session_could_not_read_still_plans_the_step() -> None:
+    """The driver's plan-time check refuses it, naming what the run-as
+    login lacks."""
+    observed = _mssql(check_policy=True, check_expiration=True, must_change=None)
+    assert plan(_desired(**_ACME), observed) == ((_flags_step(True, False),), ())
+
+
+def test_a_login_with_no_flags_read_plans_no_flags_step() -> None:
+    """Another product, or a login that is not a SQL login."""
+    desired = _desired(**_ACME, check_policy=False)
+    assert plan(desired, _mssql()) == ((), ())
+
+
+def test_a_new_login_gets_its_flags_in_the_create() -> None:
+    desired = _desired(**_ACME, check_policy=False)
+    observed = _mssql(exists=False, roles=(), users=frozenset())
+    assert all(action.kind is not ActionKind.ATTRIBUTE for action in plan(desired, observed)[0])
+
+
+def test_held_flags_replace_the_step_with_a_finding() -> None:
+    desired = _desired(roles=frozenset({"acme_hist.acme_read_role"}), databases=("acme_hist",))
+    observed = _mssql(roles=(), users=frozenset(), check_policy=False, check_expiration=False)
+    actions, findings = plan(desired, observed)
+    assert sets_flags(actions)
+    assert hold_flags(actions, findings) == (
+        (_user("acme_hist"), Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None)),
+        (Finding(POLICY_FLAGS_HELD, POLICY_FLAGS),),
+    )
+
+
+def test_holding_a_plan_without_the_flags_step_changes_nothing() -> None:
+    actions = (_user("acme"),)
+    assert not sets_flags(actions)
+    assert hold_flags(actions, ()) == (actions, ())
 
 
 def test_observed_requires_profile() -> None:

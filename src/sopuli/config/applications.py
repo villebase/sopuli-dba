@@ -46,12 +46,14 @@ from sopuli.config.model import (
 from sopuli.config.secret_refs import parse_secret_ref
 
 #: What the inline form may carry at the top level -- the four keys §1's skeleton
-#: lists, plus `secret` as the documented alternative to `secret_template` (§3).
+#: lists, `secret` as the documented alternative to `secret_template` (§3), and
+#: UC-4's `roles` and `roles_exact`.
 #:
 #: It is deliberately *not* the full set of application keys, and the reason is
 #: a name collision rather than a decision: `targets:` at the top level is the
 #: estate's explicit target list, so it cannot also mean an application's target
-#: selector. `vault:`, `oracle:`, `mariadb:` and `name:` are absent for the same
+#: selector. `vault:`, `oracle:`, `mariadb:`, `mssql:`, `kubernetes:` and
+#: `name:` are absent for the same
 #: one-file-one-meaning reason. An inline application therefore applies to all
 #: targets, which is the documented default anyway; needing any of those keys is
 #: the point at which a file moves to the `applications:` form.

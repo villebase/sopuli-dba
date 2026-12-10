@@ -156,6 +156,10 @@ class ProvisionSession(FakeSession):
         self.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN, ACCOUNT_ALTERATION})
         #: What `accounts_matching` raises, such as a missing capability.
         self.matching_error: Exception | None = None
+        #: What `resolve_role` raises, such as a role every account holds.
+        self.resolve_error: Exception | None = None
+        #: Each role `resolve_role` was asked about.
+        self.resolved: list[str] = []
         self.created: list[tuple[str, str]] = []
         #: Roles on the target, by name, which an account to create may clash with.
         self.role_names: frozenset[str] = frozenset()
@@ -220,6 +224,14 @@ class ProvisionSession(FakeSession):
             password_file_member=False,
             vendor_maintained=self.vendor_maintained,
         )
+
+    def resolve_role(self, role: str) -> str | None:
+        """UC-2's `role:` question, which `user apply` asks on MySQL, MariaDB
+        and SQL Server before it plans."""
+        self.resolved.append(role)
+        if self.resolve_error is not None:
+            raise self.resolve_error
+        return role
 
     def accounts_matching(
         self, *, profile: str | None = None, role: str | None = None

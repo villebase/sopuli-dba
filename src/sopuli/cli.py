@@ -7761,10 +7761,9 @@ def _plan_user_apply(
 
 
 #: Where `user apply` asks each `role:` entry's question before it plans a
-#: target, as UC-2's verbs do: the products of
-#: :data:`EVERY_ACCOUNT_ROLE_TYPES` whose `user apply` asks it.
-#: TODO(#1816): MySQL and MariaDB do not yet.
-USER_APPLY_ROLE_QUESTION_TYPES = EVERY_ACCOUNT_ROLE_TYPES & frozenset({MSSQL})
+#: target, as UC-2's verbs do: every product of
+#: :data:`EVERY_ACCOUNT_ROLE_TYPES`, MySQL and MariaDB (#1816) as SQL Server.
+USER_APPLY_ROLE_QUESTION_TYPES = EVERY_ACCOUNT_ROLE_TYPES
 
 #: Why `user apply` cannot read a SQL Server `role:` entry: it connects as
 #: the run-as login, not the tool login the driver's hint names.
@@ -7801,10 +7800,13 @@ def _refuse_role_rules_for_user_apply(session: Any, config: Config, target: Expa
     acts on is asked: its predicate admits the personal accounts the plan
     finds, and is the one an application account is checked against.
 
-    On SQL Server ``public``, which every login holds, is refused, exit 9,
-    and a run-as login that cannot read the server roles is refused, exit 5:
-    every login would otherwise read as holding no user-defined server role,
-    and no `role:` entry would admit it (invariant 4).
+    A role every account holds is refused, exit 9, because the entry would
+    admit every account on the server (invariant 5): on MySQL a mandatory
+    role or one a mandatory role holds, on MariaDB a role ``PUBLIC`` reaches,
+    and on SQL Server ``public``. On SQL Server a run-as login that cannot
+    read the server roles is refused too, exit 5: every login would otherwise
+    read as holding no user-defined server role, and no `role:` entry would
+    admit it (invariant 4).
     """
     if target.target.type not in USER_APPLY_ROLE_QUESTION_TYPES:
         return

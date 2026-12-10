@@ -24,6 +24,8 @@ from sopuli.cli import cli
 from sopuli.clock import utc_now
 from sopuli.config.model import ResetRecords
 from sopuli.delivery import Receipt
+from sopuli.driver.mariadb.roles import PublicRoleError
+from sopuli.driver.mysql.roles import MandatoryRoleError
 from sopuli.driver.protocol import ACCOUNT_ALTERATION, DriverError, UserState
 from sopuli.exit_codes import ExitCode
 from sopuli.lock import (
@@ -45,6 +47,7 @@ from test_cli_user_apply import (
     RUN_SCHEMA,
     ProvisionSession,
     converged,
+    message,
 )
 from test_cli_user_apply import (
     estate as estate,  # noqa: F401 -- a fixture
@@ -1379,6 +1382,45 @@ def test_a_mariadb_role_rule_grants_to_an_existing_member(
     (row,) = rows(result)
     assert (row["state"], row["changed"]) == ("IN_SYNC", True)
     assert personal["events"][0] == "grant"
+    assert personal["backend"].delivered == []
+
+
+@pytest.mark.parametrize(
+    ("config", "role", "refusal"),
+    [
+        (
+            MYSQL,
+            "acme_hand_role@%",
+            MandatoryRoleError("acme_hand_role@%", through="acme_hand_role@%", target="dev"),
+        ),
+        (
+            MARIADB,
+            "acme_hand_role",
+            PublicRoleError("acme_hand_role", through="acme_hand_role", target="dev"),
+        ),
+    ],
+    ids=["mysql", "mariadb"],
+)
+def test_a_role_rule_every_account_holds_refuses_the_run(
+    write_config: WriteConfig, personal: Any, config: str, role: str, refusal: DriverError
+) -> None:
+    """A `role:` entry whose role every account holds would admit every
+    account on the server: a mandatory role on MySQL, one PUBLIC reaches on
+    MariaDB. `user apply` refuses it at plan time, exit 9, as UC-2's verbs do,
+    and changes nothing (#1816)."""
+    member = "dev_gamma@%"
+    personal["session"].accounts[member.upper()] = converged(roles=())
+    personal["session"].resolve_error = refusal
+
+    result = apply(write_config, "--account", member, config=config)
+
+    assert result.exception is refusal, result.output
+    assert refusal.exit_code == ExitCode.CONFIG_INVALID
+    assert json.loads(result.output)["exit_code"] == ExitCode.CONFIG_INVALID
+    assert "every account" in message(result)
+    assert personal["session"].resolved == [role]
+    assert personal["events"] == []
+    assert personal["session"].applied == []
     assert personal["backend"].delivered == []
 
 

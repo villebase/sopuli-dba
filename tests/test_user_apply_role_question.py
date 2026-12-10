@@ -1,6 +1,7 @@
 """`user apply` asks each `role:` entry's question before it plans a target,
-as UC-2's verbs do (UC-4 §7.5). Tier 0.
+as UC-2's verbs do (UC-4 §3). Tier 0.
 
+On MySQL and MariaDB a role every account holds is refused, exit 9 (#1816).
 On SQL Server a run-as login without VIEW ANY DEFINITION sees no
 user-defined server role, so every login would read as holding none and a
 `role:` entry would admit nobody: the plan refuses the target instead, exit
@@ -20,7 +21,9 @@ import pytest
 
 from sopuli import cli
 from sopuli.config.loading import build_config
+from sopuli.driver.mariadb.roles import PublicRoleError
 from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
+from sopuli.driver.mysql.roles import MandatoryRoleError
 from sopuli.driver.protocol import DriverError, UnsupportedCapabilityError
 from sopuli.exit_codes import ExitCode
 
@@ -29,6 +32,22 @@ MSSQL = {
     "type": "mssql",
     "environment": "dev",
     "dsn": "mssql-dev.example.com:1433",
+    "admin": {"username": "sopuli_admin", "auth": "prompt"},
+}
+
+MYSQL = {
+    "name": "mysql-dev",
+    "type": "mysql",
+    "environment": "dev",
+    "dsn": "mysql-dev.example.com:3306",
+    "admin": {"username": "sopuli_admin", "auth": "prompt"},
+}
+
+MARIADB = {
+    "name": "mariadb-dev",
+    "type": "mariadb",
+    "environment": "dev",
+    "dsn": "mariadb-dev.example.com:3306",
     "admin": {"username": "sopuli_admin", "auth": "prompt"},
 }
 
@@ -141,8 +160,7 @@ def test_an_entry_user_apply_does_not_act_on_is_not_asked() -> None:
 
 
 def test_another_product_is_not_asked() -> None:
-    """Oracle has no role every account holds; MySQL and MariaDB are not
-    asked by `user apply` yet (#1816)."""
+    """Oracle has no role every account holds."""
     config = _config(ORACLE)
     session = RoleSession(AssertionError("asked"))
 
@@ -151,6 +169,54 @@ def test_another_product_is_not_asked() -> None:
     assert session.asked == []
 
 
-def test_the_question_is_asked_on_sql_server_only() -> None:
-    assert frozenset({"mssql"}) == cli.USER_APPLY_ROLE_QUESTION_TYPES
-    assert cli.USER_APPLY_ROLE_QUESTION_TYPES <= cli.EVERY_ACCOUNT_ROLE_TYPES
+def test_the_question_is_asked_wherever_uc2_asks_it() -> None:
+    """MySQL and MariaDB as SQL Server (#1816)."""
+    assert cli.USER_APPLY_ROLE_QUESTION_TYPES == cli.EVERY_ACCOUNT_ROLE_TYPES
+    assert frozenset({"mysql", "mariadb", "mssql"}) == cli.USER_APPLY_ROLE_QUESTION_TYPES
+
+
+@pytest.mark.parametrize(
+    ("target", "refusal"),
+    [
+        (
+            MYSQL,
+            MandatoryRoleError("acme_all_role", through="acme_all_role", target="mysql-dev"),
+        ),
+        (
+            MARIADB,
+            PublicRoleError("acme_all_role", through="acme_all_role", target="mariadb-dev"),
+        ),
+    ],
+    ids=["mysql", "mariadb"],
+)
+def test_a_role_every_account_holds_is_refused_on_mysql_and_mariadb(
+    target: dict[str, Any], refusal: DriverError
+) -> None:
+    """A mandatory role on MySQL, or one PUBLIC reaches on MariaDB, admits
+    every account, which is not a whitelist (invariant 5): exit 9, the
+    driver's refusal unchanged, as UC-2's verbs give it (#1816)."""
+    role = _ROLE[target["type"]]
+    config = _config(target, role=role)
+    session = RoleSession(refusal)
+
+    with pytest.raises(DriverError) as caught:
+        cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
+
+    assert caught.value is refusal
+    assert caught.value.exit_code == ExitCode.CONFIG_INVALID
+    assert session.asked == [role]
+
+
+@pytest.mark.parametrize("target", [MYSQL, MARIADB], ids=["mysql", "mariadb"])
+def test_a_role_on_mysql_and_mariadb_plans_on(target: dict[str, Any]) -> None:
+    role = _ROLE[target["type"]]
+    config = _config(target, role=role)
+    session = RoleSession()
+
+    cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
+
+    assert session.asked == [role]
+
+
+#: A `role:` entry's role on each product: a MySQL role names its host.
+_ROLE = {"mysql": "acme_all_role@%", "mariadb": "acme_all_role"}

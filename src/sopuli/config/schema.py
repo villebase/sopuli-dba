@@ -31,7 +31,7 @@ the intended division.
 
 Regenerate the committed artefact with::
 
-    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.10.schema.json
+    python -m sopuli.config.schema > docs/schemas/sopuli-config-5.11.schema.json
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ from sopuli.config import (
 #: `01-configuration.md` §9b says when it changes. What each shape accepts and
 #: refuses, and why, is in the function that builds it: its docstring or its
 #: ``description``.
-SCHEMA_VERSION = "5.10"
+SCHEMA_VERSION = "5.11"
 
 SCHEMA_FILENAME = f"sopuli-config-{SCHEMA_VERSION}.schema.json"
 
@@ -1143,6 +1143,7 @@ def _personal_account() -> Schema:
             "roles_exact": _ROLES_EXACT,
             "oracle": _ref("personal_oracle_options"),
             "mariadb": _ref("mariadb_options"),
+            "mssql": _ref("mssql_options"),
         },
         description=(
             "Accounts belonging to people, which a DBA resets and hands over (UC-2). "
@@ -1582,18 +1583,22 @@ def _mssql_options() -> Schema:
             "check_policy": {
                 **BOOLEAN,
                 "description": (
-                    "`CHECK_POLICY` for a login `user apply` creates. By default on. Added in 5.10."
+                    "`CHECK_POLICY` for a login `user apply` creates or finds. By default "
+                    "on. Added in 5.10."
                 ),
             },
             "check_expiration": {
                 **BOOLEAN,
                 "description": (
-                    "`CHECK_EXPIRATION` for a login `user apply` creates. By default "
-                    "off; on only with `check_policy` on. Added in 5.10."
+                    "`CHECK_EXPIRATION` for a login `user apply` creates or finds. By "
+                    "default off; on only with `check_policy` on. Added in 5.10."
                 ),
             },
         },
-        description="What `user apply` gives a SQL Server login. Added in 5.10.",
+        description=(
+            "What `user apply` gives a SQL Server login. Added in 5.10 on an application "
+            "entry, and in 5.11 on a personal account entry."
+        ),
     )
 
 

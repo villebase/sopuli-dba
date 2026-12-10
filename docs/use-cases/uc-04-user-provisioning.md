@@ -207,8 +207,9 @@ each admitted account off the profile that admits it, and so out of the
 declared set. So the loader refuses, exit 9, an entry whose `profile:` differs
 from its policy's `account.profile`, where the entry is a `user apply` entry.
 A `user apply` entry is an entry that declares non-empty `roles`, any Oracle
-creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`), or
-`mariadb.plugin`, which only an entry that names its accounts may set. An
+creation attribute (`default_tablespace`, `temporary_tablespace`, `quota`),
+`mariadb.plugin`, which only an entry that names its accounts may set, or any
+key of the `mssql:` block (§7.5). An
 entry with none of these is not one: `user apply` neither grants roles to its
 accounts nor assigns them a profile, so the check leaves it alone and a UC-2
 config that loads today keeps loading. The policy is the entry's `policy:`, or
@@ -217,7 +218,10 @@ profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as
 optional keys, a minor bump. Schema 5.7 has `roles`, `roles_exact` and Oracle's
-three attributes. `../design/01-configuration.md` §3 has the key reference.
+three attributes. Schema 5.11 has the `mssql:` block on a personal entry. It
+loads on no target yet: on another product's target it is refused as on an
+application entry, and on a SQL Server target until `user apply` is built
+there for personal accounts (open: #1795). `../design/01-configuration.md` §3 has the key reference.
 
 ---
 

@@ -53,6 +53,7 @@ from sopuli.driver.mysql import grants as grants_module
 from sopuli.driver.mysql import password as password_module
 from sopuli.driver.mysql import privilege_survey as privilege_module
 from sopuli.driver.mysql import survey as survey_module
+from sopuli.driver.mysql.admin import RUN_AS_GRANT_HINT
 from sopuli.driver.mysql.errors import UNKNOWN_SYSTEM_VARIABLE, from_error
 from sopuli.driver.mysql.limits import LIMIT
 from sopuli.driver.mysql.privileges import audit as privilege_audit
@@ -140,14 +141,6 @@ MISSING_GRANT_HINT = (
     "needs to read an account and the privileges guardrail 9 checks. "
     "`sopuli doctor --check-privileges` lists the missing ones, and the statements "
     "that grant them"
-)
-
-#: `user apply` reads as the run-as account (UC-4 §7.3), which then needs the
-#: reads 02-mysql-privileges.md §9 lists.
-RUN_AS_GRANT_HINT = (
-    "user apply reads mysql.user, mysql.role_edges, mysql.default_roles and the "
-    "grant tables as the run-as account, which lacks SELECT on one of them. "
-    "02-mysql-privileges.md section 9 lists the grants it needs"
 )
 
 #: The hints a role statement of `user apply` gets in place of the shared

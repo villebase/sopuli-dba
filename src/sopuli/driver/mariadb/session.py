@@ -62,7 +62,7 @@ from sopuli.driver.mariadb import password as password_module
 from sopuli.driver.mariadb import privilege_survey as privilege_module
 from sopuli.driver.mariadb import survey as survey_module
 from sopuli.driver.mariadb.account_state import AccountStates
-from sopuli.driver.mariadb.admin import PUBLIC
+from sopuli.driver.mariadb.admin import PUBLIC, RUN_AS_GRANT_HINT
 from sopuli.driver.mariadb.errors import from_error
 from sopuli.driver.mariadb.global_privileges import GlobalPrivileges
 from sopuli.driver.mariadb.limits import LIMIT
@@ -143,12 +143,6 @@ def _rollover_caveat(plugin: str) -> str | None:
 #: The hint for a `profile:` rule on a MariaDB server, the registry's, so
 #: `account list`'s refusal with no connection says the same (#1598).
 NO_PROFILES = no_profiles_hint("mariadb")
-
-RUN_AS_GRANT_HINT = (
-    "user apply reads the mysql.user view (with its default_role column), "
-    "mysql.roles_mapping and the grant tables as the run-as account, which lacks "
-    "SELECT on one of them. 02-mariadb-privileges.md section 1 says what it needs"
-)
 
 #: The hints a role statement of `user apply` gets in place of the shared
 #: ones, which other commands meet too (``19_user_apply_probe.py``, UA3, UA4,

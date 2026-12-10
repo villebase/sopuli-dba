@@ -234,7 +234,10 @@ from sopuli.driver.clusters import (
     scope_and_claim,
 )
 from sopuli.driver.grants import PrivilegeSurvey, PrivilegeViewState
+from sopuli.driver.mariadb.admin import RUN_AS_GRANT_HINT as MARIADB_RUN_AS_GRANT_HINT
 from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
+from sopuli.driver.mysql.admin import RUN_AS_GRANT_HINT as MYSQL_RUN_AS_GRANT_HINT
+from sopuli.driver.mysql_family.errors import COLUMN_ACCESS_DENIED, TABLE_ACCESS_DENIED
 from sopuli.driver.oracle.wallet import survey as wallet_survey
 from sopuli.driver.protocol import (
     ACCOUNT_LOCK_STATE,
@@ -7765,6 +7768,16 @@ def _plan_user_apply(
 #: :data:`EVERY_ACCOUNT_ROLE_TYPES`, MySQL and MariaDB (#1816) as SQL Server.
 USER_APPLY_ROLE_QUESTION_TYPES = EVERY_ACCOUNT_ROLE_TYPES
 
+#: The codes of a read MySQL or MariaDB refuses for want of SELECT.
+_REFUSED_READ = frozenset({str(TABLE_ACCESS_DENIED), str(COLUMN_ACCESS_DENIED)})
+
+#: What the run-as account needs where its read of the role tables is
+#: refused, by product: the driver's own hint names the tool account's.
+_RUN_AS_REFUSED_READ_HINTS = {
+    MYSQL: MYSQL_RUN_AS_GRANT_HINT,
+    MARIADB: MARIADB_RUN_AS_GRANT_HINT,
+}
+
 #: Why `user apply` cannot read a SQL Server `role:` entry: it connects as
 #: the run-as login, not the tool login the driver's hint names.
 _RUN_AS_ROLE_LOOKUP = (
@@ -7806,7 +7819,8 @@ def _refuse_role_rules_for_user_apply(session: Any, config: Config, target: Expa
     and on SQL Server ``public``. On SQL Server a run-as login that cannot
     read the server roles is refused too, exit 5: every login would otherwise
     read as holding no user-defined server role, and no `role:` entry would
-    admit it (invariant 4).
+    admit it (invariant 4). On MySQL and MariaDB a read the server refuses
+    keeps its error, with a hint that names the run-as account's grants.
     """
     if target.target.type not in USER_APPLY_ROLE_QUESTION_TYPES:
         return
@@ -7818,6 +7832,13 @@ def _refuse_role_rules_for_user_apply(session: Any, config: Config, target: Expa
         except UnsupportedCapabilityError as error:
             if target.target.type == MSSQL:
                 error.hint = _run_as_role_lookup_hint(error)
+            raise
+        except DriverError as error:
+            # The driver's hint names the tool account's grants; the read
+            # here is the run-as account's.
+            hint = _RUN_AS_REFUSED_READ_HINTS.get(target.target.type)
+            if hint is not None and error.code in _REFUSED_READ:
+                error.hint = hint
             raise
 
 

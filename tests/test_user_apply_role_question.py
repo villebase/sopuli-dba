@@ -1,7 +1,8 @@
 """`user apply` asks each `role:` entry's question before it plans a target,
-as UC-2's verbs do (UC-4 §3). Tier 0.
+as UC-2's verbs do (UC-4 §7.3 to §7.5). Tier 0.
 
-On MySQL and MariaDB a role every account holds is refused, exit 9 (#1816).
+On MySQL and MariaDB a role every account holds is refused, exit 9, and a
+refused read names the run-as account's grants (#1816).
 On SQL Server a run-as login without VIEW ANY DEFINITION sees no
 user-defined server role, so every login would read as holding none and a
 `role:` entry would admit nobody: the plan refuses the target instead, exit
@@ -21,8 +22,10 @@ import pytest
 
 from sopuli import cli
 from sopuli.config.loading import build_config
+from sopuli.driver.mariadb.admin import RUN_AS_GRANT_HINT as MARIADB_RUN_AS_GRANT_HINT
 from sopuli.driver.mariadb.roles import PublicRoleError
 from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
+from sopuli.driver.mysql.admin import RUN_AS_GRANT_HINT as MYSQL_RUN_AS_GRANT_HINT
 from sopuli.driver.mysql.roles import MandatoryRoleError
 from sopuli.driver.protocol import DriverError, UnsupportedCapabilityError
 from sopuli.exit_codes import ExitCode
@@ -216,6 +219,43 @@ def test_a_role_on_mysql_and_mariadb_plans_on(target: dict[str, Any]) -> None:
     cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
 
     assert session.asked == [role]
+
+
+@pytest.mark.parametrize(
+    ("target", "hint"),
+    [(MYSQL, MYSQL_RUN_AS_GRANT_HINT), (MARIADB, MARIADB_RUN_AS_GRANT_HINT)],
+    ids=["mysql", "mariadb"],
+)
+@pytest.mark.parametrize("code", ["1142", "1143"])
+def test_a_refused_read_names_the_run_as_accounts_grants(
+    target: dict[str, Any], hint: str, code: str
+) -> None:
+    """The read is the run-as account's, so the hint names its grants, not
+    the tool account's that the driver's own hint names."""
+    config = _config(target, role=_ROLE[target["type"]])
+    refused = DriverError("SELECT command denied", code=code)
+    refused.hint = "the tool account lacks a grant of section 2.1"
+    session = RoleSession(refused)
+
+    with pytest.raises(DriverError) as caught:
+        cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
+
+    assert caught.value is refused
+    assert caught.value.hint == hint
+    assert "run-as account" in hint
+
+
+@pytest.mark.parametrize("target", [MYSQL, MARIADB], ids=["mysql", "mariadb"])
+def test_another_error_keeps_the_drivers_hint(target: dict[str, Any]) -> None:
+    config = _config(target, role=_ROLE[target["type"]])
+    lost = DriverError("2013 (HY000): Lost connection", code="2013")
+    lost.hint = "the driver's own"
+    session = RoleSession(lost)
+
+    with pytest.raises(DriverError):
+        cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
+
+    assert lost.hint == "the driver's own"
 
 
 #: A `role:` entry's role on each product: a MySQL role names its host.

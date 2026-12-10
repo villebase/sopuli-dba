@@ -1720,8 +1720,7 @@ PostgreSQL, for application accounts (#1763) and personal accounts (#1764),
 on MySQL, for application accounts (#1776) and personal accounts
 (#1777), on MariaDB, for application accounts (#1788) and personal
 accounts (#1789), and on SQL Server, for application accounts (#1794) and
-personal accounts (#1795)**. On SQL Server, `user apply` does not yet hold the
-flags UC-2's record keeps for a login (open: #1795).
+personal accounts (#1795)**.
 
 UC-4 answers what UC-1 left to it. `creds apply` still creates no account
 (Q8); `user apply` does, as the run-as account, never as the service account.

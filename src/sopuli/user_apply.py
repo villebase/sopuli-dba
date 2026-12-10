@@ -455,10 +455,19 @@ def plan_personal(
     target_type: str,
     *,
     declared: frozenset[str] = frozenset(),
+    flags_held: Callable[[PersonalCandidate], bool] | None = None,
 ) -> tuple[AccountPlan, list[str]]:
     """Read and plan one personal account, and name what refuses the run.
     ``declared`` is every account the config declares on the target
     (:func:`declared_on`).
+
+    ``flags_held`` says whether UC-2's reset record holds an existing
+    login's policy flags: an unseen reset turned its policy off and could not
+    set the flags back, and the next reset sets them back itself. It is asked
+    only where the plan sets them and the login's ``CHECK_POLICY`` reads
+    off, as the reset uses the record only then, and before the plan-time
+    check, so a held step needs no right; the step becomes
+    ``POLICY_FLAGS_HELD`` (UC-4 §7.5).
 
     A missing account is created only where an entry names it (UC-4 §3); the
     policy it is drawn from must fit the target's byte limit, which is asked
@@ -551,6 +560,17 @@ def plan_personal(
         observed = observe(session, account, target_type, desired.databases)
     actions, findings = plan(desired, observed)
     refusal = _guardrails(session, account, target_type, frozenset({state.name}))
+    # A reset keeps the recorded flags only while the login's policy reads
+    # off: one that reads on stopped before its change, and the next reset
+    # reads the login again rather than the record.
+    if (
+        refusal is None
+        and sets_flags(actions)
+        and observed.check_policy is False
+        and flags_held is not None
+        and flags_held(candidate)
+    ):
+        actions, findings = hold_flags(actions, findings)
     planned = AccountPlan(binding, desired, True, actions, findings, refusal=refusal, personal=True)
     if refusal is not None:
         return planned, []
@@ -589,6 +609,7 @@ def plan_target(
     declared: frozenset[str],
     personal: Sequence[PersonalCandidate] = (),
     flags_held: Callable[[Binding], bool] | None = None,
+    personal_flags_held: Callable[[PersonalCandidate], bool] | None = None,
 ) -> TargetPlan:
     """Read and plan every account on one target, and name what refuses the run.
 
@@ -604,6 +625,8 @@ def plan_target(
     needs no right. Where it does, the step becomes ``POLICY_FLAGS_HELD``: a
     password change in progress turned the policy off and sets the recorded
     flags back itself, and a later run compares them again (UC-4 §7.5).
+    ``personal_flags_held`` asks the same of UC-2's reset record of a
+    personal login.
     """
     accounts: list[AccountPlan] = []
     on_target = declared_on(config, target)
@@ -649,7 +672,14 @@ def plan_target(
             )
         ]
     for candidate in personal:
-        planned, found = plan_personal(session, config, candidate, target_type, declared=on_target)
+        planned, found = plan_personal(
+            session,
+            config,
+            candidate,
+            target_type,
+            declared=on_target,
+            flags_held=personal_flags_held,
+        )
         accounts.append(planned)
         problems += found
     return TargetPlan(target, tuple(accounts), tuple(problems))

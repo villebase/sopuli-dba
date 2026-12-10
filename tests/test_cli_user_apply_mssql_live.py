@@ -29,8 +29,10 @@ from click.testing import CliRunner, Result
 
 from conftest import WriteConfig
 from sopuli.cli import cli
+from sopuli.config.model import ResetRecords
 from sopuli.config.targets import ADMIN_PASSWORD_ENV
 from sopuli.exit_codes import ExitCode
+from sopuli.reset_record import record_path
 
 pytest.importorskip("pyodbc")
 
@@ -428,6 +430,67 @@ def test_user_apply_creates_a_personal_login_on_sql_server_live(
     again = loaded(second)
     assert [(one["state"], one["changed"]) for one in again["results"]] == [("IN_SYNC", False)]
     assert "hvs." not in second.output
+
+
+def _reset_record_flags(
+    vault_stack: Any, mount: str, account: str, record: dict[str, bool] | None
+) -> None:
+    """UC-2's reset record of ``account`` on mssql-dev with ``record`` as its
+    `policy_flags`, as an unseen reset leaves it when it cannot set the flags
+    back, or without them, as the next reset leaves it."""
+    path = record_path(
+        ResetRecords(vault="vault-dev", prefix="sopuli/personal-resets"),
+        target="mssql-dev",
+        account=account,
+        product="mssql",
+    )
+    url = f"/v1/{mount}/data/{path}"
+    headers = {"X-Vault-Token": vault_stack.token}
+    read = vault_stack.client.get(url, headers=headers)
+    read.raise_for_status()
+    data = read.json()["data"]["data"]
+    data.pop("policy_flags", None)
+    if record is not None:
+        data["policy_flags"] = record
+    vault_stack.client.post(url, headers=headers, json={"data": data}).raise_for_status()
+
+
+def test_a_personal_logins_flags_are_held_while_a_reset_records_them_live(
+    write_config: WriteConfig,
+    vault_stack: Any,
+    private_mount: str,
+    estate: Estate,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While UC-2's reset record keeps a login's flags, `user apply` leaves
+    them, the next reset's to set back; once the record drops them, one run
+    sets the declared flags and the next changes nothing (UC-4 §7.5)."""
+    path = configure_personal(write_config, estate, vault_stack, private_mount, monkeypatch, None)
+    created = sopuli(path, "user", "apply", "--account", estate.account)
+    assert created.exit_code == ExitCode.SUCCESS, created.output
+
+    estate.sql(f"ALTER LOGIN [{estate.account}] WITH CHECK_EXPIRATION = OFF, CHECK_POLICY = OFF")
+    _reset_record_flags(
+        vault_stack, private_mount, estate.account, {"check_policy": True, "check_expiration": True}
+    )
+    held = sopuli(path, "user", "apply", "--account", estate.account)
+    assert held.exit_code == ExitCode.SUCCESS, held.output
+    (row,) = loaded(held)["results"]
+    assert (row["changed"], row["actions"]) == (False, [])
+    assert row["provision_findings"] == [{"code": "POLICY_FLAGS_HELD", "subject": "policy_flags"}]
+    assert _flags(estate) == [(False, False)]
+
+    _reset_record_flags(vault_stack, private_mount, estate.account, None)
+    set_back = sopuli(path, "user", "apply", "--account", estate.account)
+    assert set_back.exit_code == ExitCode.SUCCESS, set_back.output
+    (row,) = loaded(set_back)["results"]
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    assert _flags(estate) == [(True, True)]
+
+    again = sopuli(path, "user", "apply", "--account", estate.account)
+    assert again.exit_code == ExitCode.SUCCESS, again.output
+    (row,) = loaded(again)["results"]
+    assert (row["state"], row["changed"], row["actions"]) == ("IN_SYNC", False, [])
 
 
 def test_a_role_rule_grants_its_roles_and_keeps_the_flags_on_sql_server_live(

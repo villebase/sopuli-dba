@@ -42,6 +42,7 @@ from sopuli.lock import (
     lock_path,
 )
 from sopuli.passwords import ByteLimit
+from sopuli.policy_flags import PolicyFlags
 from sopuli.provision import Desired, RoleGrantState
 from sopuli.reset_record import record_lock_key, record_path
 from sopuli.secrets import Secret
@@ -1555,6 +1556,95 @@ def test_a_named_sql_server_login_gets_the_entrys_flags(
     assert (row["state"], row["changed"]) == ("IN_SYNC", True)
     assert personal["events"] == ["attribute"]
     assert personal["backend"].delivered == []
+
+
+def _reset_left_the_policy_off(personal: Any, **record: Any) -> None:
+    """The login as an unseen reset left it, policy off, and UC-2's record of
+    it, as that reset wrote it (``02-mssql-privileges.md`` §6.3)."""
+    personal["session"].accounts[ACCOUNT.upper()] = _ms_login(
+        roles=(RoleGrantState("acme.ACME_READ_ROLE", True),), policy=False, expiration=False
+    )
+    personal["journal"].write(ms_record_at(), {"account": ACCOUNT, **record}, cas=None)
+
+
+def test_a_login_whose_flags_a_reset_recorded_is_held(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """UC-2's next reset sets the recorded flags back itself, so `user apply`
+    sets none under it, and reports POLICY_FLAGS_HELD (UC-4 §7.5)."""
+    _reset_left_the_policy_off(
+        personal,
+        target=TARGET,
+        policy_flags=PolicyFlags(check_policy=True, check_expiration=False).to_record(),
+    )
+
+    for args in (("--dry-run",), ()):
+        result = apply(write_config, "--account", ACCOUNT, *args, config=MSSQL)
+
+        assert result.exit_code == ExitCode.SUCCESS, result.output
+        (row,) = rows(result)
+        assert row["provision_findings"] == [
+            {"code": "POLICY_FLAGS_HELD", "subject": "policy_flags"}
+        ]
+        assert row["changed"] is False
+    assert personal["events"] == []
+    # Read, never written.
+    assert personal["journal"].read(ms_record_at()).data["policy_flags"] == {
+        "check_policy": True,
+        "check_expiration": False,
+    }
+
+
+def test_recorded_flags_on_a_login_whose_policy_reads_on_hold_nothing(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A reset that recorded the flags and stopped before its change left the
+    policy on, and the next reset reads the login rather than the record, so
+    the run compares the flags as usual."""
+    _reset_left_the_policy_off(
+        personal,
+        target=TARGET,
+        policy_flags=PolicyFlags(check_policy=True, check_expiration=False).to_record(),
+    )
+    personal["session"].accounts[ACCOUNT.upper()] = _ms_login(
+        roles=(RoleGrantState("acme.ACME_READ_ROLE", True),), policy=True, expiration=False
+    )
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert "provision_findings" not in row
+    assert personal["events"] == ["attribute"]
+
+
+def test_a_reset_record_with_no_flags_holds_nothing(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A reset that set the flags back keeps none in its record, so the run
+    compares them as usual."""
+    _reset_left_the_policy_off(personal, target=TARGET)
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert "provision_findings" not in row
+    assert personal["events"] == ["attribute"]
+
+
+def test_a_reset_record_of_the_wrong_shape_refuses_the_run(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """It may be the only copy of the login's flags, so nothing is guessed:
+    the run is refused, exit 1, and nothing changes."""
+    _reset_left_the_policy_off(personal, target=TARGET, policy_flags={"check_policy": "yes"})
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    assert json.loads(result.stdout)["exit_code"] == ExitCode.FAILURE, result.output
+    assert "policy flags" in message(result)
+    assert personal["events"] == []
 
 
 def test_a_role_rule_grants_its_roles_and_leaves_the_flags_alone(

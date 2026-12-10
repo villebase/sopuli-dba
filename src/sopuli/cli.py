@@ -7734,6 +7734,8 @@ def _plan_user_apply(
         if one.session is None:
             continue
         name = one.target.name
+        if any(candidate.target == name for candidate in personal):
+            _refuse_role_rules_for_user_apply(one.session, config, one.target)
         plans[name] = user_apply.plan_target(
             one.session,
             config,
@@ -7756,6 +7758,42 @@ def _plan_user_apply(
             if refusal is not None:
                 raise refusal
     return plans
+
+
+#: Where `user apply` asks each `role:` rule's question before it plans a
+#: personal account, as UC-2's verbs do: the products of
+#: :data:`EVERY_ACCOUNT_ROLE_TYPES` whose `user apply` asks it.
+#: TODO(#1816): MySQL and MariaDB do not yet.
+USER_APPLY_ROLE_QUESTION_TYPES = EVERY_ACCOUNT_ROLE_TYPES & frozenset({MSSQL})
+
+#: Why `user apply` cannot read a SQL Server `role:` rule: it connects as the
+#: run-as login, not the tool login the driver's hint names.
+_RUN_AS_ROLE_LOOKUP_HINT = (
+    "a personal_accounts: rule's role: names a server role, and the run-as login cannot "
+    "see every server role and which roles each role holds, so the logins the rule "
+    "admits cannot be told: GRANT VIEW ANY DEFINITION to the run-as login "
+    "(02-mssql-privileges.md section 2.2)"
+)
+
+
+def _refuse_role_rules_for_user_apply(session: Any, config: Config, target: ExpandedTarget) -> None:
+    """Ask each `role:` rule's question before a personal account is planned
+    on ``target``, as UC-2's verbs ask it (:func:`_refuse_mandatory_roles`),
+    where the product is in :data:`USER_APPLY_ROLE_QUESTION_TYPES`.
+
+    On SQL Server ``public``, which every login holds, is refused, exit 9,
+    and a run-as login that cannot read the server roles is refused, exit 5:
+    every login would otherwise read as holding no user-defined server role,
+    and no `role:` rule would admit it (invariant 4).
+    """
+    if target.target.type not in USER_APPLY_ROLE_QUESTION_TYPES:
+        return
+    try:
+        _refuse_mandatory_roles(session, config, target)
+    except UnsupportedCapabilityError as error:
+        if target.target.type == MSSQL:
+            error.hint = _RUN_AS_ROLE_LOOKUP_HINT
+        raise
 
 
 def _policy_flags_held(

@@ -757,7 +757,10 @@ time, exit 5, where the server has an account, at any host, whose user part
 differs from the declared one only in case, and the message names that
 account. So no second account a DBA reads as the same name is made. A
 mandatory role cannot be declared: it is refused at plan time, exit 9, as for
-a `role:` rule (#1225).
+a `role:` rule (#1225). Before it plans a target, the run asks each `role:`
+entry it acts on there UC-2's question, as UC-2's verbs do, on every run: a
+`role:` that names a mandatory role, or a role one holds, would admit every
+account, and is refused, exit 9 (#1816).
 
 **An account that other accounts hold.** A role is an account, so a declared
 account may appear as a role in `mysql.role_edges`. Each account that holds it
@@ -854,7 +857,10 @@ refused by the absent `profile_management` capability, exit 5.
 **Roles.** A MariaDB role has no host, so `roles:` names a role alone, as a
 `role:` rule does (#1272). A role name with `@` is refused when the file
 loads, exit 9. A role that `PUBLIC` reaches cannot be declared: every account
-already holds it, and it is refused, exit 9, as for a `role:` rule.
+already holds it, and it is refused, exit 9, as for a `role:` rule. Before it
+plans a target, the run asks each `role:` entry it acts on there UC-2's
+question, as UC-2's verbs do, on every run: a `role:` that names a role
+`PUBLIC` reaches would admit every account, and is refused, exit 9 (#1816).
 
 **Names and case.** MariaDB compares a user's and a role's name exactly, and
 the host part without case. The tool matches as on MySQL (§7.3). The

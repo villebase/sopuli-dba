@@ -46,6 +46,15 @@ from sopuli.driver.mysql_family.accounts import Principal, text
 from sopuli.driver.mysql_family.grant_tables import follow, object_grants
 from sopuli.driver.protocol import Cursor
 
+#: `user apply` reads as the run-as account (UC-4 §7.4), which then needs the
+#: reads 02-mariadb-privileges.md lists. Here, not in the session module, so
+#: the CLI names it without importing ``pymysql``.
+RUN_AS_GRANT_HINT = (
+    "user apply reads the mysql.user view (with its default_role column), "
+    "mysql.roles_mapping and the grant tables as the run-as account, which lacks "
+    "SELECT on one of them. 02-mariadb-privileges.md section 1 says what it needs"
+)
+
 #: Each ``*_priv`` column of the ``mysql.user`` view, the same 30 on 10.11.19,
 #: 11.4.13, 11.8.9 and 12.3.3 (``02-mariadb-privileges.md`` §2.1). §2.1 grants
 #: the tool account ``SELECT`` on exactly these, so they are named, not ``*``.

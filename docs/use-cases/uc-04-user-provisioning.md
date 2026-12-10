@@ -218,9 +218,10 @@ profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as
 optional keys, a minor bump. Schema 5.7 has `roles`, `roles_exact` and Oracle's
-three attributes. Schema 5.11 has the `mssql:` block on a personal entry,
-refused on a SQL Server target until `user apply` is built there for personal
-accounts (open: #1795). `../design/01-configuration.md` §3 has the key reference.
+three attributes. Schema 5.11 has the `mssql:` block on a personal entry. It
+loads on no target yet: on another product's target it is refused as on an
+application entry, and on a SQL Server target until `user apply` is built
+there for personal accounts (open: #1795). `../design/01-configuration.md` §3 has the key reference.
 
 ---
 

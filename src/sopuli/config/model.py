@@ -93,7 +93,8 @@ class MariadbOptions:
 
 @dataclass(frozen=True)
 class MssqlOptions:
-    """``mssql:`` on an application entry (UC-4 §7.5, #1790).
+    """``mssql:`` on an application entry or a `personal_accounts:` entry
+    (UC-4 §7.5, #1790).
 
     ``databases`` are where `user apply` gives the login a database user, in
     the config's order; the first is the login's default database. Each

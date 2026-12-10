@@ -7005,7 +7005,8 @@ def user_apply_command(
     `mssql.databases` lists, the first its default. Each role is a database
     role, granted in each of those databases. An existing login's flags are
     set to the declared ones, except while `MUST_CHANGE` is pending or a
-    `creds apply` has recorded them in the vault, which the run reports. A
+    `creds apply` or an unseen reset has recorded them in the vault, which
+    the run reports. A
     personal entry declared by `role:` gets roles only, and leaves the flags
     of the logins it admits alone.
 
@@ -7735,6 +7736,8 @@ def _plan_user_apply(
     plans: dict[str, user_apply.TargetPlan] = {}
     # The documents the flags' hold read, each once, whole.
     read: dict[LockKey, Any] = {}
+    # UC-2's reset records the personal hold read, each once, by path.
+    records: dict[str, Any] = {}
     for one in connections:
         if one.session is None:
             continue
@@ -7749,6 +7752,9 @@ def _plan_user_apply(
             declared=declared,
             personal=[one for one in personal if one.target == name],
             flags_held=lambda binding: _policy_flags_held(binding, config, run, read),
+            personal_flags_held=lambda candidate: _reset_flags_held(
+                candidate, config, run, records
+            ),
         )
     user_apply.refuse_problems(list(plans.values()))
     for one in connections:
@@ -7841,6 +7847,44 @@ def _refuse_role_rules_for_user_apply(session: Any, config: Config, target: Expa
             if hint is not None and error.code in _REFUSED_READ:
                 error.hint = hint
             raise
+
+
+def _reset_flags_held(
+    candidate: user_apply.PersonalCandidate,
+    config: Config,
+    run: Invocation,
+    records: dict[str, Any],
+) -> bool:
+    """Whether UC-2's reset record of a personal SQL Server login holds its
+    policy flags (UC-4 §7.5): an unseen reset turned the policy off and could
+    not set the flags back, and the next reset sets them back itself, from
+    the record.
+
+    Asked as :func:`_policy_flags_held` is: during the plan, only for a login
+    whose plan sets the flags, `--dry-run` included. Each record is read once
+    for the run, into ``records``, never written, and nothing is locked.
+    With no `reset_records:` block there is no record. A store that cannot be
+    read refuses the run, and a record of the wrong shape refuses it, exit 1
+    (:class:`~sopuli.policy_flags.PolicyFlagsUnreadableError`): it may be the
+    only copy of the login's flags.
+    """
+    account = candidate.account
+    (target,) = (one for one in config.expanded_targets if one.name == candidate.target)
+    path = _record_paths(config, account, [target]).get(target.name)
+    if path is None:
+        return False
+    if path not in records:
+        journal = _reset_journal(run, config)
+        if journal is None:
+            raise InternalFaultError(
+                f'target "{target.name}": the reset record of {account} cannot be read, '
+                "and the run has no store for it",
+                hint="this is a fault in sopuli: a `reset_records:` block opened no store",
+            )
+        stored = journal.read(path)
+        records[path] = stored.data if stored is not None else None
+    flags = reset_record.recorded_flags(records[path], target=target.name, path=path)
+    return flags is not None
 
 
 def _policy_flags_held(

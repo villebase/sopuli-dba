@@ -51,7 +51,7 @@ Findings:
   the plan leaves them (UC-4 §7.5, #1790 Q2). Its subject is
   ``policy_flags``;
 * ``POLICY_FLAGS_HELD``: on SQL Server, the same, while the vault holds UC-1's
-  record of the login's flags: a password change in progress set them, and
+  or UC-2's record of the login's flags: a password change in progress set them, and
   sets them back. The planner never returns it: the command reads the vault
   after the plan and puts it in place of the ``policy_flags`` step
   (:func:`hold_flags`).
@@ -356,9 +356,10 @@ def hold_flags(
     actions: tuple[Action, ...], findings: tuple[Finding, ...]
 ) -> tuple[tuple[Action, ...], tuple[Finding, ...]]:
     """The plan with its ``policy_flags`` step replaced by
-    ``POLICY_FLAGS_HELD``, for a login whose flags UC-1 has recorded in the
-    vault while a password change is in progress. That change sets them back
-    when it ends, and a step here would set them under it (UC-4 §7.5)."""
+    ``POLICY_FLAGS_HELD``, for a login whose flags UC-1 or UC-2 has recorded
+    in the vault while a password change is in progress. That change sets
+    them back when it ends, and a step here would set them under it (UC-4
+    §7.5)."""
     if not sets_flags(actions):
         return actions, findings
     kept = tuple(action for action in actions if not _is_flags(action))

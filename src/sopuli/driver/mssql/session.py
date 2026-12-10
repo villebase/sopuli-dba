@@ -1122,8 +1122,8 @@ class MssqlSession(StatementRunning, ClosesConnection):
         LOG.debug("%s: created the login %s", self.target.name, account)
 
     def apply_action(self, account: str, action: Action, desired: Desired) -> bool:
-        """Run one planned ``create_user``, ``grant`` or ``revoke``; ``True``
-        if a statement went.
+        """Run one planned ``create_user``, ``grant``, ``revoke`` or
+        ``policy_flags`` attribute; ``True`` if a statement went.
 
         The step is read from the server again
         (:func:`~sopuli.driver.mssql.provisioning.step`), since its answer to
@@ -1133,18 +1133,29 @@ class MssqlSession(StatementRunning, ClosesConnection):
         database, and each step sends its own ``USE``, so a return that fails
         after the step's statement is logged, and the step still reports
         ``True``: the session commits each statement, and the change is made.
-        ``desired`` is not read: a login has no default-role step, and its
-        flags are #1794's ``attribute`` step.
+        The ``policy_flags`` step changes the login itself, so it sends its
+        ``ALTER LOGIN`` with no ``USE``; ``desired`` holds the flags it sets.
         """
-        del desired
         require_read_write(
-            self.scope(), target=self.target.name, hint="a database user or role is a write"
+            self.scope(),
+            target=self.target.name,
+            hint="a login's flags, a database user and a role membership are writes",
         )
         planned = self._changed_since_read(
-            lambda cursor: provisioning.step(cursor, account, action)
+            lambda cursor: provisioning.step(cursor, account, action, desired)
         )
         if planned is None:
             return False
+        if planned.database is None:
+            with self._cursor() as cursor:
+                try:
+                    cursor.execute(planned.statement)
+                except pyodbc.Error as error:
+                    failure = from_error(error).as_error()
+                    _hint_user_apply(failure)
+                    raise failure from None
+            LOG.debug("%s: %s", self.target.name, planned.statement)
+            return True
         with self._cursor() as cursor:
             try:
                 cursor.execute("SELECT DB_NAME()")
@@ -1186,7 +1197,7 @@ class MssqlSession(StatementRunning, ClosesConnection):
         except provisioning.ChangedSinceReadError as changed:
             raise DriverError(
                 f'target "{self.target.name}": {changed}',
-                hint="it changed after the plan read it; run `user apply` again",
+                hint=changed.hint or "it changed after the plan read it; run `user apply` again",
             ) from None
 
     def resolve_profile(self, profile: str) -> NoReturn:

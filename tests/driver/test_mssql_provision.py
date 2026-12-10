@@ -4,6 +4,7 @@ scripted cursor.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -11,12 +12,16 @@ import pytest
 from sopuli.driver.mssql.provisioning import (
     ALTER_ANY_LOGIN,
     DATABASE,
+    FLAGS,
     HAS_ACCESS,
     LOGIN,
+    MUST_CHANGE_KEPT,
+    POLICY_FLAGS,
     SEES_LOGINS,
     ChangedSinceReadError,
     Database,
     Step,
+    alter_flags,
     alter_role_query,
     direct_query,
     fixed_query,
@@ -554,3 +559,99 @@ def test_a_grant_of_what_changed_since_the_plan_is_refused(
 def test_a_step_no_sql_server_statement_runs_is_a_fault() -> None:
     with pytest.raises(ValueError, match="no SQL Server statement"):
         _step(_login(), ActionKind.DEFAULT_ROLE, "roles")
+
+
+# ------------------------------------------------------------ policy flags ---
+
+
+def _flags(policy: int, expiration: int, must_change: int | None = 0) -> Answers:
+    return {(FLAGS, (SID,)): [(policy, expiration, must_change)]}
+
+
+def _declared(*, policy: bool = True, expiration: bool = False) -> Desired:
+    return replace(_desired(), check_policy=policy, check_expiration=expiration)
+
+
+def _flags_step(answers: Answers, desired: Desired | None) -> Step | None:
+    action = Action(ActionKind.ATTRIBUTE, POLICY_FLAGS, "on, off")
+    return step(_Cursor({**_login(), **answers}), "acme_app", action, desired)
+
+
+def test_a_login_is_observed_with_its_policy_flags() -> None:
+    observed = observe(_Cursor({**_login(), **_flags(1, 0, 1)}), "acme_app", ())
+    assert (observed.check_policy, observed.check_expiration, observed.must_change) == (
+        True,
+        False,
+        True,
+    )
+
+
+def test_a_login_that_is_not_a_sql_login_has_no_flags() -> None:
+    observed = observe(_Cursor(_login()), "acme_app", ())
+    assert (observed.check_policy, observed.check_expiration, observed.must_change) == (
+        None,
+        None,
+        False,
+    )
+
+
+def test_must_change_the_session_could_not_read_is_unknown() -> None:
+    """A ``NULL`` is neither pending nor not: the planner can tell the two."""
+    observed = observe(_Cursor({**_login(), **_flags(1, 1, None)}), "acme_app", ())
+    assert observed.must_change is None
+
+
+@pytest.mark.parametrize(
+    ("policy", "expiration", "statement"),
+    [
+        (True, False, "CHECK_POLICY = ON, CHECK_EXPIRATION = OFF"),
+        (True, True, "CHECK_POLICY = ON, CHECK_EXPIRATION = ON"),
+        (False, False, "CHECK_POLICY = OFF, CHECK_EXPIRATION = OFF"),
+    ],
+)
+def test_the_flags_step_sets_both_flags_on_the_login(
+    policy: bool, expiration: bool, statement: str
+) -> None:
+    found = _flags_step(
+        _flags(0, 0) if policy else _flags(1, 1), _declared(policy=policy, expiration=expiration)
+    )
+    assert found == Step(None, f"ALTER LOGIN [acme_app] WITH {statement}")
+
+
+def test_the_flags_step_sends_nothing_where_the_login_has_them_by_now() -> None:
+    assert _flags_step(_flags(1, 0), _declared()) is None
+
+
+def test_the_flags_step_is_refused_where_must_change_is_pending_by_now() -> None:
+    """A run again would be refused the same way, so the hint says why."""
+    with pytest.raises(ChangedSinceReadError, match="MUST_CHANGE is pending") as raised:
+        _flags_step(_flags(1, 1, 1), _declared())
+    assert raised.value.hint == MUST_CHANGE_KEPT
+
+
+def test_the_flags_step_is_refused_where_must_change_could_not_be_read() -> None:
+    with pytest.raises(ChangedSinceReadError, match="could not be read") as raised:
+        _flags_step(_flags(1, 1, None), _declared())
+    assert "ALTER ANY LOGIN" in (raised.value.hint or "")
+
+
+def test_a_race_keeps_the_advice_to_run_again() -> None:
+    """A login that is no longer a SQL login is planned anew by a new run."""
+    with pytest.raises(ChangedSinceReadError) as raised:
+        _flags_step({}, _declared())
+    assert raised.value.hint is None
+
+
+def test_the_flags_step_is_refused_for_a_login_that_is_not_a_sql_login() -> None:
+    with pytest.raises(ChangedSinceReadError, match="not a SQL login"):
+        _flags_step({}, _declared())
+
+
+def test_the_flags_step_needs_the_declared_flags() -> None:
+    with pytest.raises(ValueError, match="declared flags"):
+        _flags_step(_flags(0, 0), None)
+
+
+def test_expiration_without_the_policy_is_never_sent() -> None:
+    with pytest.raises(ValueError, match="needs CHECK_POLICY = ON"):
+        alter_flags("acme_app", check_policy=False, check_expiration=True)

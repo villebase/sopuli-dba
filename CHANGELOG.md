@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.97.0](https://github.com/villebase/sopuli-dba/compare/v0.96.0...v0.97.0) (2026-12-10)
+
+
+### Features
+
+* **config:** load a personal rule's mssql block, held until user apply ([#1795](https://github.com/villebase/sopuli-dba/issues/1795)) ([#1815](https://github.com/villebase/sopuli-dba/issues/1815)) ([078a7a0](https://github.com/villebase/sopuli-dba/commit/078a7a02ed84479dcb9ee9fbd438a31face2ed46))
+* **mssql:** create a login, its users and its roles for user apply ([#1793](https://github.com/villebase/sopuli-dba/issues/1793)) ([#1809](https://github.com/villebase/sopuli-dba/issues/1809)) ([663b355](https://github.com/villebase/sopuli-dba/commit/663b3552f1d291d7d7aeeafce7a0a576c1e0b095))
+* **mssql:** read and check a login for user apply ([#1793](https://github.com/villebase/sopuli-dba/issues/1793)) ([#1807](https://github.com/villebase/sopuli-dba/issues/1807)) ([16d34c5](https://github.com/villebase/sopuli-dba/commit/16d34c5a56ea39cd3d85d81a975d234e314cbd8e))
+* **mssql:** read and set a login's policy flags for user apply ([#1794](https://github.com/villebase/sopuli-dba/issues/1794)) ([#1811](https://github.com/villebase/sopuli-dba/issues/1811)) ([dd401f6](https://github.com/villebase/sopuli-dba/commit/dd401f6c6466c0c68c9312f2f87aadbe3df1abc9))
+* **provision:** compare a SQL Server login's policy flags ([#1794](https://github.com/villebase/sopuli-dba/issues/1794)) ([#1812](https://github.com/villebase/sopuli-dba/issues/1812)) ([1963026](https://github.com/villebase/sopuli-dba/commit/1963026023f04f0848c8ec532371d50fc9331d99))
+* **user:** ask a role: entry's question on MySQL and MariaDB ([#1816](https://github.com/villebase/sopuli-dba/issues/1816)) ([#1819](https://github.com/villebase/sopuli-dba/issues/1819)) ([f3ef8b1](https://github.com/villebase/sopuli-dba/commit/f3ef8b1c1cd7588f2bb896fcdb34381107bbc960))
+* **user:** hold a personal SQL Server login's flags UC-2's record keeps ([#1795](https://github.com/villebase/sopuli-dba/issues/1795)) ([#1821](https://github.com/villebase/sopuli-dba/issues/1821)) ([4dd7155](https://github.com/villebase/sopuli-dba/commit/4dd7155d925035820325220d4c8aeef9e37544b5))
+* **user:** run user apply on SQL Server for application accounts ([#1794](https://github.com/villebase/sopuli-dba/issues/1794)) ([#1810](https://github.com/villebase/sopuli-dba/issues/1810)) ([cd2cbbd](https://github.com/villebase/sopuli-dba/commit/cd2cbbd92a09efb88a60d4c5dc1e4a0af27cafd9))
+* **user:** run user apply on SQL Server for personal accounts ([#1795](https://github.com/villebase/sopuli-dba/issues/1795)) ([#1820](https://github.com/villebase/sopuli-dba/issues/1820)) ([61cdd99](https://github.com/villebase/sopuli-dba/commit/61cdd998d16e99bcbcf9ced3b3028f68495005b7))
+
+
+### Bug Fixes
+
+* **user:** ask each role: rule's question before a SQL Server personal plan ([#1795](https://github.com/villebase/sopuli-dba/issues/1795)) ([#1817](https://github.com/villebase/sopuli-dba/issues/1817)) ([ab0ddb6](https://github.com/villebase/sopuli-dba/commit/ab0ddb6face7fb99e32746c709171927684a6a27))
+
 ## [0.96.0](https://github.com/villebase/sopuli-dba/compare/v0.95.0...v0.96.0) (2026-12-09)
 
 

@@ -8,7 +8,10 @@ declared flags, gives it a user in each listed database and grants the role
 in each, `creds check` logs in with the vault's password, and a second
 `user apply` changes nothing (invariant 9). A run-as login without `VIEW
 DEFINITION` in a listed database is refused at plan time, exit 5, and
-nothing changes. Without a stack, it skips.
+nothing changes. A personal login (#1795) is delivered through a Vault
+wrapping token, created and recorded, and its owner logs in with the
+unwrapped password; a `role:` entry grants its roles to a login that holds
+the server role and leaves its flags alone. Without a stack, it skips.
 """
 
 from __future__ import annotations
@@ -315,3 +318,166 @@ def test_a_run_as_login_that_cannot_read_a_database_is_refused_on_sql_server_liv
     assert exit_of(result) == ExitCode.UNSUPPORTED_CAPABILITY, result.output
     assert f"database {estate.second}: the run-as login has no VIEW DEFINITION" in result.output
     assert estate.rows("SELECT name FROM sys.sql_logins WHERE name = ?", estate.account) == []
+
+
+#: A personal login, delivered through a Vault wrapping token and recorded as
+#: UC-2 records a reset (UC-4 §5.2, #1795), and a `role:` entry over a server
+#: role, which gets roles only (UC-4 §7.5).
+PERSONAL_CONFIG = (
+    CONFIG.split("applications:")[0]
+    + """personal_accounts:
+  - accounts: ['{account}']
+    roles: ['{role}']
+    mssql: {{ databases: [{first}, {second}], check_expiration: true }}
+  - role: {server_role}
+    roles: ['{role}']
+    mssql: {{ databases: [{first}] }}
+delivery:
+  method: vault_wrapped
+  vault_wrapped:
+    ttl: 15m
+reset_records:
+  vault: vault-dev
+  prefix: sopuli/personal-resets
+"""
+)
+
+
+def configure_personal(
+    write_config: WriteConfig,
+    estate: Estate,
+    vault_stack: Any,
+    mount: str,
+    monkeypatch: pytest.MonkeyPatch,
+    server_role: str | None,
+) -> Path:
+    """The personal config, without the `role:` entry where ``server_role``
+    is ``None``: with one, the run-as login needs VIEW ANY DEFINITION."""
+    monkeypatch.setenv("VAULT_TOKEN", vault_stack.token)
+    text = PERSONAL_CONFIG
+    if server_role is None:
+        start = text.index("  - role: {server_role}")
+        text = text[:start] + text[text.index("delivery:") :]
+    return write_config(
+        text.format(
+            run_as=estate.run_as,
+            run_as_env=RUN_AS_ENV,
+            addr=vault_stack.addr,
+            mount=mount,
+            dsn=estate.live.dsn,
+            tool=estate.live.tool_user,
+            account=estate.account,
+            role=estate.role,
+            first=estate.first,
+            second=estate.second,
+            server_role=server_role,
+        )
+    )
+
+
+def _token_in(text: str) -> str:
+    """The wrapping token out of what the operator was shown."""
+    found = [word for word in text.split() if word.startswith("hvs.")]
+    assert len(found) == 1, f"expected exactly one token in the output, got {found}"
+    return found[0]
+
+
+def test_user_apply_creates_a_personal_login_on_sql_server_live(
+    write_config: WriteConfig,
+    vault_stack: Any,
+    private_mount: str,
+    estate: Estate,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """UC-4 §5.2 on SQL Server: deliver, create, grant, record. The token
+    unwraps to the password, the owner logs in with it, the password is not
+    expired, and the role is the owner's in each listed database. A second
+    run draws nothing and changes nothing (invariant 9)."""
+    path = configure_personal(write_config, estate, vault_stack, private_mount, monkeypatch, None)
+
+    first = sopuli(path, "user", "apply", "--account", estate.account)
+
+    assert first.exit_code == ExitCode.SUCCESS, first.output
+    (row,) = loaded(first)["results"]
+    assert (row["state"], row["changed"], row["delivered"]) == ("CREATED", True, "vault_wrapped")
+    assert "hvs." not in first.stdout, "the token reached the document"
+    answer = vault_stack.client.post(
+        "/v1/sys/wrapping/unwrap", headers={"X-Vault-Token": _token_in(first.stderr)}, json={}
+    )
+    assert answer.status_code == 200, answer.text
+    password = answer.json()["data"]["password"]
+    assert password not in first.output
+    assert estate.rows(
+        "SELECT is_policy_checked, is_expiration_checked, "
+        "CAST(LOGINPROPERTY(name, 'IsMustChange') AS int) FROM sys.sql_logins WHERE name = ?",
+        estate.account,
+    ) == [(True, True, 0)]
+
+    owner = estate.live.connect_as(estate.account, password)
+    try:
+        cursor = owner.cursor()
+        for database in (estate.first, estate.second):
+            cursor.execute(f"USE [{database}]")
+            cursor.execute("SELECT IS_ROLEMEMBER(?)", estate.role)
+            assert cursor.fetchone()[0] == 1, database
+    finally:
+        owner.close()
+
+    second = sopuli(path, "user", "apply", "--account", estate.account)
+    assert second.exit_code == ExitCode.SUCCESS, second.output
+    again = loaded(second)
+    assert [(one["state"], one["changed"]) for one in again["results"]] == [("IN_SYNC", False)]
+    assert "hvs." not in second.output
+
+
+def test_a_role_rule_grants_its_roles_and_keeps_the_flags_on_sql_server_live(
+    write_config: WriteConfig,
+    vault_stack: Any,
+    private_mount: str,
+    estate: Estate,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A login that holds the entry's server role gets the entry's roles, and
+    keeps the flags a DBA set by hand (UC-4 §7.5, #1795)."""
+    server_role = f"{estate.role}_srv"
+    estate.sql(
+        f"CREATE LOGIN [{estate.account}] WITH PASSWORD = N'{RUN_AS_PASSWORD}', "
+        "CHECK_POLICY = ON, CHECK_EXPIRATION = ON",
+        f"CREATE SERVER ROLE [{server_role}]",
+        f"ALTER SERVER ROLE [{server_role}] ADD MEMBER [{estate.account}]",
+    )
+    estate.sql(
+        f"CREATE USER [{estate.account}] FOR LOGIN [{estate.account}]", database=estate.first
+    )
+    path = configure_personal(
+        write_config, estate, vault_stack, private_mount, monkeypatch, server_role
+    )
+    member = f"{estate.account}_m"
+    path.write_text(
+        path.read_text(encoding="utf-8").replace(f"['{estate.account}']", f"['{member}']"),
+        encoding="utf-8",
+    )
+    try:
+        # Without VIEW ANY DEFINITION the run-as login sees no user-defined
+        # server role, so the plan refuses rather than admit nobody.
+        blind = sopuli(path, "user", "apply", "--account", estate.account)
+        assert exit_of(blind) == ExitCode.UNSUPPORTED_CAPABILITY, blind.output
+        assert "GRANT VIEW ANY DEFINITION to the run-as login" in blind.output
+        assert _flags(estate) == [(True, True)]
+
+        estate.sql(f"GRANT VIEW ANY DEFINITION TO [{estate.run_as}]")
+        result = sopuli(path, "user", "apply", "--account", estate.account)
+
+        assert result.exit_code == ExitCode.SUCCESS, result.output
+        (row,) = loaded(result)["results"]
+        assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+        assert [(a["kind"], a["applied"]) for a in row["actions"]] == [("grant", True)]
+        assert "delivered" not in row
+        assert _flags(estate) == [(True, True)]
+    finally:
+        with contextlib.suppress(Exception):
+            estate.sql(
+                f"IF SUSER_ID(N'{estate.account}') IS NOT NULL DROP LOGIN [{estate.account}]"
+            )
+        with contextlib.suppress(Exception):
+            estate.sql(f"DROP SERVER ROLE [{server_role}]")

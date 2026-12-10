@@ -964,7 +964,7 @@ entry of its own (C4).
 | `oracle.quota` | the same | a mapping of tablespace to limit: `unlimited`, or digits with an optional `K`, `M`, `G` or `T`, such as `500M`. Case does not matter. A limit is text, so `100` is written `"100"` |
 | `mariadb.plugin` | an application entry, a `personal_accounts:` entry that names its `accounts:` | the authentication plugin of a MariaDB account `user apply` creates: `mysql_native_password` or `ed25519`. No default, so a MariaDB create without it is refused at plan time. On an entry declared by `role:` or `profile:`, which creates no account, it is refused when the file loads. An existing account's plugin is never changed (UC-4 §7.4). Added in config schema 5.8 for an application entry (#1788), and in 5.9 for a personal entry (#1789) |
 | `mssql.databases` | an application entry, a `personal_accounts:` entry | the databases where `user apply` gives a SQL Server login a user, and grants each declared role, in order; the first is the login's default database. Required where `roles` is set on a SQL Server target. A name with a `.` is refused, and so are a name that starts or ends with a space and a name listed twice by `upper()` (UC-4 §7.5). Added in config schema 5.10 for an application entry (#1794), and in 5.11 for a personal entry (#1795) |
-| `mssql.check_policy`, `mssql.check_expiration` | an application entry, a `personal_accounts:` entry | the policy flags of a login `user apply` creates, and that every run compares an existing login's flags with. Default policy on, expiration off; expiration on with the policy off is refused (UC-4 §7.5). Added in config schema 5.10 for an application entry (#1794), and in 5.11 for a personal entry (#1795) |
+| `mssql.check_policy`, `mssql.check_expiration` | an application entry, a `personal_accounts:` entry that names its `accounts:` | the policy flags of a login `user apply` creates, and that every run compares an existing login's flags with. Default policy on, expiration off; expiration on with the policy off is refused (UC-4 §7.5). Added in config schema 5.10 for an application entry (#1794), and in 5.11 for a personal entry (#1795) |
 
 `roles` may sit on a `personal_accounts:` entry that declares its accounts by
 `profile:` or `role:`. The `oracle:` block of a personal entry takes the three
@@ -975,14 +975,14 @@ The three attributes are refused when the file loads if the entry binds a target
 of another product, as `container_clause` is, and so are `mariadb.plugin` on a
 target that is not MariaDB and the `mssql:` block on a target that is not SQL
 Server. `roles` and `roles_exact` load on
-Oracle, PostgreSQL, MySQL and MariaDB targets, where `user apply` is built for
-both kinds of entry, and on SQL Server targets for an application entry. On MySQL a role is an account, so each role names its host, as
+Oracle, PostgreSQL, MySQL, MariaDB and SQL Server targets, where `user apply` is
+built for both kinds of entry. On MySQL a role is an account, so each role names its host, as
 `acme_read_role@%`, and a bare name is refused when the file loads, as a
 `role:` rule's is. A MariaDB role has no host, so it is named alone, and one
-written with an `@` is refused when the file loads (UC-4 §7.4). On a SQL
-Server target a personal entry's `roles`, `roles_exact` and `mssql:` block
-are refused when the file loads, because `user apply` is not built there for
-personal accounts yet (open: #1795). A product's keys load once its `user apply` is built. An override may not set
+written with an `@` is refused when the file loads (UC-4 §7.4). On an entry
+declared by `role:` or `profile:`, `mssql.check_policy` and
+`mssql.check_expiration` are refused when the file loads: the logins a
+predicate admits keep their flags (UC-4 §7.5). A product's keys load once its `user apply` is built. An override may not set
 `roles: []`, because the entry's `roles_exact` would then revoke every role.
 The inline form takes `roles` and `roles_exact` at the top level.
 `config validate` does not check that a role or a tablespace exists: `user apply`

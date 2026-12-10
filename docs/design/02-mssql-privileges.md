@@ -911,14 +911,14 @@ memberships there, as the run-as login, never as the tool login
 - **A `role:` entry.** For a personal account, `user apply` reads which
   server roles a login holds, to find the entry that admits it, as UC-2's
   verbs do (§6.3). Without `VIEW ANY DEFINITION` a login cannot see a
-  user-defined server role or its members (PA2), so a login would read as
-  holding none. Where a `role:` entry reaches the target, the run-as login
-  needs `VIEW ANY DEFINITION`, as the tool login does (§2.2); without it the
-  plan refuses the target, exit 5, as `role_lookup` missing, and names the
-  grant. A DENY of `VIEW ANY SECURITY DEFINITION` or `VIEW DEFINITION` to the
-  run-as login hides the roles too (§5); the hint then names the DENY to
-  revoke. `user apply` does not act on personal logins yet
-  (open: #1795).
+  user-defined server role or its members (PA2); `ALTER ANY LOGIN` does not
+  show them either, so a login would read as holding none. Where a `role:`
+  entry reaches the target, the run-as login needs `VIEW ANY DEFINITION`, as
+  the tool login does (§2.2); without it the plan refuses the target, exit 5,
+  as `role_lookup` missing, and names the grant
+  (`tests/test_cli_user_apply_mssql_live.py`, #1795, on 16.0.4325.4). A DENY
+  of `VIEW ANY SECURITY DEFINITION` or `VIEW DEFINITION` to the run-as login
+  hides the roles too (§5); the hint then names the DENY to revoke.
 
 These statements give a run-as login `acme_dba` the rights in a database
 `acme`, for user-defined roles:

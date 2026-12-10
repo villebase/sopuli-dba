@@ -705,21 +705,75 @@ def test_a_personal_rules_mssql_block_is_checked_as_an_application_entrys(
     assert at in refused(personal_mssql(mssql=block))
 
 
-@pytest.mark.parametrize(
-    "keys",
-    [
-        {"mssql": {"databases": ["acme"]}},
-        {"mssql": {"check_policy": False}},
-        {"roles": ["db_datareader"], "mssql": {"databases": ["acme"]}},
-    ],
-)
-def test_a_personal_rules_sql_server_keys_wait_for_user_apply(keys: dict[str, Any]) -> None:
-    """Personal accounts on SQL Server are not built yet (#1795)."""
-    message = refused(personal_mssql(**keys))
+def test_a_personal_rules_roles_and_mssql_block_load_on_a_sql_server_target() -> None:
+    config = build_config(
+        personal_mssql(
+            roles=["db_datareader"], mssql={"databases": ["acme"], "check_policy": False}
+        )
+    )
 
-    assert "a personal account rule sets" in message
-    assert "SQL Server target 'ms-dev'" in message
-    assert "MariaDB, MySQL, Oracle and PostgreSQL only" in message
+    rule = config.personal_accounts[0]
+    assert rule.roles == ("db_datareader",)
+    assert rule.mssql.databases == ("acme",)
+    assert rule.is_user_apply_entry
+
+
+def test_a_personal_rules_roles_without_databases_are_refused_on_sql_server() -> None:
+    message = refused(personal_mssql(roles=["db_datareader"]))
+
+    assert "personal_accounts[0].mssql.databases" in message
+    assert "lists no `mssql: databases`" in message
+
+
+def test_roles_and_databases_load_on_a_role_predicate_entry() -> None:
+    """A predicate entry gets roles, so it lists the databases that hold them."""
+    config = build_config(
+        document(
+            targets=[MSSQL_SERVER],
+            personal_accounts=[
+                {
+                    "role": "dev_hand_role",
+                    "roles": ["db_datareader"],
+                    "mssql": {"databases": ["acme"]},
+                }
+            ],
+        )
+    )
+
+    assert config.personal_accounts[0].mssql.databases == ("acme",)
+
+
+@pytest.mark.parametrize("flag", ["check_policy", "check_expiration"])
+@pytest.mark.parametrize("predicate", [{"role": "dev_hand_role"}, {"profile": "default"}])
+def test_the_flags_on_a_predicate_entry_are_refused(predicate: dict[str, str], flag: str) -> None:
+    """The logins a predicate admits keep their flags (UC-4 §7.5, #1795)."""
+    message = refused(
+        document(
+            targets=[MSSQL_SERVER],
+            personal_accounts=[{**predicate, "mssql": {"databases": ["acme"], flag: True}}],
+        )
+    )
+
+    assert f"personal_accounts[0].mssql.{flag}" in message
+    assert f"declared by `{next(iter(predicate))}:`" in message
+    assert "keep their policy flags" in message
+
+
+@pytest.mark.parametrize("predicate", [{"role": "dev_hand_role"}, {"profile": "default"}])
+def test_databases_without_roles_on_a_predicate_entry_are_refused(
+    predicate: dict[str, str],
+) -> None:
+    """A predicate entry's databases are where its roles are granted: with
+    none, they would only give every login it admits a user (UC-4 §7.5)."""
+    message = refused(
+        document(
+            targets=[MSSQL_SERVER],
+            personal_accounts=[{**predicate, "mssql": {"databases": ["acme"]}}],
+        )
+    )
+
+    assert "personal_accounts[0].mssql.databases" in message
+    assert "with no `roles:`" in message
 
 
 def test_a_personal_rules_mssql_block_is_refused_on_another_products_target() -> None:

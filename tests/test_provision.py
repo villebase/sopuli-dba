@@ -704,6 +704,13 @@ def test_a_login_with_no_flags_read_plans_no_flags_step() -> None:
     assert plan(desired, _mssql()) == ((), ())
 
 
+def test_a_predicate_entrys_login_keeps_its_flags() -> None:
+    """A personal entry declared by `role:` gets roles only (UC-4 §7.5)."""
+    desired = _desired(**_ACME, compare_flags=False)
+    observed = _mssql(check_policy=False, check_expiration=False)
+    assert plan(desired, observed) == ((), ())
+
+
 def test_a_new_login_gets_its_flags_in_the_create() -> None:
     desired = _desired(**_ACME, check_policy=False)
     observed = _mssql(exists=False, roles=(), users=frozenset())

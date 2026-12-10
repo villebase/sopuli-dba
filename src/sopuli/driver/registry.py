@@ -391,9 +391,9 @@ DRIVERS: dict[str, DatabaseDriver] = {
         # (UC-3, #1727). Each driver names `sql.run` itself rather than the
         # shared set holding it, so a driver added later runs it only once it
         # has a runner and a dialect. UC-4: `user apply` for application
-        # accounts (#1794), each login given a user and its roles in each
-        # database its entry's `mssql.databases` lists. A personal rule's
-        # `roles` are refused at config load until #1795.
+        # accounts (#1794) and personal accounts (#1795), each login given a
+        # user and its roles in each database its entry's `mssql.databases`
+        # lists.
         commands=CONNECTING_COMMANDS | {"sql.run", "user.apply"},
         not_applicable=frozenset({"profile", "valid_until"}),
         no_profiles="SQL Server has no profiles; declare these logins by name with `accounts:`",

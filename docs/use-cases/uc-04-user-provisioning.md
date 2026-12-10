@@ -9,11 +9,10 @@ Depends on: `../design/00-principles.md`, `../design/01-configuration.md`,
 This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
-specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
-Oracle, PostgreSQL, MySQL and MariaDB, for application and personal
-accounts, and on SQL Server for application accounts.** On SQL Server
-personal accounts are not built yet; the table below names the issue that
-builds them. The umbrella issue is #1742.
+specified and built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server, for
+application and personal accounts.** On SQL Server, `user apply` does not yet
+hold the flags UC-2's record keeps for a login; the table below names the
+issue that builds it. The umbrella issue is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -42,7 +41,8 @@ The parts are these:
 | The SQL Server statements | built (#1793) |
 | `user apply` for application accounts on SQL Server | built, in config schema 5.10 (#1794) |
 | The comparison of an existing SQL Server login's policy flags | built, in run schema 1.118 (#1794) |
-| `user apply` for personal accounts on SQL Server | not built (#1795) |
+| `user apply` for personal accounts on SQL Server | built, in config schema 5.11 (#1795) |
+| UC-2's record of a SQL Server login's flags, held by `user apply` | not built (#1795) |
 
 A target of another product refuses the whole run, exit 5 (§4).
 
@@ -218,10 +218,8 @@ profile names are compared elsewhere.
 
 The config schema gains these keys, including each product's block (§7), as
 optional keys, a minor bump. Schema 5.7 has `roles`, `roles_exact` and Oracle's
-three attributes. Schema 5.11 has the `mssql:` block on a personal entry. It
-loads on no target yet: on another product's target it is refused as on an
-application entry, and on a SQL Server target until `user apply` is built
-there for personal accounts (open: #1795). `../design/01-configuration.md` §3 has the key reference.
+three attributes. Schema 5.11 has the `mssql:` block on a personal entry.
+`../design/01-configuration.md` §3 has the key reference.
 
 ---
 
@@ -1029,6 +1027,17 @@ the password's age then counts: on a host with a maximum password age, a
 login whose password is older than that may be expired at once. On Linux no
 such expiry was measured (`18_user_apply_probe.py`, CT5).
 
+A personal entry that names its accounts in `accounts:` declares the flags as
+an application entry does, and they are compared the same way. An entry
+declared by `role:` gets roles only: the logins it admits keep the flags they
+have, which a DBA may have set by hand, so adding `roles` to such an entry
+changes no login's flags. `mssql.check_policy` or `mssql.check_expiration` on
+it is refused when the file loads, exit 9, as `mariadb.plugin` is
+([#1795](../decisions/log.md#1795)). Its `mssql.databases` loads, since its
+`roles` need them; without `roles` they would only give each login it admits a
+user, so they are refused when the file loads, exit 9. A `profile:` entry is refused on SQL Server, which has no
+profiles, by the absent `profile_management` capability, exit 5.
+
 The plan leaves a login's flags alone, and reports the finding
 `POLICY_FLAGS_HELD`, while UC-1's `policy_flags` record is held for it in the
 vault: a rotation turned the policy off on purpose, and will set the flags
@@ -1062,8 +1071,7 @@ The run-as login needs `VIEW ANY DEFINITION` wherever such an entry reaches
 the target, since without it every login reads as holding no user-defined
 server role; the plan then refuses the target, exit 5, as `role_lookup`
 missing. The hint names the grant, or, where a DENY hides the roles, the
-DENY to revoke (`../design/02-mssql-privileges.md` §9). This holds once
-`user apply` acts on personal logins (open: #1795).
+DENY to revoke (`../design/02-mssql-privileges.md` §9).
 
 **An existing database user.** A user mapped to the login by SID counts as
 the login's user, whatever its name. A user of the login's name with another

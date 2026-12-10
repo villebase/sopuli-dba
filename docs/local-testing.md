@@ -4334,23 +4334,23 @@ acme_report_user  pg-dev  create, grant  vault-dev:acme/dev/acme-reports
 
 ACCOUNT           TARGET  STEP
 acme_report_user  pg-dev  create the account with the vault's `current`
-acme_report_user  pg-dev  grant ACME_READ_ROLE
+acme_report_user  pg-dev  grant acme_read_role
 
 ACCOUNT           TARGET  STATE            DETAIL
-acme_report_user  pg-dev  ACCOUNT_MISSING  create the account with the vault's `current`; grant ACME_READ_ROLE
+acme_report_user  pg-dev  ACCOUNT_MISSING  create the account with the vault's `current`; grant acme_read_role
 
 would change 1 of 1 accounts
 ```
 
-A role name is matched by `upper()`, so the step names it upper-cased. The
-statements use the spelling `pg_roles` gives, and the account is created in
-lower case. The real run:
+A role name is matched by `upper()`, and the step names it as the config
+spells it. The statements use the spelling `pg_roles` gives, and the account
+is created in lower case. The real run:
 
 ```
 $ sopuli --config user-apply-pg.yaml user apply
 ...
 ACCOUNT           TARGET  STATE    DETAIL
-acme_report_user  pg-dev  CREATED  created the account with the vault's `current`; granted ACME_READ_ROLE
+acme_report_user  pg-dev  CREATED  created the account with the vault's `current`; granted acme_read_role
 
 1 of 1 accounts changed
 
@@ -4459,11 +4459,11 @@ acme_report_user@%  mysql-dev  create, grant, default_role  vault-dev:acme/dev/a
 
 ACCOUNT             TARGET     STEP
 acme_report_user@%  mysql-dev  create the account with the vault's `current`
-acme_report_user@%  mysql-dev  grant ACME_READ_ROLE@%
-acme_report_user@%  mysql-dev  set the default roles to ACME_READ_ROLE@%
+acme_report_user@%  mysql-dev  grant acme_read_role@%
+acme_report_user@%  mysql-dev  set the default roles to acme_read_role@%
 
 ACCOUNT             TARGET     STATE            DETAIL
-acme_report_user@%  mysql-dev  ACCOUNT_MISSING  create the account with the vault's `current`; grant ACME_READ_ROLE@%; set the default roles to ACME_READ_ROLE@%
+acme_report_user@%  mysql-dev  ACCOUNT_MISSING  create the account with the vault's `current`; grant acme_read_role@%; set the default roles to acme_read_role@%
 
 would change 1 of 1 accounts
 ```
@@ -4475,7 +4475,7 @@ one. The real run:
 $ sopuli --config user-apply-mysql.yaml user apply
 ...
 ACCOUNT             TARGET     STATE    DETAIL
-acme_report_user@%  mysql-dev  CREATED  created the account with the vault's `current`; granted ACME_READ_ROLE@%; set the default roles to ACME_READ_ROLE@%
+acme_report_user@%  mysql-dev  CREATED  created the account with the vault's `current`; granted acme_read_role@%; set the default roles to acme_read_role@%
 
 1 of 1 accounts changed
 ```
@@ -4563,11 +4563,11 @@ acme_report_user@%  mariadb-dev  create, grant, default_role  vault-dev:acme/dev
 
 ACCOUNT             TARGET       STEP
 acme_report_user@%  mariadb-dev  create the account with the vault's `current`
-acme_report_user@%  mariadb-dev  grant ACME_READ_ROLE
-acme_report_user@%  mariadb-dev  set the default roles to ACME_READ_ROLE
+acme_report_user@%  mariadb-dev  grant acme_read_role
+acme_report_user@%  mariadb-dev  set the default roles to acme_read_role
 
 ACCOUNT             TARGET       STATE    DETAIL
-acme_report_user@%  mariadb-dev  CREATED  created the account with the vault's `current`; granted ACME_READ_ROLE; set the default roles to ACME_READ_ROLE
+acme_report_user@%  mariadb-dev  CREATED  created the account with the vault's `current`; granted acme_read_role; set the default roles to acme_read_role
 
 1 of 1 accounts changed
 ```
@@ -4656,10 +4656,10 @@ acme_report_user  mssql-dev  create, create_user, grant  vault-dev:acme/dev/acme
 ACCOUNT           TARGET     STEP
 acme_report_user  mssql-dev  create the account with the vault's `current`
 acme_report_user  mssql-dev  create the login's user in database acme
-acme_report_user  mssql-dev  grant ACME.ACME_READ_ROLE
+acme_report_user  mssql-dev  grant acme.acme_read_role
 
 ACCOUNT           TARGET     STATE    DETAIL
-acme_report_user  mssql-dev  CREATED  created the account with the vault's `current`; created the login's user in database acme; granted ACME.ACME_READ_ROLE
+acme_report_user  mssql-dev  CREATED  created the account with the vault's `current`; created the login's user in database acme; granted acme.acme_read_role
 
 1 of 1 accounts changed
 ```
@@ -4810,10 +4810,10 @@ dev_alpha  pg-dev  create, grant  -
 
 ACCOUNT    TARGET  STEP
 dev_alpha  pg-dev  create the account with a new password, delivered by `vault_wrapped`
-dev_alpha  pg-dev  grant ACME_READ_ROLE
+dev_alpha  pg-dev  grant acme_read_role
 
 ACCOUNT    TARGET  STATE    DETAIL
-dev_alpha  pg-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted ACME_READ_ROLE
+dev_alpha  pg-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted acme_read_role
 
 1 of 1 accounts changed
 
@@ -4824,7 +4824,7 @@ hand this to dev_alpha for pg-dev; it unwraps once:
 
     <TOKEN>
 
-It stops working at 2026-12-08T06:39:47.437454Z, and the first unwrap is the
+It stops working at 2026-12-10T18:17:55.900473Z, and the first unwrap is the
 last. Do not unwrap it to check -- that spends the person's one read, and
 them finding it spent is the only warning either of you gets.
 ```
@@ -4855,11 +4855,11 @@ dev_alpha@%  mysql-dev  create, grant, default_role  -
 
 ACCOUNT      TARGET     STEP
 dev_alpha@%  mysql-dev  create the account with a new password, delivered by `vault_wrapped`
-dev_alpha@%  mysql-dev  grant ACME_READ_ROLE@%
-dev_alpha@%  mysql-dev  set the default roles to ACME_READ_ROLE@%
+dev_alpha@%  mysql-dev  grant acme_read_role@%
+dev_alpha@%  mysql-dev  set the default roles to acme_read_role@%
 
 ACCOUNT      TARGET     STATE    DETAIL
-dev_alpha@%  mysql-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted ACME_READ_ROLE@%; set the default roles to ACME_READ_ROLE@%
+dev_alpha@%  mysql-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted acme_read_role@%; set the default roles to acme_read_role@%
 
 1 of 1 accounts changed
 
@@ -4867,7 +4867,7 @@ hand this to dev_alpha@% for mysql-dev; it unwraps once:
 
     <TOKEN>
 
-It stops working at 2026-12-08T18:20:49.673902Z, and the first unwrap is the
+It stops working at 2026-12-10T18:17:57.553663Z, and the first unwrap is the
 last. Do not unwrap it to check -- that spends the person's one read, and
 them finding it spent is the only warning either of you gets.
 ```
@@ -4879,7 +4879,7 @@ the record:
 ```
 $ sopuli --config user-apply-personal-mysql.yaml account list
 ACCOUNT      TARGET     DECLARED BY  STATUS           DB_PW_CHANGED  RESET_AT
-dev_alpha@%  mysql-dev  names        OPEN             2026-12-08     2026-12-08T18:05:49.723494Z
+dev_alpha@%  mysql-dev  names        OPEN             2026-12-10     2026-12-10T18:02:57.593602Z
 dev_beta@%   mysql-dev  names        ACCOUNT_MISSING  -              -
 
 2 declared accounts, 2 on the selected targets (1 not present)
@@ -4913,11 +4913,11 @@ dev_alpha@%  mariadb-dev  create, grant, default_role  -
 
 ACCOUNT      TARGET       STEP
 dev_alpha@%  mariadb-dev  create the account with a new password, delivered by `vault_wrapped`
-dev_alpha@%  mariadb-dev  grant ACME_READ_ROLE
-dev_alpha@%  mariadb-dev  set the default roles to ACME_READ_ROLE
+dev_alpha@%  mariadb-dev  grant acme_read_role
+dev_alpha@%  mariadb-dev  set the default roles to acme_read_role
 
 ACCOUNT      TARGET       STATE    DETAIL
-dev_alpha@%  mariadb-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted ACME_READ_ROLE; set the default roles to ACME_READ_ROLE
+dev_alpha@%  mariadb-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; granted acme_read_role; set the default roles to acme_read_role
 
 1 of 1 accounts changed
 
@@ -4925,7 +4925,7 @@ hand this to dev_alpha@% for mariadb-dev; it unwraps once:
 
     <TOKEN>
 
-It stops working at 2026-12-09T09:41:21.720323Z, and the first unwrap is the
+It stops working at 2026-12-10T18:18:00.710801Z, and the first unwrap is the
 last. Do not unwrap it to check -- that spends the person's one read, and
 them finding it spent is the only warning either of you gets.
 ```
@@ -4978,10 +4978,10 @@ dev_alpha  mssql-dev  create, create_user, grant  -
 ACCOUNT    TARGET     STEP
 dev_alpha  mssql-dev  create the account with a new password, delivered by `vault_wrapped`
 dev_alpha  mssql-dev  create the login's user in database acme
-dev_alpha  mssql-dev  grant ACME.ACME_READ_ROLE
+dev_alpha  mssql-dev  grant acme.acme_read_role
 
 ACCOUNT    TARGET     STATE    DETAIL
-dev_alpha  mssql-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; created the login's user in database acme; granted ACME.ACME_READ_ROLE
+dev_alpha  mssql-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; created the login's user in database acme; granted acme.acme_read_role
 
 1 of 1 accounts changed
 
@@ -4989,7 +4989,7 @@ hand this to dev_alpha for mssql-dev; it unwraps once:
 
     <TOKEN>
 
-It stops working at 2026-12-10T10:33:33.345061Z, and the first unwrap is the
+It stops working at 2026-12-10T18:18:02.179649Z, and the first unwrap is the
 last. Do not unwrap it to check -- that spends the person's one read, and
 them finding it spent is the only warning either of you gets.
 ```
@@ -5008,7 +5008,7 @@ dev_alpha 1 0 0 acme acme_read_role
 ```
 $ sopuli --config user-apply-personal-mssql.yaml account list
 ACCOUNT    TARGET     DECLARED BY  STATUS           DB_PW_CHANGED  RESET_AT
-dev_alpha  mssql-dev  names        OPEN             2026-12-10     2026-12-10T10:18:33.691836Z
+dev_alpha  mssql-dev  names        OPEN             2026-12-10     2026-12-10T18:03:02.456106Z
 dev_beta   mssql-dev  names        ACCOUNT_MISSING  -              -
 
 2 declared accounts, 2 on the selected targets (1 not present)

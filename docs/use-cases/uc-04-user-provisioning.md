@@ -1202,6 +1202,11 @@ DBA's run-as account.
 
 - **Text:** the plan, then one row for each account and target, with what was
   created, granted, revoked and set, and the extra roles kept.
+- **Role names:** a step names a declared role as the config spells it, such
+  as `grant acme_read_role@%`. On Oracle it names it upper-cased, because an
+  unquoted name means that role (§7.1). The statement still names the role in
+  the server's spelling, and the roles are still compared by `upper()`. A
+  role the account holds is named in the server's spelling (#1784).
 - **JSON:** the run document, with a new `command` value, `user.apply`, and
   per-target results that say what was created, granted, revoked and set. Each
   result lists the extra roles kept under add-only, the direct privileges

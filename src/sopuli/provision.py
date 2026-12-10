@@ -5,11 +5,12 @@ the target holds, and returns the actions that close the gap, plus findings the
 run reports and never acts on. It does no I/O and imports nothing from
 ``sopuli.driver``: a driver reads :class:`Observed` and runs the actions.
 
-Names are matched by ``upper()`` (invariant 5). A declared role is upper-cased:
-on Oracle that is the spelling an unquoted name has, and with
-:attr:`Observed.spelling_exact` false, on PostgreSQL, it is only a key, which
-the driver resolves to the role's own spelling in ``pg_roles`` before it sends
-a grant. A held role keeps the spelling
+Names are matched by ``upper()`` (invariant 5). A declared role is compared
+by its upper-cased key. On Oracle that key is the spelling an unquoted name
+has, and the plan names the role by it. With :attr:`Observed.spelling_exact`
+false, on the other products, the key only matches the role: the plan names
+it as the config spells it, and the driver resolves it to the server's own
+spelling before it sends a grant (#1784). A held role keeps the spelling
 the target gave, and is compared through :attr:`RoleGrantState.key`, so a revoke
 and a default-role list name it as the target spells it. No action touches a
 password: the password is set at create only, and the create carries the
@@ -160,6 +161,23 @@ def _merge_roles(desired: Desired, observed: Observed) -> tuple[dict[str, _Held]
             held.add(key)
     ambiguous = {k: ", ".join(sorted(s)) for k, s in spellings.items() if len(s) > 1}
     return {k: h for k, h in merged.items() if k not in ambiguous}, ambiguous
+
+
+def _named(desired: Desired, observed: Observed) -> dict[str, str]:
+    """Each declared role's key, and the name the plan shows it by (#1784).
+
+    With :attr:`Observed.spelling_exact`, on Oracle, a declared name means
+    its upper-cased spelling, so that is its name. Elsewhere the key only
+    matches it, and the name is the config's spelling: the driver resolves it
+    to the server's when it sends a statement. Two spellings of one key in
+    the config are one role, named by the first in sorted order.
+    """
+    if observed.spelling_exact:
+        return {r.upper(): r.upper() for r in desired.roles}
+    named: dict[str, str] = {}
+    for role in sorted(desired.roles):
+        named.setdefault(role.upper(), role)
+    return named
 
 
 def _kept_extras(desired: Desired, observed: Observed) -> tuple[set[str], set[str], set[str]]:
@@ -379,15 +397,17 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
     """Plan the steps for one account: create, create_user, grant, revoke,
     default_role, attribute."""
     wanted = {r.upper() for r in desired.roles}
+    named = _named(desired, observed)
     if not observed.exists:
-        grants = tuple(Action(ActionKind.GRANT, r, None) for r in sorted(wanted))
+        grants = tuple(Action(ActionKind.GRANT, named[r], None) for r in sorted(wanted))
         made = (
             Action(ActionKind.CREATE, "account", None),
             *_users(desired, replace(observed, users=frozenset())),
             *grants,
         )
         if observed.default_role_step and not observed.grants_default and wanted:
-            made += (Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=tuple(sorted(wanted))),)
+            every = tuple(named[r] for r in sorted(wanted))
+            made += (Action(ActionKind.DEFAULT_ROLE, "roles", None, roles=every),)
         return made, ()
 
     held, ambiguous = _merge_roles(desired, observed)
@@ -397,7 +417,7 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
     actions: list[Action] = _users(desired, observed)
 
     new_grants = sorted(wanted - set(held) - set(ambiguous))
-    actions += [Action(ActionKind.GRANT, r, None) for r in new_grants]
+    actions += [Action(ActionKind.GRANT, named[r], None) for r in new_grants]
     actions += [Action(ActionKind.REVOKE, held[k].spelling, None) for k in sorted(revoked)]
     for k in sorted(kept - maintained):
         if not desired.exact:
@@ -532,8 +552,8 @@ def default_roles_after(desired: Desired, observed: Observed) -> tuple[str, ...]
     the whole set: the declared roles held, plus the kept roles that are
     already default. Under add-only a kept role is every other role held.
     Under ``exact`` it is only an Oracle-maintained role, as the rest are
-    revoked. A declared role is named upper-cased and a kept role in its held
-    spelling, sorted by key. Where the account holds an ambiguous role
+    revoked. A declared role is named as :func:`_named` names it, and a kept
+    role in its held spelling, sorted by key. Where the account holds an ambiguous role
     (``AMBIGUOUS_ROLE``) it is ``None``: no list can name the set.
     """
     if not observed.default_role_step:
@@ -546,5 +566,6 @@ def default_roles_after(desired: Desired, observed: Observed) -> tuple[str, ...]
     if all(held[r].default for r in mine):
         return None
     _, kept, _ = _kept_extras(desired, observed)
-    names = {k: k for k in mine} | {k: held[k].spelling for k in kept if held[k].default}
+    named = _named(desired, observed)
+    names = {k: named[k] for k in mine} | {k: held[k].spelling for k in kept if held[k].default}
     return tuple(names[k] for k in sorted(names))

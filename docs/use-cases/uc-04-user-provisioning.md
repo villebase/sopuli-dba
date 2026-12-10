@@ -10,9 +10,7 @@ This document specifies `sopuli user apply`. The command creates the declared
 accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified and built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server, for
-application and personal accounts.** On SQL Server, `user apply` does not yet
-hold the flags UC-2's record keeps for a login; the table below names the
-issue that builds it. The umbrella issue is #1742.
+application and personal accounts.** The umbrella issue is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -134,12 +132,10 @@ account made each change.
 The existing entries gain keys. There is no third kind of account.
 
 The example below declares one application account and two personal accounts.
-The Oracle keys are built (#1744). PostgreSQL has no keys of its own in this
-version (§7.2), nor does MySQL (§7.3), and the other products' keys are not
-built. `roles` and `roles_exact` load on an application entry or a
-`personal_accounts:` entry that binds Oracle, PostgreSQL or MySQL targets
-(#1763, #1764, #1776, #1777), until each other product's build lifts that: an entry that binds another
-product's target is refused when the file loads, exit 9. On MySQL a role is
+The Oracle keys are built (#1744), and so are MariaDB's `mariadb.plugin`
+(§7.4) and SQL Server's `mssql:` block (§7.5). PostgreSQL has no keys of its
+own (§7.2), nor does MySQL (§7.3). `roles` and `roles_exact` load on an
+application entry or a `personal_accounts:` entry on all five products. On MySQL a role is
 an account, so it names its host, as `acme_read_role@%`. A bare name is
 refused when the file loads, exit 9, as a `role:` rule's is (#1225). An
 override may not empty `roles`.
@@ -512,8 +508,7 @@ Each section says how an account is created and how the password stays off
 the server, which attributes an entry may set, what makes a role in effect,
 which roles `roles_exact` never revokes, and what the run-as account needs.
 
-§7.1 to §7.4 are built, for application and personal accounts.
-Everything else below is specified and not built.
+§7.1 to §7.5 are built, for application and personal accounts.
 What a product's server does
 that this project has not measured carries a marker naming its entry in
 `../README.md` §*Verify before implementing*.

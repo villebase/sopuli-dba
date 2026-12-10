@@ -323,7 +323,8 @@ release is `SERVERPROPERTY('ProductVersion')`.
   or under a `DENY` of `VIEW ANY SECURITY DEFINITION` or `VIEW DEFINITION`,
   the rule is not resolved: its members show as undeclared, and `SOPULI-W075`
   says so. A rule naming `public`, which every login holds, fails that
-  target's report.
+  target's report, by its name, before any server role is read, so also
+  where the tool login cannot see them (#1818).
 
 ---
 

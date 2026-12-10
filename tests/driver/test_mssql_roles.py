@@ -10,8 +10,15 @@ from typing import Any
 import pytest
 
 from sopuli.config.model import ExpandedTarget, Target
-from sopuli.driver.mssql.admin import ROLE_TYPE, Catalog, Principal
-from sopuli.driver.protocol import DriverError
+from sopuli.driver.mssql.admin import (
+    DENIED_SECURITY,
+    MISSING_GRANT,
+    PARTIAL_READ,
+    ROLE_TYPE,
+    Catalog,
+    Principal,
+)
+from sopuli.driver.protocol import DriverError, UnsupportedCapabilityError
 
 LOGIN = "S"
 
@@ -110,3 +117,29 @@ def test_public_is_refused_because_every_login_holds_it() -> None:
     assert caught.value.exit_code == 9
     with pytest.raises(PublicServerRoleError):
         one.accounts_matching(role="public")
+
+
+@pytest.mark.parametrize(
+    "unread",
+    [MISSING_GRANT, DENIED_SECURITY, PARTIAL_READ],
+    ids=["missing-grant", "denied-security", "partial-read"],
+)
+def test_public_is_refused_before_a_catalog_the_login_cannot_read(unread: str) -> None:
+    """The fault is in the config, so it is refused as one, exit 9, on every
+    path, never as the grant a login lacks, exit 5, which would send the
+    operator to widen its rights first (#1818)."""
+    from sopuli.driver.mssql.session import PublicServerRoleError
+
+    one = opened(Catalog(unread=unread))
+
+    with pytest.raises(PublicServerRoleError) as caught:
+        one.resolve_role("Public")
+    assert caught.value.exit_code == 9
+    with pytest.raises(PublicServerRoleError) as caught:
+        one.accounts_matching(role="PUBLIC")
+    assert caught.value.exit_code == 9
+    # Any other role still needs the catalog.
+    with pytest.raises(UnsupportedCapabilityError):
+        one.resolve_role("acme_staff")
+    with pytest.raises(UnsupportedCapabilityError):
+        one.accounts_matching(role="acme_staff")

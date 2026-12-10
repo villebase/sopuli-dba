@@ -1215,12 +1215,11 @@ class MssqlSession(StatementRunning, ClosesConnection):
         could not be told from one that does not exist: the read is not
         complete, and this is refused as ``role_lookup`` missing, naming the
         grant. `report accounts` then shows the role's members as undeclared
-        and warns with `SOPULI-W075` (UC-5 §4)."""
+        and warns with `SOPULI-W075` (UC-5 §4). ``public`` is refused first,
+        by name, so the catalog's grant is never asked for a config fault."""
+        self._refuse_public(role)
         found = self._one_role(self._role_catalog(), role)
-        if found is None:
-            return None
-        self._refuse_public(found.name)
-        return found.name
+        return None if found is None else found.name
 
     def accounts_matching(
         self, *, profile: str | None = None, role: str | None = None
@@ -1233,11 +1232,11 @@ class MssqlSession(StatementRunning, ClosesConnection):
             raise ValueError("accounts_matching takes exactly one of `profile` and `role`")
         if profile is not None:
             self.resolve_profile(profile)
+        self._refuse_public(role or "")
         catalog = self._role_catalog()
         found = self._one_role(catalog, role or "")
         if found is None:
             return ()
-        self._refuse_public(found.name)
         return tuple(member.name for member in catalog.members(found.principal_id))
 
     def _one_role(self, catalog: Catalog, role: str) -> Principal | None:
@@ -1257,8 +1256,11 @@ class MssqlSession(StatementRunning, ClosesConnection):
     def _refuse_public(self, role: str) -> None:
         """Every login holds ``public``, with no membership rows to read, so a
         rule naming it would admit every login: refused, as MySQL refuses a
-        mandatory role."""
-        if role == PUBLIC:
+        mandatory role. Asked of the name as written, compared by ``upper()``
+        as :meth:`_one_role` compares, before any catalog read: the fault is
+        in the config, and a login that cannot read the catalog would
+        otherwise be told to get a grant first (exit 5, not 9)."""
+        if role.upper() == PUBLIC.upper():
             raise PublicServerRoleError(target=self.target.name)
 
     def _role_catalog(self) -> Catalog:

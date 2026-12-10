@@ -8083,10 +8083,12 @@ def _personal_role_members(session: Any, config: Config, target: ExpandedTarget)
     two roles whose names differ only in case, is the target's read failure,
     as the survey's is: without the members the report cannot say which
     accounts the file declares, and listing them as undeclared would be a
-    wrong answer rather than a missing one. On MySQL and MariaDB that includes
-    a role every account holds (a mandatory role, or one ``PUBLIC`` reaches),
-    which `account list` refuses too (#1495); the target's finding is that
-    refusal's own message.
+    wrong answer rather than a missing one. That includes a role every
+    account holds: on MySQL and MariaDB a mandatory role, or one ``PUBLIC``
+    reaches, and on SQL Server ``public``, refused by its name even where
+    the tool login cannot read the server roles (#1818). `account list`
+    refuses it too (#1495); the target's finding is that refusal's own
+    message.
     """
     # One resolution per role, however many rules name it, compared as the
     # config compares role names (#1465): by upper() on Oracle and PostgreSQL;

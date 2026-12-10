@@ -544,3 +544,24 @@ def test_a_role_rule_grants_its_roles_and_keeps_the_flags_on_sql_server_live(
             )
         with contextlib.suppress(Exception):
             estate.sql(f"DROP SERVER ROLE [{server_role}]")
+
+
+def test_a_role_rule_naming_public_is_refused_as_config_on_sql_server_live(
+    write_config: WriteConfig,
+    vault_stack: Any,
+    private_mount: str,
+    estate: Estate,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`public` admits every login, which is a fault in the config: refused,
+    exit 9, by a run-as login that cannot read the server roles too, so the
+    operator is never told to widen its rights first (#1818)."""
+    path = configure_personal(
+        write_config, estate, vault_stack, private_mount, monkeypatch, "public"
+    )
+
+    result = sopuli(path, "user", "apply", "--account", estate.account)
+
+    assert exit_of(result) == ExitCode.CONFIG_INVALID, result.output
+    assert "every login holds the server role public" in result.output
+    assert "VIEW ANY DEFINITION" not in result.output

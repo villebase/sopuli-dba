@@ -15,8 +15,10 @@ the driver reports as vendor-maintained, or as holding administrative
 privileges" is a sentence about credentials, not about Oracle. So this module
 reads :class:`~sopuli.driver.protocol.UserState`, which each driver fills from
 its own catalog: the Oracle driver from `DBA_USERS`, the PostgreSQL driver from
-`pg_roles` and `pg_auth_members` (:mod:`sopuli.driver.postgres.roles`), and the
-MySQL and MariaDB drivers from `mysql.user` and the grant tables. None of them
+`pg_roles` and `pg_auth_members` (:mod:`sopuli.driver.postgres.roles`), the
+MySQL and MariaDB drivers from `mysql.user` and the grant tables, and the SQL
+Server driver from `sys.server_principals` and `sys.sql_logins`
+(:mod:`sopuli.driver.mssql.accounts`). None of them
 reimplements the reasoning.
 Which roles count as administrative, and which names the product supplies, are
 the driver's lists: it reports them as ``admin_roles`` and ``supplied_name``,

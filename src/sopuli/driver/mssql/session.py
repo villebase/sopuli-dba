@@ -76,6 +76,7 @@ from sopuli.driver.mssql import privileges as tool_login
 from sopuli.driver.mssql.admin import (
     MISSING_GRANT,
     PUBLIC,
+    ROLE_LOOKUP_REMEDY,
     Assessment,
     Catalog,
     Principal,
@@ -221,14 +222,6 @@ NO_EXPIRY = (
 #: profiles (#1554): the registry's, so `account list`'s refusal with no
 #: connection says the same (#1598).
 NO_PROFILES = no_profiles_hint("mssql")
-
-#: How a SQL Server target gets ``role_lookup``: the grant that lets the tool
-#: login see user-defined server roles and nested membership (PA2), which
-#: `SOPULI-W075` words its fix from (#1554, Q6).
-ROLE_LOOKUP_REMEDY = (
-    "GRANT VIEW ANY DEFINITION to the tool login, and revoke any DENY of "
-    "VIEW ANY SECURITY DEFINITION or VIEW DEFINITION (02-mssql-privileges.md §2.2)"
-)
 
 
 class PublicServerRoleError(DriverError):

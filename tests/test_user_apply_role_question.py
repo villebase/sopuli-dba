@@ -1,25 +1,27 @@
-"""`user apply` asks each `role:` rule's question before it plans a personal
-account, as UC-2's verbs do (UC-4 §7.5). Tier 0.
+"""`user apply` asks each `role:` entry's question before it plans a target,
+as UC-2's verbs do (UC-4 §7.5). Tier 0.
 
 On SQL Server a run-as login without VIEW ANY DEFINITION sees no
 user-defined server role, so every login would read as holding none and a
 `role:` entry would admit nobody: the plan refuses the target instead, exit
-5, and names the grant the run-as login needs (invariant 4). Asked of
-:func:`sopuli.cli._refuse_role_rules_for_user_apply` directly, with a session
-that answers as the driver does: a personal entry `user apply` acts on loads
-on SQL Server only with #1795, whose tests run the verb.
+5, and its hint says what the run-as login needs, by the driver's cause
+(invariant 4). Asked of :func:`sopuli.cli._refuse_role_rules_for_user_apply`
+directly, with a session that answers as the driver does: a `role:` entry
+`user apply` acts on loads on SQL Server only with #1795, so these tests give
+a loaded entry its `roles` themselves, and #1795's tests run the verb.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from sopuli import cli
 from sopuli.config.loading import build_config
-from sopuli.driver.mssql.session import PublicServerRoleError
-from sopuli.driver.protocol import UnsupportedCapabilityError
+from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
+from sopuli.driver.protocol import DriverError, UnsupportedCapabilityError
 from sopuli.exit_codes import ExitCode
 
 MSSQL = {
@@ -39,8 +41,16 @@ ORACLE = {
 }
 
 
-def _config(target: dict[str, Any], role: str = "dev_hand_role") -> Any:
-    return build_config({"version": 1, "targets": [target], "personal_accounts": [{"role": role}]})
+def _config(target: dict[str, Any], role: str = "dev_hand_role", *, acts: bool = True) -> Any:
+    """A config with one `role:` entry, given `roles` where ``acts``, which
+    makes it an entry `user apply` acts on."""
+    config = build_config(
+        {"version": 1, "targets": [target], "personal_accounts": [{"role": role}]}
+    )
+    if not acts:
+        return config
+    (rule,) = config.personal_accounts
+    return replace(config, personal_accounts=(replace(rule, roles=("db_datareader",)),))
 
 
 class RoleSession:
@@ -57,30 +67,53 @@ class RoleSession:
         return role
 
 
-def test_a_run_as_login_that_cannot_read_the_server_roles_is_refused() -> None:
+def _refused(remedy: str | None) -> UnsupportedCapabilityError:
     config = _config(MSSQL)
     session = RoleSession(
         UnsupportedCapabilityError(
-            "role_lookup", target="mssql-dev", hint="the tool login cannot see every server role"
+            "role_lookup",
+            target="mssql-dev",
+            hint="the tool login cannot see every server role",
+            remedy=remedy,
         )
     )
-
     with pytest.raises(UnsupportedCapabilityError) as caught:
         cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
-
     assert session.asked == ["dev_hand_role"]
     assert caught.value.exit_code == ExitCode.UNSUPPORTED_CAPABILITY
-    assert "GRANT VIEW ANY DEFINITION to the run-as login" in (caught.value.hint or "")
-    assert "tool login" not in (caught.value.hint or "")
+    return caught.value
+
+
+def test_a_run_as_login_without_the_grant_is_told_to_get_it() -> None:
+    hint = _refused(ROLE_LOOKUP_REMEDY).hint or ""
+
+    assert "GRANT VIEW ANY DEFINITION to the run-as login" in hint
+    assert "02-mssql-privileges.md §9" in hint
+    assert "tool login" not in hint
+
+
+@pytest.mark.parametrize("cause", [DENIED_SECURITY, PARTIAL_READ])
+def test_a_run_as_login_a_deny_blinds_is_told_the_drivers_cause(cause: str) -> None:
+    """The grant may be held: a DENY, or a read to run again, is the fix."""
+    hint = _refused(cause).hint or ""
+
+    assert "GRANT VIEW ANY DEFINITION" not in hint
+    assert "the run-as login" in hint
+    assert "the tool login" not in hint
+    assert hint == cause.replace("the tool login", "the run-as login")
 
 
 def test_a_role_every_login_holds_is_refused() -> None:
-    """`public` admits every login, which is not a whitelist (invariant 5)."""
+    """`public` admits every login, which is not a whitelist (invariant 5).
+    The driver's refusal passes through unchanged."""
     config = _config(MSSQL, role="public")
-    session = RoleSession(PublicServerRoleError(target="mssql-dev"))
+    refusal = DriverError("a role: rule names public", code="public")
+    session = RoleSession(refusal)
 
-    with pytest.raises(PublicServerRoleError):
+    with pytest.raises(DriverError) as caught:
         cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
+
+    assert caught.value is refusal
 
 
 def test_a_role_the_run_as_login_can_read_plans_on() -> None:
@@ -90,6 +123,17 @@ def test_a_role_the_run_as_login_can_read_plans_on() -> None:
     cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
 
     assert session.asked == ["dev_hand_role"]
+
+
+def test_an_entry_user_apply_does_not_act_on_is_not_asked() -> None:
+    """A UC-2 entry with no `roles` admits nothing `user apply` plans, so it
+    asks the run-as login nothing."""
+    config = _config(MSSQL, acts=False)
+    session = RoleSession(AssertionError("asked"))
+
+    cli._refuse_role_rules_for_user_apply(session, config, config.expanded_targets[0])
+
+    assert session.asked == []
 
 
 def test_another_product_is_not_asked() -> None:

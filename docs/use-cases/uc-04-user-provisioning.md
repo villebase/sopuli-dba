@@ -1049,14 +1049,15 @@ state, as `TABLESPACE_NOT_MOVED` does not.
 
 **A `role:` entry.** A personal entry's `role:` names a server role, as in
 UC-2. To find the entry that admits a personal login, the plan reads the
-server roles it holds, and asks each `role:` entry's question first, as
-UC-2's verbs do: a `role:` naming `public`, which every login holds, is
-refused, exit 9. The run-as login needs `VIEW ANY DEFINITION` wherever a
-`role:` entry reaches the target, since without it every login reads as
-holding no user-defined server role; the plan then refuses the target, exit
-5, as `role_lookup` missing, and names the grant
-(`../design/02-mssql-privileges.md` §9). This holds once `user apply` acts on
-personal logins (open: #1795).
+server roles it holds. Before it plans a target, it asks the question of
+each `role:` entry `user apply` acts on there, as UC-2's verbs do, on every
+run: a `role:` naming `public`, which every login holds, is refused, exit 9.
+The run-as login needs `VIEW ANY DEFINITION` wherever such an entry reaches
+the target, since without it every login reads as holding no user-defined
+server role; the plan then refuses the target, exit 5, as `role_lookup`
+missing. The hint names the grant, or, where a DENY hides the roles, the
+DENY to revoke (`../design/02-mssql-privileges.md` §9). This holds once
+`user apply` acts on personal logins (open: #1795).
 
 **An existing database user.** A user mapped to the login by SID counts as
 the login's user, whatever its name. A user of the login's name with another

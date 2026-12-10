@@ -65,7 +65,9 @@ from sopuli.provision import (
     Desired,
     Finding,
     Observed,
+    hold_flags,
     plan,
+    sets_flags,
 )
 from sopuli.secrets import Secret
 from sopuli.store.protocol import StoreError
@@ -554,6 +556,7 @@ def plan_target(
     *,
     declared: frozenset[str],
     personal: Sequence[PersonalCandidate] = (),
+    flags_held: Callable[[Binding], bool] | None = None,
 ) -> TargetPlan:
     """Read and plan every account on one target, and name what refuses the run.
 
@@ -562,6 +565,13 @@ def plan_target(
     waives here (UC-4 §4); one they turn away is planned with its refusal and
     is not checked further. ``personal`` are the personal accounts to plan
     after the application accounts.
+
+    ``flags_held`` says whether the vault holds UC-1's record of an
+    application login's policy flags. It is asked only where the plan sets
+    them, on SQL Server, and before the plan-time check, so a held step
+    needs no right. Where it does, the step becomes ``POLICY_FLAGS_HELD``: a
+    password change in progress turned the policy off and sets the recorded
+    flags back itself, and a later run compares them again (UC-4 §7.5).
     """
     accounts: list[AccountPlan] = []
     on_target = declared_on(config, target)
@@ -580,6 +590,9 @@ def plan_target(
         refusal = None
         if observed.exists:
             refusal = _guardrails(session, binding.account, target_type, declared)
+        asks = refusal is None and sets_flags(actions)
+        if asks and flags_held is not None and flags_held(binding):
+            actions, findings = hold_flags(actions, findings)
         accounts.append(
             AccountPlan(binding, desired, observed.exists, actions, findings, refusal=refusal)
         )
@@ -682,8 +695,9 @@ _DRIVER_NAMES_ALTER_RIGHT = frozenset({"mysql"})
 
 #: Products whose driver names that right itself for every step that needs
 #: it: on MariaDB, `UPDATE` on the `mysql` schema, for `SET DEFAULT ROLE`
-#: (UC-4 §7.4, #1786).
-_DRIVER_NAMES_EVERY_ALTER_RIGHT = frozenset({"mariadb"})
+#: (UC-4 §7.4, #1786), and on SQL Server `ALTER ANY LOGIN`, for a login's
+#: policy flags (§7.5).
+_DRIVER_NAMES_EVERY_ALTER_RIGHT = frozenset({"mariadb", MSSQL})
 
 
 def _lacks(
@@ -733,6 +747,7 @@ def _lacks(
             declared=declared,
             desired=desired,
             sets_default=any(a.kind is ActionKind.DEFAULT_ROLE for a in actions),
+            attributes=frozenset(attributes),
         )
     )
     scope = session.scope()

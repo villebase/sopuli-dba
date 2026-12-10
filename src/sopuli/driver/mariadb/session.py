@@ -1014,13 +1014,14 @@ class MariadbSession(StatementRunning, ClosesConnection):
         declared: frozenset[str] = frozenset(),
         desired: Desired | None = None,
         sets_default: bool = False,
+        attributes: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         """What this server lacks for the run
         (:func:`~sopuli.driver.mariadb.provisioning.missing`). ``profile`` is
         ignored: the verb names a profile for every account, since MariaDB has
         none. ``desired`` gives the declared roles and the plugin a create
         names."""
-        del profile
+        del profile, attributes
         rights = self._run_as_rights()
         return self._run_as(
             lambda cursor: provisioning.missing(

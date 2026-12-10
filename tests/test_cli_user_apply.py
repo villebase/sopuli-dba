@@ -42,8 +42,9 @@ from sopuli.driver.protocol import (
     UserState,
 )
 from sopuli.exit_codes import ExitCode
+from sopuli.output import user_apply_view
 from sopuli.output.document import SCHEMA_VERSION
-from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
+from sopuli.provision import Action, ActionKind, Desired, Finding, Observed, RoleGrantState
 from sopuli.secrets import Secret
 from sopuli.store import MemoryStore
 from test_cli_sql_run import (
@@ -168,6 +169,8 @@ class ProvisionSession(FakeSession):
         self.checked_declared: list[frozenset[str]] = []
         #: Each ``desired`` the plan's check was given.
         self.checked_desired: list[Desired | None] = []
+        #: Each ``attributes`` the plan's check was given.
+        self.checked_attributes: list[frozenset[str]] = []
         #: Each ``desired`` `create_account` was given.
         self.created_desired: list[Desired] = []
         #: The account `create_account` leaves; Oracle's, with no role, if unset.
@@ -200,10 +203,12 @@ class ProvisionSession(FakeSession):
         declared: frozenset[str] = frozenset(),
         desired: Desired | None = None,
         sets_default: bool = False,
+        attributes: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         self.checked_accounts.append(account)
         self.checked_declared.append(declared)
         self.checked_desired.append(desired)
+        self.checked_attributes.append(attributes)
         if create is not None and create.upper() in self.role_names:
             return (*self.lacks, f"account {create.upper()}: a role of that name exists")
         return self.lacks
@@ -605,6 +610,161 @@ def test_a_sql_server_login_is_read_checked_and_created_with_its_databases(
     (created,) = session.created_desired
     assert (created.check_policy, created.check_expiration) == (True, True)
     assert session.created == [("acme_report_user", CURRENT)]
+
+
+def _mssql_login(estate: dict[str, Any], record: Any = None) -> ProvisionSession:
+    """``acme_report_user`` on my-gamma as `MSSQL_ROLES` declares it, but
+    with both flags off, and its document, holding ``record`` as UC-1's
+    `policy_flags` record for the target where it is given."""
+    body: dict[str, Any] = {"DB_CREDENTIALS": {"acme_report_user": CURRENT}}
+    if record is not None:
+        body["policy_flags"] = {"acme_report_user": {"my-gamma": record}}
+    estate["store"].write("apps/acme/my-gamma", body, cas=0)
+    login = converged(
+        roles=(
+            RoleGrantState("acme.ACME_READ_ROLE", True),
+            RoleGrantState("acme_hist.ACME_READ_ROLE", True),
+        ),
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+        maintained_roles=frozenset(),
+        profile=None,
+        default_role_step=False,
+        spelling_exact=False,
+        users=frozenset({"ACME", "ACME_HIST"}),
+        check_policy=False,
+        check_expiration=False,
+    )
+    session = ProvisionSession("my-gamma", accounts={"acme_report_user": login})
+    # SQL Server's driver names ALTER ANY LOGIN itself (UC-4 §7.5).
+    session.capabilities = frozenset({ACCOUNT_CREATION, ROLE_ADMIN})
+    estate["sessions"]["my-gamma"] = session
+    return session
+
+
+FLAGS_STEP = Action(
+    ActionKind.ATTRIBUTE, "policy_flags", "CHECK_POLICY = ON, CHECK_EXPIRATION = ON"
+)
+
+
+def test_a_sql_server_logins_other_flags_are_set_to_the_declared_ones(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    session = _mssql_login(estate)
+
+    result = apply(write_config, "--target", "my-gamma", config=MSSQL_ROLES, json_out=True)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert session.applied == [FLAGS_STEP]
+    # The plan-time check is told, so SQL Server names ALTER ANY LOGIN.
+    assert session.checked_attributes == [frozenset({"policy_flags"})]
+    (row,) = document(result)["results"]
+    assert row["actions"] == [
+        {
+            "kind": "attribute",
+            "applied": True,
+            "detail": "set policy_flags to CHECK_POLICY = ON, CHECK_EXPIRATION = ON",
+        }
+    ]
+
+
+def test_a_sql_server_logins_flags_wait_while_the_vault_records_them(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """A `creds apply` turned the policy off for a password change and sets
+    the recorded flags back itself (UC-4 §7.5)."""
+    session = _mssql_login(estate, {"check_policy": True, "check_expiration": False})
+
+    result = apply(write_config, "--target", "my-gamma", config=MSSQL_ROLES, json_out=True)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert session.applied == []
+    # Held before the plan-time check, so no right is asked for the step.
+    assert session.checked_attributes == [frozenset()]
+    (row,) = document(result)["results"]
+    assert (row["state"], row["changed"], row["actions"]) == ("IN_SYNC", False, [])
+    assert row["provision_findings"] == [{"code": "POLICY_FLAGS_HELD", "subject": "policy_flags"}]
+    assert estate["writes"]["count"] == 0
+
+
+def test_a_sql_server_login_with_must_change_pending_keeps_its_flags(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """Reported, not refused (#1790, Q2)."""
+    session = _mssql_login(estate)
+    held = session.accounts["ACME_REPORT_USER"]
+    session.accounts["ACME_REPORT_USER"] = replace(
+        held, check_policy=True, check_expiration=True, must_change=True
+    )
+
+    result = apply(
+        write_config,
+        "--target",
+        "my-gamma",
+        config=MSSQL.replace(
+            "    accounts: [acme_report_user]\n",
+            "    accounts: [acme_report_user]\n    roles: [acme_read_role]\n"
+            "    mssql: { databases: [acme, acme_hist] }\n",
+        ),
+        json_out=True,
+    )
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert session.applied == []
+    (row,) = document(result)["results"]
+    assert row["provision_findings"] == [{"code": "MUST_CHANGE_PENDING", "subject": "policy_flags"}]
+    assert "MUST_CHANGE is pending" in user_apply_view.found(
+        Finding("MUST_CHANGE_PENDING", "policy_flags")
+    )
+
+
+def test_a_shared_document_is_read_once_for_every_login_whose_flags_differ(
+    write_config: WriteConfig, estate: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two logins in one document, each with its flags off: one read."""
+    record = {"check_policy": True, "check_expiration": False}
+    session = _mssql_login(estate)
+    session.accounts["ACME_AUDIT_USER"] = session.accounts["ACME_REPORT_USER"]
+    store = estate["store"]
+    body = {
+        "DB_CREDENTIALS": {"acme_report_user": CURRENT, "acme_audit_user": CURRENT},
+        "policy_flags": {
+            "acme_report_user": {"my-gamma": record},
+            "acme_audit_user": {"my-gamma": record},
+        },
+    }
+    store.write("apps/acme/my-gamma", body, cas=1)
+    reads: list[str] = []
+    real_read = store.read
+
+    def read(path: str, **kw: Any) -> Any:
+        reads.append(path)
+        return real_read(path, **kw)
+
+    monkeypatch.setattr(store, "read", read)
+    config = MSSQL_ROLES.replace("[acme_report_user]", "[acme_report_user, acme_audit_user]")
+
+    result = apply(write_config, "--target", "my-gamma", config=config, json_out=True)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert reads == ["apps/acme/my-gamma"]
+    rows = document(result)["results"]
+    assert [row["provision_findings"][0]["code"] for row in rows] == ["POLICY_FLAGS_HELD"] * 2
+
+
+def test_a_policy_flags_record_of_the_wrong_shape_refuses_the_run(
+    write_config: WriteConfig, estate: dict[str, Any]
+) -> None:
+    """It may be the only copy of the login's flags, so nothing guesses at
+    it, and nothing changes."""
+    session = _mssql_login(estate, {"check_policy": "true", "check_expiration": False})
+
+    result = apply(write_config, "--target", "my-gamma", config=MSSQL_ROLES)
+
+    assert exit_of(result) == ExitCode.FAILURE, result.output
+    assert "record of the policy flags" in message(result)
+    assert session.changes == []
 
 
 def test_refuses_a_target_whose_driver_lacks_user_apply(
@@ -1107,7 +1267,7 @@ def test_run_document_validates_1_112(write_config: WriteConfig, estate: dict[st
     result = apply(write_config, json_out=True)
 
     loaded = document(result)
-    assert loaded["schema_version"] == "1.117"
+    assert loaded["schema_version"] == "1.118"
     assert loaded["command"] == "user.apply"
     beta = next(row for row in loaded["results"] if row["target"] == "appdb-beta")
     assert beta["provision_findings"] == [

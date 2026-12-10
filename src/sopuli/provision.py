@@ -44,7 +44,17 @@ Findings:
   subject is ``account``. The command refuses the target at plan time;
 * ``PLUGIN_NOT_CHANGED``: on MariaDB, an existing account whose plugin is not
   the declared one. Its subject is the account's plugin. A new plugin needs a
-  new password, so the plan leaves it (UC-4 §7.4).
+  new password, so the plan leaves it (UC-4 §7.4);
+* ``MUST_CHANGE_PENDING``: on SQL Server, an existing login whose policy
+  flags differ from the declared ones while ``MUST_CHANGE`` is pending. The
+  server refuses to turn a flag off until the owner changes the password, so
+  the plan leaves them (UC-4 §7.5, #1790 Q2). Its subject is
+  ``policy_flags``;
+* ``POLICY_FLAGS_HELD``: on SQL Server, the same, while the vault holds UC-1's
+  record of the login's flags: a password change in progress set them, and
+  sets them back. The planner never returns it: the command reads the vault
+  after the plan and puts it in place of the ``policy_flags`` step
+  (:func:`hold_flags`).
 
 On SQL Server an account has a part in each database ``mssql.databases``
 names (UC-4 §7.5). :attr:`Desired.databases` lists them, and
@@ -57,7 +67,9 @@ its database, ``<database>.<role>``, in both :attr:`Desired.roles` and
 products. The caller builds each key from a database ``mssql.databases``
 lists and reads roles only there, so a key's database is always a listed one,
 and the first ``.`` ends it: a database name with a ``.`` is refused when the
-config loads (#1794).
+config loads (#1794). An existing login whose ``CHECK_POLICY`` or
+``CHECK_EXPIRATION`` differs from the declared one has a ``policy_flags``
+attribute step, which sets both (#1790, S-B).
 
 A product without default roles, PostgreSQL, says so in
 :attr:`Observed.default_role_step`: the plan has no ``default_role`` step and
@@ -68,6 +80,7 @@ the plan then names the default set after its grants, for a new account too.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
@@ -83,6 +96,11 @@ GRANT_KEPT = "GRANT_KEPT"
 NOT_INHERITED = "NOT_INHERITED"
 NOINHERIT = "NOINHERIT"
 PLUGIN_NOT_CHANGED = "PLUGIN_NOT_CHANGED"
+MUST_CHANGE_PENDING = "MUST_CHANGE_PENDING"
+POLICY_FLAGS_HELD = "POLICY_FLAGS_HELD"
+
+#: The subject of SQL Server's flags step and of its two findings.
+POLICY_FLAGS = "policy_flags"
 
 
 @dataclass(frozen=True)
@@ -298,6 +316,58 @@ def _users(desired: Desired, observed: Observed) -> list[Action]:
     return steps
 
 
+def flags_value(check_policy: bool, check_expiration: bool) -> str:
+    """The ``policy_flags`` step's value, in the server's words."""
+    policy = "ON" if check_policy else "OFF"
+    expiration = "ON" if check_expiration else "OFF"
+    return f"CHECK_POLICY = {policy}, CHECK_EXPIRATION = {expiration}"
+
+
+def _flags(desired: Desired, observed: Observed) -> Action | Finding | None:
+    """On SQL Server, the step that sets an existing login's policy flags,
+    the finding that keeps them, or ``None`` where they match or the login
+    has none (UC-4 §7.5).
+
+    With ``MUST_CHANGE`` pending the server refuses to turn a flag off, and a
+    pending ``MUST_CHANGE`` holds both on, so any difference turns one off:
+    the plan keeps them and reports ``MUST_CHANGE_PENDING`` (#1790, Q2).
+    Where the session could not read ``MUST_CHANGE`` the step is planned, and
+    the driver's plan-time check refuses it where both flags are on, so that
+    it may be pending, as it refuses a run-as login without ALTER ANY LOGIN,
+    which the step needs.
+    """
+    if observed.check_policy is None or observed.check_expiration is None:
+        return None
+    declared = (desired.check_policy, desired.check_expiration)
+    if (observed.check_policy, observed.check_expiration) == declared:
+        return None
+    if observed.must_change:
+        return Finding(MUST_CHANGE_PENDING, POLICY_FLAGS)
+    return Action(ActionKind.ATTRIBUTE, POLICY_FLAGS, flags_value(*declared))
+
+
+def hold_flags(
+    actions: tuple[Action, ...], findings: tuple[Finding, ...]
+) -> tuple[tuple[Action, ...], tuple[Finding, ...]]:
+    """The plan with its ``policy_flags`` step replaced by
+    ``POLICY_FLAGS_HELD``, for a login whose flags UC-1 has recorded in the
+    vault while a password change is in progress. That change sets them back
+    when it ends, and a step here would set them under it (UC-4 §7.5)."""
+    if not sets_flags(actions):
+        return actions, findings
+    kept = tuple(action for action in actions if not _is_flags(action))
+    return kept, (*findings, Finding(POLICY_FLAGS_HELD, POLICY_FLAGS))
+
+
+def sets_flags(actions: Sequence[Action]) -> bool:
+    """Whether the plan has SQL Server's ``policy_flags`` step."""
+    return any(_is_flags(action) for action in actions)
+
+
+def _is_flags(action: Action) -> bool:
+    return action.kind is ActionKind.ATTRIBUTE and action.subject == POLICY_FLAGS
+
+
 def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tuple[Finding, ...]]:
     """Plan the steps for one account: create, create_user, grant, revoke,
     default_role, attribute."""
@@ -330,6 +400,12 @@ def plan(desired: Desired, observed: Observed) -> tuple[tuple[Action, ...], tupl
         else:
             code = GRANT_KEPT
         findings.append(Finding(code, held[k].spelling))
+
+    flags = _flags(desired, observed)
+    if isinstance(flags, Finding):
+        findings.append(flags)
+    elif flags is not None:
+        actions.append(flags)
 
     if not observed.default_role_step:
         # PostgreSQL: a declared role is in effect when its membership is

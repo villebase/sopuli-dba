@@ -10,7 +10,7 @@ import pytest
 
 from sopuli.config.model import ExpandedTarget, Target
 from sopuli.driver.protocol import DriverError, Scope
-from sopuli.provision import Action, ActionKind, Desired
+from sopuli.provision import POLICY_FLAGS, Action, ActionKind, Desired
 
 pyodbc = pytest.importorskip("pyodbc")
 session = pytest.importorskip("sopuli.driver.mssql.session")
@@ -157,7 +157,7 @@ def test_a_step_on_the_login_sends_its_statement_alone(monkeypatch: pytest.Monke
         return provisioning.Step(None, alter)
 
     monkeypatch.setattr(provisioning, "step", flags)
-    action = Action(ActionKind.ATTRIBUTE, provisioning.POLICY_FLAGS, "on, off")
+    action = Action(ActionKind.ATTRIBUTE, POLICY_FLAGS, "on, off")
     assert one.apply_action("acme_app", action, DESIRED)
     assert one.connection.sent == [alter]
     assert seen == [DESIRED]

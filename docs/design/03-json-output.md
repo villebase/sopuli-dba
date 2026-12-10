@@ -6,7 +6,7 @@ for text output that keep it consistent with both.
 `sopuli/output/` produces them, and CI validates the output against the
 published schemas.
 
-Schemas: [`../schemas/sopuli-run-1.117.schema.json`](../schemas/sopuli-run-1.117.schema.json),
+Schemas: [`../schemas/sopuli-run-1.118.schema.json`](../schemas/sopuli-run-1.118.schema.json),
 [`../schemas/sopuli-event-1.25.schema.json`](../schemas/sopuli-event-1.25.schema.json)
 Examples, each from a real run:
 [`../schemas/example-creds-check-drift.json`](../schemas/example-creds-check-drift.json),
@@ -2685,7 +2685,13 @@ role another role granted, which `roles_exact` cannot revoke on 16 and later
 not inherited; and `NOINHERIT`, an account with that attribute, subject
 `account`. From run schema 1.116, on MariaDB: `PLUGIN_NOT_CHANGED`, an
 existing account whose plugin is not the entry's `mariadb.plugin`, subject the
-account's plugin, which the run leaves as it is (UC-4 §7.4). `AMBIGUOUS_ROLE`, `AMBIGUOUS_PROFILE`, `NOT_INHERITED` and
+account's plugin, which the run leaves as it is (UC-4 §7.4). From run schema
+1.118, on SQL Server, each with the subject `policy_flags`:
+`MUST_CHANGE_PENDING`, an existing login whose policy flags differ from the
+declared ones while `MUST_CHANGE` is pending, so the server turns no flag off;
+and `POLICY_FLAGS_HELD`, the same while the vault holds UC-1's record of the
+login's flags for a password change in progress (UC-4 §7.5). The run leaves
+the flags as they are, and a later run sets them. `AMBIGUOUS_ROLE`, `AMBIGUOUS_PROFILE`, `NOT_INHERITED` and
 `NOINHERIT` refuse the run at plan time, so they appear on a result only for a
 personal account another run created after the plan, which is then `SKIPPED`
 (#1749).

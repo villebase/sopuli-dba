@@ -45,7 +45,14 @@ from dataclasses import dataclass
 from sopuli.driver.mssql.admin import bracketed
 from sopuli.driver.mssql.statements import quoted_name
 from sopuli.driver.protocol import Cursor
-from sopuli.provision import Action, ActionKind, Desired, Observed, RoleGrantState
+from sopuli.provision import (
+    POLICY_FLAGS,
+    Action,
+    ActionKind,
+    Desired,
+    Observed,
+    RoleGrantState,
+)
 
 #: The roles guardrail check 4 refuses by name (#1790, S-H): each lets its
 #: holder manage other users in the database.
@@ -100,10 +107,6 @@ FLAGS = (
     "CAST(LOGINPROPERTY(name, 'IsMustChange') AS int) "
     "FROM sys.sql_logins WHERE sid = ?"
 )
-
-#: The subject of the ``attribute`` step that sets a login's two policy
-#: flags, in one statement (#1790, S-B).
-POLICY_FLAGS = "policy_flags"
 
 #: Whether the run-as login may create a login, and may see every login, as
 #: the server evaluates both.
@@ -290,6 +293,13 @@ class Flags:
     must_change: bool | None
     """``None`` where ``IsMustChange`` could not be read."""
 
+    @property
+    def may_be_pending(self) -> bool:
+        """``MUST_CHANGE`` could not be read, and may be pending: it holds
+        both flags on (``19_login_flags_probe.py``, FL5), so a login with
+        either off has none to refuse a change with ``15128``."""
+        return self.must_change is None and self.check_policy and self.check_expiration
+
 
 def _flags(cursor: Cursor, sid: bytes) -> Flags | None:
     """The login's flags, or ``None`` for a login that is not a SQL login.
@@ -415,12 +425,15 @@ def missing(
     revokes: Iterable[str],
     create: bool,
     tablespaces: Iterable[str] = (),
+    flags: bool = False,
 ) -> tuple[str, ...]:
     """What the server lacks for the run, one name each, in a fixed order.
 
     ``grants`` are the keys the run would grant, as the config declares
     them, and ``revokes`` those it would revoke, in the server's spelling.
-    ``create`` is whether the run creates the login.
+    ``create`` is whether the run creates the login, and ``flags`` whether
+    the plan sets an existing login's policy flags: not where it found them
+    as declared, ``MUST_CHANGE`` pending, or the vault's record holding them.
     """
     found: list[str] = []
     if create:
@@ -441,6 +454,8 @@ def missing(
             f"login {account}: the run-as login cannot see it; it needs ALTER ANY LOGIN "
             "or VIEW ANY DEFINITION",
         )
+    if flags and sid is not None:
+        found += _flags_problems(cursor, account, sid)
     listed: dict[str, Database] = {}
     for name in _listed(desired.databases):
         problem, database = _database_problem(cursor, name, sid=sid, account=account)
@@ -456,6 +471,27 @@ def missing(
     for tablespace in sorted(set(tablespaces)):
         found.append(f"tablespace {tablespace}: user apply sets none on SQL Server")
     return tuple(found)
+
+
+def _flags_problems(cursor: Cursor, account: str, sid: bytes) -> list[str]:
+    """What the run lacks for the plan's ``policy_flags`` step. It needs
+    ALTER ANY LOGIN, and a ``MUST_CHANGE`` the session cannot read refuses
+    it, since the server refuses a flag turned off while it is pending
+    (``15128``). A login that is no longer a SQL login is left to the step,
+    which refuses it."""
+    cursor.execute(ALTER_ANY_LOGIN)
+    row = cursor.fetchone()
+    if not (row and row[0]):
+        return [
+            "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)"
+        ]
+    flags = _flags(cursor, sid)
+    if flags is not None and flags.may_be_pending:
+        return [
+            f"login {account}: whether MUST_CHANGE is pending could not be read, so its "
+            "policy flags cannot be set (UC-4 §7.5)"
+        ]
+    return []
 
 
 def _create_problems(cursor: Cursor, account: str) -> list[str]:
@@ -691,7 +727,7 @@ def _flags_step(cursor: Cursor, login: str, sid: bytes, desired: Desired | None)
         desired.check_expiration,
     ):
         return None
-    if flags.must_change is None:
+    if flags.may_be_pending:
         raise ChangedSinceReadError(
             f"login {login}: whether MUST_CHANGE is pending could not be read, so its "
             "policy flags are kept",

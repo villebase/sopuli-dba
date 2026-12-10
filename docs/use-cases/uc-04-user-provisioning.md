@@ -11,10 +11,9 @@ accounts that are missing on the selected targets, grants them their declared
 roles, and sets the attributes an account gets when it is created. **UC-4 is
 specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server. It is built on
 Oracle, PostgreSQL, MySQL and MariaDB, for application and personal
-accounts, and on SQL Server for application accounts.** On SQL Server the
-comparison of an existing login's policy flags and personal accounts are
-not built yet; the table below names the issues that build them. The
-umbrella issue is #1742.
+accounts, and on SQL Server for application accounts.** On SQL Server
+personal accounts are not built yet; the table below names the issue that
+builds them. The umbrella issue is #1742.
 The parts are these:
 
 | Part | Issue |
@@ -42,7 +41,7 @@ The parts are these:
 | The SQL Server reads and plan-time checks | built (#1793) |
 | The SQL Server statements | built (#1793) |
 | `user apply` for application accounts on SQL Server | built, in config schema 5.10 (#1794) |
-| The comparison of an existing SQL Server login's policy flags | not built (#1794) |
+| The comparison of an existing SQL Server login's policy flags | built, in run schema 1.118 (#1794) |
 | `user apply` for personal accounts on SQL Server | not built (#1795) |
 
 A target of another product refuses the whole run, exit 5 (§4).
@@ -1007,18 +1006,42 @@ policy on and expiration off, as `CREATE LOGIN` sets them. Expiration on
 with the policy off is refused when the file loads, exit 9: the server
 keeps expiration only with the policy on. The create sends the declared flags in its own statement, which the
 server takes with a `HASHED` value (`18_user_apply_probe.py`, CT0), so a new
-login never has the policy off. On a login that exists they are to be
-compared on every run, as any attribute (§4), and a difference is to be an
-`attribute` step. That comparison is not built yet (#1794): this build
-reports such a login `IN_SYNC` whatever its flags.
-That holds for a login whose entry sets neither flag: its flags are compared
-with the defaults, so a login a DBA gave `CHECK_EXPIRATION = ON` by hand is
-turned back to off unless the config declares it on. The plan leaves a
-login's flags alone while UC-1's `policy_flags` record, or UC-2's record of
-the flags, is held for it: a rotation or a reset turned the policy off on
-purpose, and will set the flags back itself. It leaves them alone, too, on a
-login with `MUST_CHANGE` pending after UC-2's seen reset, and reports it
-without refusing it.
+login never has the policy off. On a login that exists they are compared on
+every run, as any attribute (§4), and a difference is the `attribute` step
+`policy_flags`, one `ALTER LOGIN … WITH CHECK_POLICY = …, CHECK_EXPIRATION =
+…` that sets both, with no `USE` (`19_login_flags_probe.py`, FL1 to FL4). It
+needs `ALTER ANY LOGIN`; without it the target is refused at plan time, exit
+5. That holds for a login whose entry sets neither flag: its flags are
+compared with the defaults, so a login a DBA gave `CHECK_EXPIRATION = ON` by
+hand is turned back to off unless the config declares it on. Where the config
+declares `CHECK_EXPIRATION` on, the run turns it on for an existing login, and
+the password's age then counts: on a host with a maximum password age, a
+login whose password is older than that may be expired at once. On Linux no
+such expiry was measured (`18_user_apply_probe.py`, CT5).
+
+The plan leaves a login's flags alone, and reports the finding
+`POLICY_FLAGS_HELD`, while UC-1's `policy_flags` record is held for it in the
+vault: a rotation turned the policy off on purpose, and will set the flags
+back itself, to the flags it recorded; a `user apply` after it sets the
+declared ones. The record is read during the plan, `--dry-run` included, and
+only for a login whose flags differ, so a run that changes no flags reads the
+vault only for an account to create. Each document is read once. So a run
+that finds such a login needs a vault it can read, as one that creates an
+account does: a store that cannot be read refuses the run. The hold comes
+before the plan-time check, so a held login needs no `ALTER ANY LOGIN`. A
+record of the wrong shape refuses the run, exit 1, as it refuses `creds
+apply`.
+
+A `creds apply` that starts after the plan found no record can meet the
+step. Its change sends `CHECK_POLICY = OFF` in the same statement as the
+value, so a policy the step turned on does not refuse it, and it then sets
+the recorded flags back. That race is accepted: the next `user apply` sets
+the declared flags. UC-2's record of the flags is not held yet (open: #1795). The plan leaves them alone, too, on a
+login with `MUST_CHANGE` pending, as after UC-2's seen reset, where the server
+refuses to turn a flag off, `15128` (FL5): it reports the finding
+`MUST_CHANGE_PENDING` and does not refuse the run. A later run, once the owner
+has changed the password, sets them. Neither finding changes the account's
+state, as `TABLESPACE_NOT_MOVED` does not.
 
 **An existing database user.** A user mapped to the login by SID counts as
 the login's user, whatever its name. A user of the login's name with another
@@ -1064,7 +1087,8 @@ as `db_datareader` and `db_owner`. A fixed role that was granted by hand is
 reported.
 
 **The run-as login** needs `ALTER ANY LOGIN` to create the login, and to
-change the policy flags of one that exists. In each
+change the policy flags of one that exists, which also reads whether
+`MUST_CHANGE` is pending (`19_login_flags_probe.py`, FL5). In each
 database it needs a user, `ALTER ANY USER` to create the account's user, and,
 for each declared role, `ALTER` on the role or `ALTER ANY ROLE`, to add a
 member or drop one. A fixed role, such as `db_datareader`, needs membership
@@ -1142,8 +1166,9 @@ DBA's run-as account.
   schema 1.114, a minor bump, and a sample is checked against the schema
   (invariant 12). Run schema 1.115 adds the three finding codes of §7.2,
   PostgreSQL's `GRANT_KEPT`, `NOT_INHERITED` and `NOINHERIT`. Run schema 1.116
-  adds MariaDB's `PLUGIN_NOT_CHANGED` (§7.4), and 1.117 SQL Server's step,
-  `create_user` (§4).
+  adds MariaDB's `PLUGIN_NOT_CHANGED` (§7.4), 1.117 SQL Server's step,
+  `create_user` (§4), and 1.118 SQL Server's `MUST_CHANGE_PENDING` and
+  `POLICY_FLAGS_HELD` (§7.5).
   `03-json-output.md` §3 has the state `CREATED`, the six action kinds and
   `results[].provision_findings`.
 - **A personal account's create** names the delivery method in

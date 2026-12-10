@@ -741,6 +741,7 @@ class OracleSession(ClosesConnection):
         declared: frozenset[str] = frozenset(),
         desired: Desired | None = None,
         sets_default: bool = False,
+        attributes: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         """What this target lacks for the run
         (:func:`~sopuli.driver.oracle.provisioning.missing`). ``GRANT ANY
@@ -749,7 +750,7 @@ class OracleSession(ClosesConnection):
         role of the same name refuses. ``account`` is ignored: an existing
         Oracle user is never a role. ``declared`` is ignored: an Oracle name
         has no host part."""
-        del account, declared, desired, sets_default
+        del account, declared, desired, sets_default, attributes
         role_admin = self.scope().supports(ROLE_ADMIN)
         with traced_cursor(self.connection) as cursor:
             return missing_for_provisioning(

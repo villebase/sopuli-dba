@@ -71,7 +71,7 @@ on which Oracle release, and what it showed.
 | File | Purpose |
 |---|---|
 | [schemas/sopuli-config-5.10.schema.json](schemas/sopuli-config-5.10.schema.json) | JSON Schema (2020-12) for the config file (P3). Generated from the config layer by `python -m sopuli.config.schema` — never edited by hand |
-| [schemas/sopuli-run-1.117.schema.json](schemas/sopuli-run-1.117.schema.json) | JSON Schema (2020-12) for the `--output json` document — the current one; earlier minors stay published beside it, with the exceptions that `design/03-json-output.md` §8 names, because a build emitting `schema_version: "1.20"` has to be able to fetch what it validates against |
+| [schemas/sopuli-run-1.118.schema.json](schemas/sopuli-run-1.118.schema.json) | JSON Schema (2020-12) for the `--output json` document — the current one; earlier minors stay published beside it, with the exceptions that `design/03-json-output.md` §8 names, because a build emitting `schema_version: "1.20"` has to be able to fetch what it validates against |
 | [schemas/sopuli-event-1.25.schema.json](schemas/sopuli-event-1.25.schema.json) | JSON Schema for `--output jsonl` events |
 | [schemas/example-creds-check-drift.json](schemas/example-creds-check-drift.json) | Worked example: a scheduled check finding drift in one of two PDBs |
 | [schemas/example-creds-status-rollover.json](schemas/example-creds-status-rollover.json) | Worked example: `creds status` with a rollover window open, a password in its grace period, and a run-level warning |
@@ -1720,8 +1720,7 @@ PostgreSQL, for application accounts (#1763) and personal accounts (#1764),
 on MySQL, for application accounts (#1776) and personal accounts
 (#1777), on MariaDB, for application accounts (#1788) and personal
 accounts (#1789), and on SQL Server, for application accounts (#1794)**.
-On SQL Server the comparison of an existing login's policy flags (#1794)
-and personal accounts (#1795) are not built yet (open: #1742).
+On SQL Server personal accounts (#1795) are not built yet (open: #1742).
 
 UC-4 answers what UC-1 left to it. `creds apply` still creates no account
 (Q8); `user apply` does, as the run-as account, never as the service account.

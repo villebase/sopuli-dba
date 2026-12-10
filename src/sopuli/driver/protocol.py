@@ -1866,6 +1866,7 @@ class Provisioner(Protocol):
         declared: frozenset[str] = frozenset(),
         desired: Desired | None = None,
         sets_default: bool = False,
+        attributes: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         """What the target lacks for the run, one name each, such as
         ``"role ACME_APP_ROLE"``, ``"role ACME_APP_ROLE: no ADMIN OPTION"``,
@@ -1886,7 +1887,10 @@ class Provisioner(Protocol):
         ``default_role`` step: MariaDB reads both, since an account there has
         one default role, its plugin comes from the entry, and setting the
         default needs a right of its own (UC-4 §7.4). The other products
-        ignore them. An empty tuple means the target can be
+        ignore them. ``attributes`` are the subjects of the plan's
+        ``attribute`` steps: SQL Server reads it, since its ``policy_flags``
+        step needs ALTER ANY LOGIN, and a step held for the vault's record is
+        not in it (UC-4 §7.5). An empty tuple means the target can be
         provisioned. The command turns a non-empty one into exit 5
         (invariant 4).
         """

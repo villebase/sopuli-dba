@@ -98,9 +98,13 @@ def test_a_run_as_login_a_deny_blinds_is_told_the_drivers_cause(cause: str) -> N
     hint = _refused(cause).hint or ""
 
     assert "GRANT VIEW ANY DEFINITION" not in hint
+    assert "revoke" in hint
+    assert "DENY" in hint
     assert "the run-as login" in hint
-    assert "the tool login" not in hint
-    assert hint == cause.replace("the tool login", "the run-as login")
+    assert "tool login" not in hint
+    assert "this login" not in hint
+    assert "role: names a server role" in hint
+    assert "02-mssql-privileges.md §9" in hint
 
 
 def test_a_role_every_login_holds_is_refused() -> None:

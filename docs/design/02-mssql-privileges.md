@@ -915,7 +915,9 @@ memberships there, as the run-as login, never as the tool login
   holding none. Where a `role:` entry reaches the target, the run-as login
   needs `VIEW ANY DEFINITION`, as the tool login does (§2.2); without it the
   plan refuses the target, exit 5, as `role_lookup` missing, and names the
-  grant. `user apply` does not act on personal logins yet
+  grant. A DENY of `VIEW ANY SECURITY DEFINITION` or `VIEW DEFINITION` to the
+  run-as login hides the roles too (§5); the hint then names the DENY to
+  revoke. `user apply` does not act on personal logins yet
   (open: #1795).
 
 These statements give a run-as login `acme_dba` the rights in a database

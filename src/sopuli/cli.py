@@ -234,7 +234,7 @@ from sopuli.driver.clusters import (
     scope_and_claim,
 )
 from sopuli.driver.grants import PrivilegeSurvey, PrivilegeViewState
-from sopuli.driver.mssql.admin import ROLE_LOOKUP_REMEDY
+from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
 from sopuli.driver.oracle.wallet import survey as wallet_survey
 from sopuli.driver.protocol import (
     ACCOUNT_LOCK_STATE,
@@ -7766,26 +7766,32 @@ def _plan_user_apply(
 #: TODO(#1816): MySQL and MariaDB do not yet.
 USER_APPLY_ROLE_QUESTION_TYPES = EVERY_ACCOUNT_ROLE_TYPES & frozenset({MSSQL})
 
-#: Why `user apply` cannot read a SQL Server `role:` entry where the run-as
-#: login lacks the grant: it connects as the run-as login, not the tool login
-#: the driver's hint names.
-_RUN_AS_ROLE_LOOKUP_HINT = (
+#: Why `user apply` cannot read a SQL Server `role:` entry: it connects as
+#: the run-as login, not the tool login the driver's hint names.
+_RUN_AS_ROLE_LOOKUP = (
     "a personal_accounts: entry's role: names a server role, and the run-as login "
     "cannot see every server role and which roles each role holds, so the logins the "
-    "entry admits cannot be told: GRANT VIEW ANY DEFINITION to the run-as login "
-    "(02-mssql-privileges.md §9)"
+    "entry admits cannot be told: "
 )
+
+#: The fix for each cause the driver names in ``remedy``, said of the run-as
+#: login (02-mssql-privileges.md §9).
+_RUN_AS_ROLE_LOOKUP_FIXES = {
+    ROLE_LOOKUP_REMEDY: "GRANT VIEW ANY DEFINITION to the run-as login",
+    DENIED_SECURITY: "revoke the DENY of VIEW ANY SECURITY DEFINITION to the run-as login",
+    PARTIAL_READ: (
+        "revoke any DENY of VIEW DEFINITION to the run-as login, and run the command again"
+    ),
+}
 
 
 def _run_as_role_lookup_hint(error: UnsupportedCapabilityError) -> str:
     """The hint for a SQL Server `role_lookup` refusal in `user apply`, by
-    its cause, the driver's ``remedy``: the grant the run-as login lacks, or
-    the driver's own words for a DENY or a read to run again, said of the
-    run-as login, which is the login that read."""
-    remedy = error.remedy
-    if remedy is None or remedy == ROLE_LOOKUP_REMEDY:
-        return _RUN_AS_ROLE_LOOKUP_HINT
-    return remedy.replace("the tool login", "the run-as login")
+    its cause, the driver's ``remedy``: the grant the run-as login lacks, a
+    DENY that hides the roles from it, or a read to run again."""
+    remedy = error.remedy or ROLE_LOOKUP_REMEDY
+    fix = _RUN_AS_ROLE_LOOKUP_FIXES.get(remedy, _RUN_AS_ROLE_LOOKUP_FIXES[ROLE_LOOKUP_REMEDY])
+    return f"{_RUN_AS_ROLE_LOOKUP}{fix} (02-mssql-privileges.md §9)"
 
 
 def _refuse_role_rules_for_user_apply(session: Any, config: Config, target: ExpandedTarget) -> None:

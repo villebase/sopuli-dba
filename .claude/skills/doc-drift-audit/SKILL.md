@@ -75,24 +75,29 @@ the agent cannot read this skill.
 | uc1 | `docs/use-cases/uc-01-app-credential-sync.md` |
 | scenarios | `docs/scenarios/*.md` |
 | uc2 | `docs/use-cases/uc-02-personal-account-passwords.md` |
+| uc3 | `docs/use-cases/uc-03-run-statement.md` |
+| uc4 | `docs/use-cases/uc-04-user-provisioning.md` |
 | uc5 | `docs/use-cases/uc-05-fleet-reports.md` |
 | oracle | `docs/design/02-oracle-privileges.md` |
 | measurements | `docs/measurements.md` |
-| products | `docs/design/00-principles.md`, `docs/design/02-postgres-privileges.md`, `docs/design/02-mysql-privileges.md`, `docs/design/02-mariadb-privileges.md`, `docs/design/02-mssql-privileges.md` |
+| products-1 | `docs/design/00-principles.md`, `docs/design/02-postgres-privileges.md`, `docs/design/02-mysql-privileges.md` |
+| products-2 | `docs/design/02-mariadb-privileges.md`, `docs/design/02-mssql-privileges.md` |
 | process | `docs/design/04-testing.md`, `docs/workflow.md`, `docs/maintainer-environments.md`, `test/README.md`, `CONTRIBUTING.md`, `CLAUDE.md`, `.github/copilot-instructions.md` |
 | front | `README.md`, `SECURITY.md`, `docs/getting-started.md`, `docs/security-model.md` |
 | local-testing | `docs/local-testing.md` |
 | register | `docs/README.md` |
 | log-1 | `docs/decisions/log.md`, from the start to the line before `## #892` |
 | log-2 | `docs/decisions/log.md`, from `## #892` to the line before `## #1267` |
-| log-3 | `docs/decisions/log.md`, from `## #1267` to the end |
+| log-3 | `docs/decisions/log.md`, from `## #1267` to the line before `## #1500` |
+| log-4 | `docs/decisions/log.md`, from `## #1500` to the end |
 | adrs | `docs/decisions/adr-*.md` |
 | code | module docstrings, docstrings and comments in `src/sopuli/**/*.py` |
 
 Three files are split, because a sweep of a whole one goes shallow. One sweep of
 all of `03-json-output.md` checked only about 2 claims per 1,000 words (#1086).
 `01-configuration.md` is over 30,000 words (#1359), and `log.md` over 50,000
-(#1523). Split each at the heading the table names, so that every audit compares
+(#1523). The products area is split by document instead, as it passed 38,000
+words (#1834). Split each at the heading the table names, so that every audit compares
 the same parts. Find the heading's line number before you start, and tell each
 agent its range of lines and that another agent covers the rest. `log.md`
 grows at its end, so its last part grows. When that part passes 30,000 words,
@@ -102,10 +107,10 @@ row from it to the end, and add the new part to the decision-record note below.
 Some areas need a note after the file list in the prompt:
 
 - **measurements**: "Check `docs/measurements.md` against the headers of the scripts in
-  `sql/oracle/`, `sql/postgres/`, `sql/mysql/` and `sql/mariadb/` (a Python
+  `sql/oracle/`, `sql/postgres/`, `sql/mysql/`, `sql/mariadb/` and `sql/mssql/` (a Python
   probe's docstring is its header). Dated results are allowed in
   `docs/measurements.md`; do not report them as narration."
-- **oracle** and **products**: "Dated measurement results quoted from `docs/measurements.md` are
+- **oracle**, **products-1** and **products-2**: "Dated measurement results quoted from `docs/measurements.md` are
   allowed; do not report them as narration, but check that they agree with
   `docs/measurements.md`."
 - **process**: "The sources of truth also include `.github/workflows/*.yml`, the
@@ -113,7 +118,7 @@ Some areas need a note after the file list in the prompt:
 - **local-testing**: "This page shows the current build, so a sample the build
   no longer prints, or a `schema_version` older than the newest schema of its
   own kind in `docs/schemas/` (run, event or config), is `FALSE`."
-- **register**, **log-1**, **log-2**, **log-3** and **adrs**: "Decision records and ADRs record why a decision was made, so
+- **register**, **log-1**, **log-2**, **log-3**, **log-4** and **adrs**: "Decision records and ADRs record why a decision was made, so
   describing the rejected options is not narration. An ADR's *Context*
   section describes the situation when the decision was made; do not report
   it. Report claims about the current build that are false, and status claims

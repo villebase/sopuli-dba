@@ -45,6 +45,7 @@ from sopuli.config.selection import select
 from sopuli.config.targets import MSSQL
 from sopuli.delivery import Receipt
 from sopuli.driver import guardrails
+from sopuli.driver.mssql.errors import ALREADY_EXISTS, SESSION_KILLED
 from sopuli.driver.mysql_family.errors import CANNOT_USER
 from sopuli.driver.postgres.errors import DUPLICATE_OBJECT
 from sopuli.driver.postgres.roles import ascii_lower
@@ -317,6 +318,20 @@ class AccountResult:
         return self.state not in (ERROR, SKIPPED, NOT_ATTEMPTED)
 
 
+def observe(
+    session: Any, account: str, target_type: str | None, databases: Sequence[str] = ()
+) -> Observed:
+    """``account`` as the session reads it for `user apply`. A SQL Server
+    login has a part in each database its entry lists (UC-4 §7.5), so its
+    session takes ``databases`` on every read; a read that asks only whether
+    the login exists passes none."""
+    if target_type == MSSQL:
+        found: Observed = session.observe_account(account, databases)
+    else:
+        found = session.observe_account(account)
+    return found
+
+
 def desired_for(config: Config, binding: Binding) -> Desired:
     """What the config declares for one application account on one target.
 
@@ -335,13 +350,8 @@ def desired_for(config: Config, binding: Binding) -> Desired:
             plugin = application.mariadb.plugin
             mssql = application.mssql
             break
-    if mssql.databases:
-        # A SQL Server role is a database role, keyed `<database>.<role>` for
-        # each listed database (`sopuli.provision`). The config refuses the
-        # block on another product, and `roles` without it on SQL Server.
-        roles = frozenset(f"{database}.{role}" for database in mssql.databases for role in roles)
     return Desired(
-        roles=roles,
+        roles=_in_databases(roles, mssql),
         exact=exact,
         profile=attributes_for(config, binding).profile,
         default_tablespace=oracle.default_tablespace,
@@ -354,24 +364,41 @@ def desired_for(config: Config, binding: Binding) -> Desired:
     )
 
 
+def _in_databases(roles: frozenset[str], mssql: MssqlOptions) -> frozenset[str]:
+    """The declared roles, each keyed ``<database>.<role>`` for each database
+    ``mssql.databases`` lists, since a SQL Server role is a database role
+    (`sopuli.provision`). Unchanged where the block lists none: the config
+    refuses the block on another product, and `roles` without it on SQL
+    Server."""
+    if not mssql.databases:
+        return roles
+    return frozenset(f"{database}.{role}" for database in mssql.databases for role in roles)
+
+
 def desired_for_rule(
     config: Config, rule: PersonalAccountRule, account: str, target: str
 ) -> Desired:
     """What one `personal_accounts:` entry declares for an account it admits.
 
-    The roles, the Oracle attributes and the MariaDB plugin are the entry's.
-    The profile is its policy's ``account.profile``, the entry's ``policy:``
-    or ``defaults.policy`` (UC-4 §3).
+    The roles, the Oracle attributes, the MariaDB plugin and the SQL Server
+    databases and flags are the entry's. The profile is its policy's
+    ``account.profile``, the entry's ``policy:`` or ``defaults.policy``
+    (UC-4 §3). An existing login's flags are compared only where the entry
+    names its accounts: a predicate entry gets roles only (UC-4 §7.5).
     """
     binding = Binding(account=account, target=target, policy=rule.policy)
     return Desired(
-        roles=frozenset(role.upper() for role in rule.roles),
+        roles=_in_databases(frozenset(role.upper() for role in rule.roles), rule.mssql),
         exact=rule.roles_exact,
         profile=attributes_for(config, binding).profile,
         default_tablespace=rule.oracle.default_tablespace,
         temporary_tablespace=rule.oracle.temporary_tablespace,
         quotas=rule.oracle.quota,
         plugin=rule.mariadb.plugin,
+        databases=rule.mssql.databases,
+        check_policy=rule.mssql.policy,
+        check_expiration=rule.mssql.expiration,
+        compare_flags=not rule.is_predicate,
     )
 
 
@@ -443,7 +470,8 @@ def plan_personal(
     binding = Binding(account=account, target=target)
     here = f"{target}: {account}"
     nothing = Desired(frozenset(), False, None, None, None, ())
-    observed = session.observe_account(account)
+    read_in = () if candidate.named is None else candidate.named.mssql.databases
+    observed = observe(session, account, target_type, read_in)
     if not observed.exists:
         rule = candidate.named
         if rule is None:
@@ -517,6 +545,10 @@ def plan_personal(
         ), []
     assert state is not None  # an entry admitted it, so it was read
     desired = desired_for_rule(config, admitting[0], account, target)
+    if target_type == MSSQL and desired.databases != read_in:
+        # A predicate entry lists its own databases, which the first read
+        # could not know.
+        observed = observe(session, account, target_type, desired.databases)
     actions, findings = plan(desired, observed)
     refusal = _guardrails(session, account, target_type, frozenset({state.name}))
     planned = AccountPlan(binding, desired, True, actions, findings, refusal=refusal, personal=True)
@@ -580,12 +612,7 @@ def plan_target(
     others, problems = _other_rules(session, config, target) if bindings else ({}, [])
     for binding in bindings:
         desired = desired_for(config, binding)
-        # A SQL Server login has a part in each listed database (UC-4 §7.5).
-        observed = (
-            session.observe_account(binding.account, desired.databases)
-            if target_type == MSSQL
-            else session.observe_account(binding.account)
-        )
+        observed = observe(session, binding.account, target_type, desired.databases)
         actions, findings = plan(desired, observed)
         refusal = None
         if observed.exists:
@@ -902,9 +929,21 @@ _EXISTS, _ABSENT, _UNKNOWN = "exists", "absent", "unknown"
 #: A cancelled statement there, ``57014``, leaves a session that can read.
 #: MySQL's and MariaDB's drivers categorize a server gone or a connection
 #: lost, ``2006`` and ``2013``, as ``connectivity`` too
-#: (`driver/mysql_family/errors.py`).
+#: (`driver/mysql_family/errors.py`). SQL Server's driver categorizes a
+#: connection gone, SQLSTATE class ``08``, as ``connectivity``. A session the
+#: server ended, as a ``KILL`` does, answers ``596``, which is listed here
+#: (`driver/mssql/errors.py`).
 _SESSION_LOST = frozenset(
-    {"ORA-03113", "ORA-03114", "ORA-03135", "ORA-00028", "ORA-01013", "DPY-4011", "DPI-1080"}
+    {
+        "ORA-03113",
+        "ORA-03114",
+        "ORA-03135",
+        "ORA-00028",
+        "ORA-01013",
+        "DPY-4011",
+        "DPI-1080",
+        str(SESSION_KILLED),
+    }
 )
 
 #: Each product's answer to a create whose name another account or role has:
@@ -912,12 +951,14 @@ _SESSION_LOST = frozenset(
 #: ``42710``, ``duplicate_object``, to PostgreSQL's `CREATE ROLE`
 #: (`driver/postgres/errors.py`), and ``1396`` to MySQL's and MariaDB's
 #: `CREATE USER` (`driver/mysql_family/errors.py`, measured in #1774 and
-#: #1786).
+#: #1786), and ``15025`` to SQL Server's `CREATE LOGIN`
+#: (`driver/mssql/errors.py`, measured in #1791).
 NAME_CONFLICT = {
     "oracle": "ORA-01920",
     "postgresql": DUPLICATE_OBJECT,
     "mysql": str(CANNOT_USER),
     "mariadb": str(CANNOT_USER),
+    "mssql": str(ALREADY_EXISTS),
 }
 
 
@@ -957,7 +998,7 @@ CREATED_DESPITE_ERROR = (
 )
 
 
-def _settle(session: Any, account: str, cause: BaseException) -> str:
+def _settle(session: Any, account: str, cause: BaseException, target_type: str | None) -> str:
     """Whether a personal create that raised after its statement went out
     took effect: read the account again where the session can still answer.
 
@@ -972,7 +1013,7 @@ def _settle(session: Any, account: str, cause: BaseException) -> str:
     ):
         return _UNKNOWN
     try:
-        observed = session.observe_account(account)
+        observed = observe(session, account, target_type)
     except Exception:  # noqa: BLE001 -- an unanswered read settles nothing
         return _UNKNOWN
     return _EXISTS if observed.exists else _ABSENT
@@ -1133,11 +1174,13 @@ def _apply_account(
                 # PostgreSQL every role of the name is the account (#1759).
                 # On MySQL a role is an account, and the read finds it; a
                 # `1396` where no account exists is settled by the read
-                # below too, on MariaDB as on MySQL.
+                # below too, on MariaDB as on MySQL. On SQL Server `15025`
+                # answers any server principal of the name, a server role
+                # too, and the read settles it the same way.
                 with contextlib.suppress(Exception):
-                    beaten = bool(session.observe_account(account).exists)
+                    beaten = bool(observe(session, account, one.target_type).exists)
             settled = (
-                _settle(session, account, cause)
+                _settle(session, account, cause, one.target_type)
                 if undelivered and sent and one.personal and not beaten
                 else None
             )

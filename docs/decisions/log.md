@@ -7399,3 +7399,24 @@ the register.
   Group database and documenting the remapping after a failover. Refusing
   `db_owner` only. Refusing every fixed role: `db_datareader` is the usual
   read-only grant.
+
+## #1795
+
+- **Decided:** 2026-12-10, #1795
+- **Question:** on SQL Server, a personal entry declared by `role:` admits
+  the logins that hold a server role, and `user apply` grants its `roles` to
+  them. #1790 has a login's policy flags compared on every run, and an entry
+  that writes no flags declares the server's defaults, policy on and
+  expiration off. Are the flags compared on the logins such an entry admits?
+- **Decision:** The maintainer's, as recommended. The flags are compared only
+  on an entry that names its accounts in `accounts:`. An entry declared by
+  `role:` or `profile:` gets roles only, and `mssql.check_policy` or
+  `mssql.check_expiration` on such an entry is refused when the file loads,
+  exit 9, as `mariadb.plugin` is.
+- **Why:** a predicate creates nothing (UC-4 §3), and the logins it admits
+  belong to people whose flags a DBA may have set by hand. Adding `roles` to
+  a `role:` entry should not change every admitted login's flags.
+- **Rejected:** comparing the flags on every login the entry acts on: one
+  `roles` line would reset hand-set flags across a role's logins. Comparing
+  them only where the entry writes them: an unwritten flag would then mean
+  the default on a named entry and nothing on a predicate one.

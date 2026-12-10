@@ -131,6 +131,27 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
             at=at.key("mariadb").key("plugin"),
             hint="name the accounts to create in an entry of their own, with `accounts:`",
         )
+    mssql = build_mssql(entry.get("mssql"), at=at.key("mssql"))
+    flag = next(
+        (
+            key
+            for key, value in (
+                ("check_policy", mssql.check_policy),
+                ("check_expiration", mssql.check_expiration),
+            )
+            if value is not None
+        ),
+        None,
+    )
+    if flag is not None and "accounts" not in entry:
+        # A predicate entry gets roles only: the logins it admits keep the
+        # flags they have, which may have been set by hand (UC-4 §7.5).
+        raise ConfigError(
+            f"`mssql: {flag}` sits on an entry declared by `{declared[0]}:`, whose "
+            "logins keep their policy flags",
+            at=at.key("mssql").key(flag),
+            hint="set the flags in an entry that names its accounts, with `accounts:`",
+        )
     return PersonalAccountRule(
         accounts=_build_accounts(entry, at=at) if "accounts" in entry else (),
         profile=optional_string(entry, "profile", at=at),
@@ -141,7 +162,7 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
         roles_exact=roles_exact,
         oracle=build_oracle(entry.get("oracle"), at=at.key("oracle"), allowed=CREATION_KEYS),
         mariadb=mariadb,
-        mssql=build_mssql(entry.get("mssql"), at=at.key("mssql")),
+        mssql=mssql,
     )
 
 

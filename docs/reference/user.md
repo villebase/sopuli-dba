@@ -45,14 +45,15 @@ with the plugin `mariadb.plugin` names, and makes the one declared role
 its default role. A role is named alone, with no host. An existing
 account's plugin is reported, never changed.
 
-On SQL Server it creates an application login as the config writes it,
-with the policy flags `mssql.check_policy` and `mssql.check_expiration`
-declare, policy on and expiration off by default, and gives it a user in
-each database `mssql.databases` lists, the first its default. Each role
-is a database role, granted in each of those databases. An existing
-login's flags are set to the declared ones, except while `MUST_CHANGE` is
-pending or a `creds apply` has recorded them in the vault, which the run
-reports. A personal account there is not built yet.
+On SQL Server it creates a login as the config writes it, with the policy
+flags `mssql.check_policy` and `mssql.check_expiration` declare, policy
+on and expiration off by default, and gives it a user in each database
+`mssql.databases` lists, the first its default. Each role is a database
+role, granted in each of those databases. An existing login's flags are
+set to the declared ones, except while `MUST_CHANGE` is pending or a
+`creds apply` has recorded them in the vault, which the run reports. A
+personal entry declared by `role:` gets roles only, and leaves the flags
+of the logins it admits alone.
 
 It connects as the account `run_as:` or `--as` names. On Oracle that needs
 `CREATE USER`, `ALTER USER`, and `ADMIN OPTION` or `GRANT ANY ROLE` for

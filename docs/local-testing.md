@@ -4953,6 +4953,73 @@ sopuli: user apply is refused, and nothing was changed on any target:
 
 Each run prints the `ssl_mode: REQUIRED` warning of §*A MariaDB server*.
 
+On SQL Server, save `user-apply-personal-mssql.yaml`: it is
+`user-apply-mssql.yaml` with a personal entry, `delivery:` and
+`reset_records:` in place of the application. The entry lists the databases
+its roles are granted in:
+
+```yaml
+personal_accounts:
+  - accounts: [dev_alpha, dev_beta]
+    roles: [acme_read_role]
+    mssql: { databases: [acme] }
+```
+
+The run-as login `dba_mssql`, set up for `user apply` on SQL Server above,
+creates the login:
+
+```
+$ sopuli --config user-apply-personal-mssql.yaml user apply --account dev_alpha
+Plan: 1 account x 1 target = 1 account   [dev]
+
+ACCOUNT    TARGET     INTENT                      SECRET
+dev_alpha  mssql-dev  create, create_user, grant  -
+
+ACCOUNT    TARGET     STEP
+dev_alpha  mssql-dev  create the account with a new password, delivered by `vault_wrapped`
+dev_alpha  mssql-dev  create the login's user in database acme
+dev_alpha  mssql-dev  grant ACME.ACME_READ_ROLE
+
+ACCOUNT    TARGET     STATE    DETAIL
+dev_alpha  mssql-dev  CREATED  created the account with a new password, delivered by `vault_wrapped`; created the login's user in database acme; granted ACME.ACME_READ_ROLE
+
+1 of 1 accounts changed
+
+hand this to dev_alpha for mssql-dev; it unwraps once:
+
+    <TOKEN>
+
+It stops working at 2026-12-10T10:33:33.345061Z, and the first unwrap is the
+last. Do not unwrap it to check -- that spends the person's one read, and
+them finding it spent is the only warning either of you gets.
+```
+
+The login has the policy on and expiration off, the defaults, and the
+password is not expired: `IsMustChange` is 0. Its user in `acme` is a member
+of the role:
+
+```
+$ docker exec sopuli-test-mssql-2022-1 /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Sopuli-test-1 -W -h -1 -Q "SET NOCOUNT ON; SELECT l.name, l.is_policy_checked, l.is_expiration_checked, CAST(LOGINPROPERTY(l.name, 'IsMustChange') AS int), l.default_database_name, r.name FROM sys.sql_logins AS l JOIN acme.sys.database_principals AS u ON u.sid = l.sid JOIN acme.sys.database_role_members AS m ON m.member_principal_id = u.principal_id JOIN acme.sys.database_principals AS r ON r.principal_id = m.role_principal_id WHERE l.name = 'dev_alpha'"
+dev_alpha 1 0 0 acme acme_read_role
+```
+
+`account list` shows the record:
+
+```
+$ sopuli --config user-apply-personal-mssql.yaml account list
+ACCOUNT    TARGET     DECLARED BY  STATUS           DB_PW_CHANGED  RESET_AT
+dev_alpha  mssql-dev  names        OPEN             2026-12-10     2026-12-10T10:18:33.691836Z
+dev_beta   mssql-dev  names        ACCOUNT_MISSING  -              -
+
+2 declared accounts, 2 on the selected targets (1 not present)
+```
+
+A second run is `IN_SYNC`, and draws nothing. Each run prints the
+`trust_server_certificate` warning of §*A SQL Server instance*. An entry
+declared by `role:` names a server role; with one on the target, the run-as
+login also needs `VIEW ANY DEFINITION`, as the tool login does, or the plan
+refuses the target, exit 5.
+
 ---
 
 ## 10. Refusals worth seeing once

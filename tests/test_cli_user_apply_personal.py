@@ -26,7 +26,12 @@ from sopuli.config.model import ResetRecords
 from sopuli.delivery import Receipt
 from sopuli.driver.mariadb.roles import PublicRoleError
 from sopuli.driver.mysql.roles import MandatoryRoleError
-from sopuli.driver.protocol import ACCOUNT_ALTERATION, DriverError, UserState
+from sopuli.driver.protocol import (
+    ACCOUNT_ALTERATION,
+    DriverError,
+    UnsupportedCapabilityError,
+    UserState,
+)
 from sopuli.exit_codes import ExitCode
 from sopuli.lock import (
     Holder,
@@ -135,7 +140,6 @@ class PersonalSession(ProvisionSession):
         #: The roles `describe_user` reports, by account, which a `role:`
         #: entry admits by.
         self.roles_of: dict[str, tuple[str, ...]] = {}
-
         #: On this observe, counting from 1, the account appears, as if
         #: another run created it after the plan.
         self.appears_on: int | None = None
@@ -1465,3 +1469,173 @@ def test_a_mariadb_store_that_keeps_the_database_name_gets_the_folded_host(
     assert [account for account, _ in personal["backend"].delivered] == [
         "Dev_Alpha@myhost.example.com"
     ]
+
+
+# ------------------------------------------------------ SQL Server, #1795 ---
+
+#: The target is a SQL Server instance, under the same name, so the fixtures
+#: serve it. Both entries list the database their roles are granted in, and
+#: the named entry declares expiration on (UC-4 §7.5).
+MSSQL = (
+    JOURNALLED.replace(
+        "    type: oracle\n    environment: dev\n    dsn: db-alpha.example.com:1521/ALPHA\n",
+        "    type: mssql\n    environment: dev\n    dsn: db-alpha.example.com:1433\n",
+    )
+    .replace(
+        "  - accounts: [dev_alpha, dev_beta]\n    roles: [acme_read_role]\n",
+        "  - accounts: [dev_alpha, dev_beta]\n    roles: [acme_read_role]\n"
+        "    mssql: { databases: [acme], check_expiration: true }\n",
+    )
+    .replace(
+        "  - role: acme_hand_role\n    roles: [acme_read_role]\n",
+        "  - role: acme_hand_role\n    roles: [acme_read_role]\n    mssql: { databases: [acme] }\n",
+    )
+)
+
+
+def ms_record_at(account: str = ACCOUNT) -> str:
+    records = ResetRecords(vault="vault-dev", prefix=PREFIX)
+    return record_path(records, target=TARGET, account=account, product="mssql")
+
+
+def _ms_login(*, roles: tuple[RoleGrantState, ...], policy: bool, expiration: bool) -> Any:
+    """A login with a user in `acme`, and the flags given."""
+    return converged(
+        roles=roles,
+        default_tablespace=None,
+        temporary_tablespace=None,
+        quotas=(),
+        maintained_roles=frozenset(),
+        profile=None,
+        default_role_step=False,
+        spelling_exact=False,
+        users=frozenset({"ACME"}),
+        check_policy=policy,
+        check_expiration=expiration,
+        must_change=False,
+    )
+
+
+def test_a_sql_server_personal_login_is_created_with_its_databases_and_flags(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """UC-4 §5.2 on SQL Server: deliver, create, grant, record. The create
+    gets the entry's databases and flags, and its role is keyed by database."""
+    assert "type: mssql" in MSSQL
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"], row["delivered"]) == ("CREATED", True, "vault_wrapped")
+    assert personal["events"][:2] == ["deliver", "create"]
+    (created,) = personal["session"].created_desired
+    assert created.databases == ("acme",)
+    assert (created.check_policy, created.check_expiration) == (True, True)
+    assert created.roles == frozenset({"acme.ACME_READ_ROLE"})
+    assert personal["journal"].read(ms_record_at()) is not None
+    # The plan's read and the read under the lock each name the databases,
+    # which SQL Server's session requires.
+    assert personal["session"].observed_databases == [("acme",), ("acme",)]
+
+
+def test_a_named_sql_server_login_gets_the_entrys_flags(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """An entry that names its accounts declares the flags, and every run
+    compares an existing login's with them (UC-4 §7.5)."""
+    personal["session"].accounts[ACCOUNT.upper()] = _ms_login(
+        roles=(RoleGrantState("acme.ACME_READ_ROLE", True),), policy=True, expiration=False
+    )
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    assert personal["events"] == ["attribute"]
+    assert personal["backend"].delivered == []
+
+
+def test_a_role_rule_grants_its_roles_and_leaves_the_flags_alone(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A `role:` entry gets roles only: the login it admits keeps its flags,
+    which differ from the server's defaults here (UC-4 §7.5, #1795)."""
+    member = "dev_gamma"
+    personal["session"].accounts[member.upper()] = _ms_login(roles=(), policy=True, expiration=True)
+    personal["session"].roles_of[member.upper()] = ("acme_hand_role",)
+
+    result = apply(write_config, "--account", member, config=MSSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert (row["state"], row["changed"]) == ("IN_SYNC", True)
+    assert personal["events"] == ["grant"]
+    assert personal["backend"].delivered == []
+    # No entry names the login, so the first read asks only whether it
+    # exists; the plan reads it again in the databases the entry lists.
+    assert personal["session"].observed_databases == [(), ("acme",)]
+    assert personal["session"].resolved == ["acme_hand_role"]
+
+
+def test_a_run_as_login_that_cannot_read_the_server_roles_is_refused(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """Every login would read as holding no server role, so no `role:` rule
+    would admit one: the plan refuses the target, exit 5, and names the grant
+    the run-as login needs (invariant 4)."""
+    personal["session"].resolve_error = UnsupportedCapabilityError(
+        "role_lookup", target=TARGET, hint="the tool login cannot see every server role"
+    )
+
+    result = apply(write_config, "--account", "dev_gamma", config=MSSQL)
+
+    refused = json.loads(result.stdout)
+    assert refused["exit_code"] == ExitCode.UNSUPPORTED_CAPABILITY, result.output
+    assert "GRANT VIEW ANY DEFINITION to the run-as login" in refused["error"]["hint"]
+    assert personal["events"] == []
+
+
+def test_a_sql_server_create_another_actor_beat_hands_nothing_over(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """`15025` is SQL Server's answer to a `CREATE LOGIN` whose name a
+    principal has (#1791): with a read that finds the login, another actor
+    created it after the read under the lock (UC-4 §6)."""
+    beaten = DriverError("15025: The server principal 'dev_alpha' already exists.", code="15025")
+    beaten.password_sent = True
+    personal["session"].create_error = beaten
+    personal["session"].commits_then_raises = True
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert "delivered" not in row
+    assert "15025" in row["error"]["message"]
+    assert "does not hold its password" in row["error"]["hint"]
+    assert TOKEN not in result.output
+    assert personal["journal"].read(ms_record_at()) is None
+    assert len(personal["session"].observed_databases) == personal["session"].observes
+
+
+def test_a_killed_session_leaves_a_sql_server_create_unknown(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A `KILL` answers `596`, after which the session reads nothing: the
+    login may exist, so the delivered password is handed over."""
+    killed = DriverError(
+        "596: Cannot continue the execution because the session is in the kill state.",
+        code="596",
+    )
+    killed.password_sent = True
+    personal["session"].create_error = killed
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    (row,) = rows(result)
+    assert row["state"] == "ERROR"
+    assert row["delivered"] == "vault_wrapped"
+    # The plan's read and the read under the lock; none after the create.
+    assert personal["session"].observes == 2

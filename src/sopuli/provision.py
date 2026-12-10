@@ -259,6 +259,10 @@ class Desired:
     The default is the server's. No other product reads it."""
     check_expiration: bool = False
     """On SQL Server, ``CHECK_EXPIRATION``, as :attr:`check_policy`."""
+    compare_flags: bool = True
+    """Whether an existing login's flags are compared with these. ``False``
+    for a personal entry declared by a predicate, which gets roles only
+    (UC-4 §7.5)."""
 
 
 class ActionKind(StrEnum):
@@ -325,8 +329,8 @@ def flags_value(check_policy: bool, check_expiration: bool) -> str:
 
 def _flags(desired: Desired, observed: Observed) -> Action | Finding | None:
     """On SQL Server, the step that sets an existing login's policy flags,
-    the finding that keeps them, or ``None`` where they match or the login
-    has none (UC-4 §7.5).
+    the finding that keeps them, or ``None`` where they match, the login
+    has none, or the entry declares its logins by a predicate (UC-4 §7.5).
 
     With ``MUST_CHANGE`` pending the server refuses to turn a flag off, and a
     pending ``MUST_CHANGE`` holds both on, so any difference turns one off:
@@ -336,6 +340,8 @@ def _flags(desired: Desired, observed: Observed) -> Action | Finding | None:
     it may be pending, as it refuses a run-as login without ALTER ANY LOGIN,
     which the step needs.
     """
+    if not desired.compare_flags:
+        return None
     if observed.check_policy is None or observed.check_expiration is None:
         return None
     declared = (desired.check_policy, desired.check_expiration)

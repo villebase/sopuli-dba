@@ -45,7 +45,7 @@ on which Oracle release, and what it showed.
 | [design/04-testing.md](design/04-testing.md) | What can and cannot be containerised, capability-driven matrix, tiering, fault injection, release gates |
 | [use-cases/uc-01-app-credential-sync.md](use-cases/uc-01-app-credential-sync.md) | UC-1: application DB account credentials, vault as master — `generate` / `apply` / `check` / `rotate` |
 | [use-cases/uc-02-personal-account-passwords.md](use-cases/uc-02-personal-account-passwords.md) | UC-2: a person's own database account — the `account` verbs, password reset, the reset record, and delivery methods |
-| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle, PostgreSQL, MySQL and MariaDB for application and personal accounts, and on SQL Server for application accounts |
+| [use-cases/uc-04-user-provisioning.md](use-cases/uc-04-user-provisioning.md) | UC-4: user provisioning — `user apply` creates declared accounts and grants their roles. Specified on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server; built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server for application and personal accounts |
 | [use-cases/uc-05-fleet-reports.md](use-cases/uc-05-fleet-reports.md) | UC-5: read-only reports across a fleet — accounts, privileges and rotation history. Built on Oracle, PostgreSQL, MySQL, MariaDB and SQL Server |
 | [workflow.md](workflow.md) | Binding: branching (`issue-<n>-<slug>`, no long-lived integration branch), Conventional Commits, release-please and the 0.x policy |
 | [measurements.md](measurements.md) | What ran on which Oracle release, when, and what it showed: the one place for release-by-release results |
@@ -1719,8 +1719,9 @@ for application accounts (#1748) and personal accounts (#1749), on
 PostgreSQL, for application accounts (#1763) and personal accounts (#1764),
 on MySQL, for application accounts (#1776) and personal accounts
 (#1777), on MariaDB, for application accounts (#1788) and personal
-accounts (#1789), and on SQL Server, for application accounts (#1794)**.
-On SQL Server personal accounts (#1795) are not built yet (open: #1742).
+accounts (#1789), and on SQL Server, for application accounts (#1794) and
+personal accounts (#1795)**. On SQL Server, `user apply` does not yet hold the
+flags UC-2's record keeps for a login (open: #1795).
 
 UC-4 answers what UC-1 left to it. `creds apply` still creates no account
 (Q8); `user apply` does, as the run-as account, never as the service account.

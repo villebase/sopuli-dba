@@ -132,6 +132,9 @@ but they make none of the promises above. They are:
 
 - the personal-account commands (UC-2), `sopuli account …`, on every database;
 - the fleet reports (UC-5), `sopuli report …`, which read and change nothing;
+- `sopuli sql run` (UC-3), one statement on many targets;
+- `sopuli user apply` (UC-4), which creates declared accounts and grants
+  their roles;
 - MySQL, MariaDB and SQL Server;
 - OCI Vault, the `file` store, and the tool's own credentials in the OS
   keyring.
@@ -153,10 +156,11 @@ still open — start at [`docs/README.md`](https://github.com/villebase/sopuli-d
 
 ## What this is not
 
-- It **does not create or drop database accounts.** The account has to exist
-  already.
-- It **does not manage grants, roles or privileges.** That is a separate feature,
-  and it is not built.
+- It **does not drop database accounts.** `sopuli user apply` creates the
+  accounts the config declares, and nothing removes one.
+- It **does not create roles or grant privileges.** `sopuli user apply` grants
+  the roles the config declares, which must already exist. A privilege
+  granted directly is reported, never changed.
 - It **does not support a database that keeps no passwords**, such as IBM
   Db2, where the operating system, LDAP, Kerberos or RACF checks the logon. The tool
   changes a password the database stores, so it has nothing to change there.

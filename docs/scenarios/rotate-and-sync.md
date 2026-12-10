@@ -541,7 +541,7 @@ changes it. This one is a profile setting, and one `ALTER PROFILE` changes it.
 | exit 8 | a confirmation was declined, or a `readonly` setting refused the command |
 | `the vault did not read back the new password for: ...`, exit 4 | every database has the new password and the promotion was written, but the vault serves a different value when read back, or does not answer the read. Nothing needs undoing on a database. Look at the vault, for example a replica behind its primary |
 
-Every command also takes `--output json` for a machine-readable version of the
+Every command on this page also takes `--output json` for a machine-readable version of the
 same run, with passwords redacted. The contract is in
 [03-json-output.md](../design/03-json-output.md).
 

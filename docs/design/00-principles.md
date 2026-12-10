@@ -294,7 +294,7 @@ entry lists UC-1's `creds generate`, `apply`, `check`, `rotate`, `status` and
 too, and PyMySQL with PyNaCl comes with `sopuli-dba[mariadb]`. `doctor`
 connects to a MariaDB server and reports the scope, `server` (#1268). The
 MariaDB entry lists UC-1's `creds generate`, `apply`, `check`, `rotate` and
-`status` (#1270), UC-2's commands (#1272), `finish-rollover` (#1271), and
+`status` (#1270), UC-2's commands (#1272), `finish-rollover` (#1271),
 UC-5's three `report` commands (#1460, #1462, #1483), `sql run` (#1712) and
 `user apply` (#1788, #1789): every command that connects to a target. The config accepts `type: mssql`, and pyodbc comes with
 `sopuli-dba[mssql]`, beside Microsoft's ODBC Driver 18, a system package
@@ -303,10 +303,10 @@ Server instance and reports the scope, `server`, and the driver reads a
 declared login. Its entry lists UC-1's `creds generate`, `apply`, `rotate`
 and `finish-rollover`, which change a password (#1551), `creds check`, which
 logs in on a Linux host and is refused at plan time on any other (#1552),
-`creds status` (#1631), UC-5's three reports (#1555), and UC-2's `account list`, `account suspend`
+`creds status` (#1631), UC-5's three reports (#1555), `sql run` (#1727),
+`user apply` (#1794, #1795), and UC-2's `account list`, `account suspend`
 and `account reset-password` on both paths, with `account expire-password`
-refused at plan time by capability (#1554), `sql run` (#1727), and
-`user apply` (#1794, #1795). What
+refused at plan time by capability (#1554). What
 PostgreSQL lacks, such as a rollover window, a profile, or a forced password
 change at next login, is refused at plan time by capability, not by product. A libpq older than 16 is a property of the client,
 not of the target, and is refused per account during the run: an accepted

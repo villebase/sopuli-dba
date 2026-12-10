@@ -732,7 +732,8 @@ look", and `doctor` names this grant. Any other failure reading either value is
 `ORA-00904`, which no grant fixes. So is a session that finds no row of its own
 in the view, since every connection measured has at least one. Only
 `safety.require_encryption` branches on this answer: it refuses the target at
-plan time with exit 5, and counts `unknown` as not encrypted. Without it the
+plan time with exit 5, or refuses the target's row during the run where the
+plan could not reach it, and counts `unknown` as not encrypted. Without it the
 answer never stops a run, unlike a failed capability probe. A connection over any transport other than TCP or
 TCPS is also `unknown`, because none has been measured.
 
@@ -1178,10 +1179,10 @@ Before any `ALTER USER`, the tool refuses when the target account:
    MariaDB it is any privilege `ON *.*` except `USAGE`, any privilege on the
    `mysql` schema, or any `PROXY` grant, held directly or through a role
    (`02-mariadb-privileges.md` §5 has MariaDB's sources). On SQL Server it is
-   membership of an administrative server role, or a server-level grant that
-   can change logins, held directly or through a server role
+   membership of an administrative server role, or a grant that can change
+   logins or such a role, held directly or through a server role
    (`02-mssql-privileges.md` §5 has the list, #1567). The refusal names the first five and counts the rest.
-   On MySQL it applies only to a verb that sets a password: `account suspend`
+   On MySQL and SQL Server it applies only to a verb that sets a password: `account suspend`
    and `account expire-password` take power away, and may act on such an
    account. The account the session is connected as is exempt, because the
    tool already has its power; check 7 still refuses it unless `--force`

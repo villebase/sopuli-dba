@@ -83,7 +83,7 @@ the agent cannot read this skill.
 | products-1 | `docs/design/00-principles.md`, `docs/design/02-postgres-privileges.md`, `docs/design/02-mysql-privileges.md` |
 | products-2 | `docs/design/02-mariadb-privileges.md`, `docs/design/02-mssql-privileges.md` |
 | process | `docs/design/04-testing.md`, `docs/workflow.md`, `docs/maintainer-environments.md`, `test/README.md`, `CONTRIBUTING.md`, `CLAUDE.md`, `.github/copilot-instructions.md` |
-| front | `README.md`, `SECURITY.md`, `docs/getting-started.md`, `docs/security-model.md` |
+| front | `README.md`, `SECURITY.md`, `docs/getting-started.md`, `docs/security-model.md`, `docs/tested-releases.md`, `docs/upgrading.md` |
 | local-testing | `docs/local-testing.md` |
 | register | `docs/README.md` |
 | log-1 | `docs/decisions/log.md`, from the start to the line before `## #892` |
@@ -96,13 +96,17 @@ the agent cannot read this skill.
 Three files are split, because a sweep of a whole one goes shallow. One sweep of
 all of `03-json-output.md` checked only about 2 claims per 1,000 words (#1086).
 `01-configuration.md` is over 30,000 words (#1359), and `log.md` over 50,000
-(#1523). The products area is split by document instead, as it passed 38,000
-words (#1834). Split each at the heading the table names, so that every audit compares
-the same parts. Find the heading's line number before you start, and tell each
-agent its range of lines and that another agent covers the rest. `log.md`
-grows at its end, so its last part grows. When that part passes 30,000 words,
-pick a later `## #N` heading, end the part's row at the line before it, add a
-row from it to the end, and add the new part to the decision-record note below.
+(#1523). Split each at the heading the table names, so that every audit
+compares the same parts. Find the heading's line number before you start, and
+tell each agent its range of lines and that another agent covers the rest.
+`log.md` grows at its end, so its last part grows. When that part passes 30,000
+words, pick a later `## #N` heading, end the part's row at the line before it,
+add a row from it to the end, and add the new part to the decision-record note
+below.
+
+An area of several files is split by file instead. The products area passed
+38,000 words and became `products-1` and `products-2` (#1834). Each agent gets
+its files whole, with no line ranges.
 
 Some areas need a note after the file list in the prompt:
 
@@ -179,4 +183,6 @@ claim true. Before anything is filed:
    - the issues filed.
 
 Compare the numbers with the previous record. The past runs are the issues
-titled `docs: drift audit`, and #626, which holds the trial.
+titled `docs: drift audit`, and #626, which holds the trial. Where an area was
+split since that record, add up the new parts before you compare them with
+the old area.

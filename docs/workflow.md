@@ -106,8 +106,8 @@ the one required check (#1120).
     open needs the network, so the `pending-work` workflow checks that weekly
     instead of on each pull request.
   - `tests/test_measurements.py` checks that `docs/measurements.md` and the
-    header of each SQL script and Python probe in `sql/oracle/` name the same
-    Oracle releases.
+    header of each SQL script and Python probe in `sql/oracle/`, `sql/postgres/`,
+    `sql/mysql/`, `sql/mariadb/` and `sql/mssql/` name the same releases.
   - `tests/test_warning_codes.py` checks that every warning and error code in
     `src/` has a row in `03-json-output.md` §3, and that each series, warnings
     and errors, has no number used twice and no gap.

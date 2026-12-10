@@ -556,6 +556,7 @@ def plan_target(
     *,
     declared: frozenset[str],
     personal: Sequence[PersonalCandidate] = (),
+    flags_held: Callable[[Binding], bool] | None = None,
 ) -> TargetPlan:
     """Read and plan every account on one target, and name what refuses the run.
 
@@ -564,6 +565,13 @@ def plan_target(
     waives here (UC-4 §4); one they turn away is planned with its refusal and
     is not checked further. ``personal`` are the personal accounts to plan
     after the application accounts.
+
+    ``flags_held`` says whether the vault holds UC-1's record of an
+    application login's policy flags. It is asked only where the plan sets
+    them, on SQL Server, and before the plan-time check, so a held step
+    needs no right. Where it does, the step becomes ``POLICY_FLAGS_HELD``: a
+    password change in progress turned the policy off and sets the recorded
+    flags back itself, and a later run compares them again (UC-4 §7.5).
     """
     accounts: list[AccountPlan] = []
     on_target = declared_on(config, target)
@@ -582,6 +590,9 @@ def plan_target(
         refusal = None
         if observed.exists:
             refusal = _guardrails(session, binding.account, target_type, declared)
+        asks = refusal is None and sets_flags(actions)
+        if asks and flags_held is not None and flags_held(binding):
+            actions, findings = hold_flags(actions, findings)
         accounts.append(
             AccountPlan(binding, desired, observed.exists, actions, findings, refusal=refusal)
         )
@@ -736,6 +747,7 @@ def _lacks(
             declared=declared,
             desired=desired,
             sets_default=any(a.kind is ActionKind.DEFAULT_ROLE for a in actions),
+            attributes=frozenset(attributes),
         )
     )
     scope = session.scope()
@@ -780,42 +792,6 @@ def refuse_problems(plans: Sequence[TargetPlan]) -> None:
             "it lacks, or correct the config; UC-4 §4 lists each refusal"
         ),
     )
-
-
-def setting_flags(plans: Mapping[str, TargetPlan]) -> list[Binding]:
-    """The application accounts whose plan sets a SQL Server login's policy
-    flags: the ones whose vault document :func:`hold_held_flags` asks
-    about."""
-    return [
-        one.binding
-        for plan in plans.values()
-        for one in plan.accounts
-        if not one.personal and one.refusal is None and sets_flags(one.actions)
-    ]
-
-
-def hold_held_flags(
-    plans: Mapping[str, TargetPlan], held: Callable[[Binding], bool]
-) -> dict[str, TargetPlan]:
-    """``plans`` with each ``policy_flags`` step that ``held`` says UC-1's
-    record holds replaced by the finding ``POLICY_FLAGS_HELD`` (UC-4 §7.5).
-
-    UC-1 records a login's flags in the vault while a password change has its
-    policy off, and sets them back when the login has passed. A step here
-    would set them under that change, and the change would then set the
-    recorded ones back. So the flags wait for it, and a later run compares
-    them again.
-    """
-    out: dict[str, TargetPlan] = {}
-    for name, target in plans.items():
-        accounts = []
-        for one in target.accounts:
-            if not one.personal and sets_flags(one.actions) and held(one.binding):
-                actions, findings = hold_flags(one.actions, one.findings)
-                one = replace(one, actions=actions, findings=findings)
-            accounts.append(one)
-        out[name] = replace(target, accounts=tuple(accounts))
-    return out
 
 
 def refuse_no_current(missing: Sequence[Binding]) -> None:

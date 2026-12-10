@@ -169,6 +169,8 @@ class ProvisionSession(FakeSession):
         self.checked_declared: list[frozenset[str]] = []
         #: Each ``desired`` the plan's check was given.
         self.checked_desired: list[Desired | None] = []
+        #: Each ``attributes`` the plan's check was given.
+        self.checked_attributes: list[frozenset[str]] = []
         #: Each ``desired`` `create_account` was given.
         self.created_desired: list[Desired] = []
         #: The account `create_account` leaves; Oracle's, with no role, if unset.
@@ -201,10 +203,12 @@ class ProvisionSession(FakeSession):
         declared: frozenset[str] = frozenset(),
         desired: Desired | None = None,
         sets_default: bool = False,
+        attributes: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         self.checked_accounts.append(account)
         self.checked_declared.append(declared)
         self.checked_desired.append(desired)
+        self.checked_attributes.append(attributes)
         if create is not None and create.upper() in self.role_names:
             return (*self.lacks, f"account {create.upper()}: a role of that name exists")
         return self.lacks
@@ -653,6 +657,8 @@ def test_a_sql_server_logins_other_flags_are_set_to_the_declared_ones(
 
     assert exit_of(result) == ExitCode.SUCCESS, result.output
     assert session.applied == [FLAGS_STEP]
+    # The plan-time check is told, so SQL Server names ALTER ANY LOGIN.
+    assert session.checked_attributes == [frozenset({"policy_flags"})]
     (row,) = document(result)["results"]
     assert row["actions"] == [
         {
@@ -674,6 +680,9 @@ def test_a_sql_server_logins_flags_wait_while_the_vault_records_them(
 
     assert exit_of(result) == ExitCode.SUCCESS, result.output
     assert session.applied == []
+    # Held before the plan-time check, so no right is asked for the step
+    # (the review of #1812).
+    assert session.checked_attributes == [frozenset()]
     (row,) = document(result)["results"]
     assert (row["state"], row["changed"], row["actions"]) == ("IN_SYNC", False, [])
     assert row["provision_findings"] == [{"code": "POLICY_FLAGS_HELD", "subject": "policy_flags"}]

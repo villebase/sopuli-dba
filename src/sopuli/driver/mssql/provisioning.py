@@ -418,12 +418,15 @@ def missing(
     revokes: Iterable[str],
     create: bool,
     tablespaces: Iterable[str] = (),
+    flags: bool = False,
 ) -> tuple[str, ...]:
     """What the server lacks for the run, one name each, in a fixed order.
 
     ``grants`` are the keys the run would grant, as the config declares
     them, and ``revokes`` those it would revoke, in the server's spelling.
-    ``create`` is whether the run creates the login.
+    ``create`` is whether the run creates the login, and ``flags`` whether
+    the plan sets an existing login's policy flags: not where it found them
+    as declared, ``MUST_CHANGE`` pending, or the vault's record holding them.
     """
     found: list[str] = []
     if create:
@@ -444,8 +447,8 @@ def missing(
             f"login {account}: the run-as login cannot see it; it needs ALTER ANY LOGIN "
             "or VIEW ANY DEFINITION",
         )
-    if sid is not None:
-        found += _flags_problems(cursor, account, sid, desired)
+    if flags and sid is not None:
+        found += _flags_problems(cursor, account, sid)
     listed: dict[str, Database] = {}
     for name in _listed(desired.databases):
         problem, database = _database_problem(cursor, name, sid=sid, account=account)
@@ -463,27 +466,20 @@ def missing(
     return tuple(found)
 
 
-def _flags_problems(cursor: Cursor, account: str, sid: bytes, desired: Desired) -> list[str]:
-    """What the run lacks for the ``policy_flags`` step, where the plan has
-    one: the login's flags differ from the declared ones and ``MUST_CHANGE``
-    is not pending (:func:`sopuli.provision.plan`). The step needs ALTER ANY
-    LOGIN, and a ``MUST_CHANGE`` the session cannot read refuses it, since
-    the server refuses a flag turned off while it is pending (``15128``)."""
-    flags = _flags(cursor, sid)
-    if flags is None or flags.must_change:
-        return []
-    if (flags.check_policy, flags.check_expiration) == (
-        desired.check_policy,
-        desired.check_expiration,
-    ):
-        return []
+def _flags_problems(cursor: Cursor, account: str, sid: bytes) -> list[str]:
+    """What the run lacks for the plan's ``policy_flags`` step. It needs
+    ALTER ANY LOGIN, and a ``MUST_CHANGE`` the session cannot read refuses
+    it, since the server refuses a flag turned off while it is pending
+    (``15128``). A login that is no longer a SQL login is left to the step,
+    which refuses it."""
     cursor.execute(ALTER_ANY_LOGIN)
     row = cursor.fetchone()
     if not (row and row[0]):
         return [
             "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)"
         ]
-    if flags.must_change is None:
+    flags = _flags(cursor, sid)
+    if flags is not None and flags.must_change is None:
         return [
             f"login {account}: whether MUST_CHANGE is pending could not be read, so its "
             "policy flags cannot be set (UC-4 §7.5)"

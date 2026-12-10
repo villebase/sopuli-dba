@@ -41,7 +41,8 @@ _FOUND = {
     ),
     "POLICY_FLAGS_HELD": (
         "policy flags not changed: the vault records them while a password change is in "
-        "progress; `creds apply` sets them back"
+        "progress; `creds apply` sets the recorded flags back, and `user apply` sets the "
+        "declared ones after it"
     ),
 }
 

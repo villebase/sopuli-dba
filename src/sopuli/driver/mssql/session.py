@@ -140,7 +140,7 @@ from sopuli.exit_codes import ExitCode
 from sopuli.output.debug import logger
 from sopuli.passwords import ByteLimit
 from sopuli.policy_flags import PolicyFlags
-from sopuli.provision import Action, Desired, Observed
+from sopuli.provision import POLICY_FLAGS, Action, Desired, Observed
 from sopuli.secrets import Secret
 
 LOG = logger("mssql")
@@ -1056,10 +1056,13 @@ class MssqlSession(StatementRunning, ClosesConnection):
         declared: frozenset[str] = frozenset(),
         desired: Desired | None = None,
         sets_default: bool = False,
+        attributes: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
         """What this server lacks for the run
         (:func:`~sopuli.driver.mssql.provisioning.missing`). ``desired``
-        carries ``mssql.databases``. ``profile`` is ignored: the verb names a
+        carries ``mssql.databases``, and ``attributes`` holds
+        ``policy_flags`` where the plan sets the login's flags, which needs
+        ALTER ANY LOGIN. ``profile`` is ignored: the verb names a
         profile for every account, since SQL Server has none, and so are
         ``declared`` and ``sets_default``: a login has no host, and there is
         no default-role step."""
@@ -1076,6 +1079,7 @@ class MssqlSession(StatementRunning, ClosesConnection):
                 revokes=revokes,
                 create=create is not None,
                 tablespaces=tablespaces,
+                flags=POLICY_FLAGS in attributes,
             )
         )
 

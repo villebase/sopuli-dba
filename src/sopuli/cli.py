@@ -7143,7 +7143,6 @@ def user_apply_command(
             # A dry run that could not reach a target cannot tell, so it
             # reports that target as failed instead.
             refuse_undeclared_account(named)
-        plans = _user_apply_flag_holds(plans, config, run)
         secrets, notes = _user_apply_secrets(plans, config, run)
         planned = [one for each in plans.values() for one in each.accounts]
         # The plan again, with each unit's intent the steps planned for it, and
@@ -7741,6 +7740,7 @@ def _plan_user_apply(
             [binding for binding in bindings if binding.target == name],
             declared=declared,
             personal=[one for one in personal if one.target == name],
+            flags_held=lambda binding: _policy_flags_held(binding, config, run),
         )
     user_apply.refuse_problems(list(plans.values()))
     for one in connections:
@@ -7756,37 +7756,27 @@ def _plan_user_apply(
     return plans
 
 
-def _user_apply_flag_holds(
-    plans: Mapping[str, user_apply.TargetPlan], config: Config, run: Invocation
-) -> dict[str, user_apply.TargetPlan]:
-    """``plans`` with each SQL Server login's ``policy_flags`` step held
-    where the vault records the login's flags (UC-4 §7.5): a `creds apply`
-    has its policy off for a password change, and sets them back itself.
+def _policy_flags_held(binding: Binding, config: Config, run: Invocation) -> bool:
+    """Whether the vault holds UC-1's record of the binding's SQL Server
+    login's policy flags (UC-4 §7.5): a `creds apply` has its policy off for
+    a password change, and sets the recorded flags back itself.
 
-    Only the documents of the accounts whose plan sets the flags are read,
-    never written, and nothing is locked. A record of the wrong shape refuses
-    the run, exit 1, before anything changes
-    (:class:`~sopuli.policy_flags.PolicyFlagsUnreadableError`): it may be the
-    only copy of the login's flags, and nothing here guesses at it.
+    Asked during the plan, only for an account whose plan sets the flags,
+    `--dry-run` included. Its document is read, never written, and nothing
+    is locked. A record of the wrong shape refuses the run, exit 1, before
+    anything changes (:class:`~sopuli.policy_flags.PolicyFlagsUnreadableError`):
+    it may be the only copy of the login's flags, and nothing here guesses at
+    it. A binding with no vault document has no record.
     """
-    setting = user_apply.setting_flags(plans)
-    readable = [one for one in setting if one.secret is not None and one.vault is not None]
-    if not readable:
-        return dict(plans)
-    keys = _document_keys(readable)
+    if binding.secret is None or binding.vault is None:
+        return False
+    keys = _document_keys([binding])
     stores = _staged_stores(_stores_for({key.store for key in keys}, config, run=run), run)
-    documents = _read_documents(keys, stores, run=run)
-
-    def held(binding: Binding) -> bool:
-        if binding not in readable or binding.secret is None:
-            return False
-        stored = _stored_document(binding, documents)
-        if stored is None:
-            return False
-        layout = stage_layout(binding.secret)
-        return policy_flags.recorded(stored.data, layout, binding.target) is not None
-
-    return user_apply.hold_held_flags(plans, held)
+    stored = _stored_document(binding, _read_documents(keys, stores, run=run))
+    if stored is None:
+        return False
+    layout = stage_layout(binding.secret)
+    return policy_flags.recorded(stored.data, layout, binding.target) is not None
 
 
 def _user_apply_secrets(

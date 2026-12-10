@@ -661,9 +661,12 @@ _NO_ALTER_ANY_LOGIN = (
 )
 
 
-def _flags_missing(flags: Answers, *, alter_any_login: int = 1) -> tuple[str, ...]:
+def _flags_missing(
+    flags: Answers, *, alter_any_login: int = 1, step: bool = True
+) -> tuple[str, ...]:
+    """``step`` is whether the plan sets the flags."""
     answers = {**_login(), **_db("acme"), **_user("acme"), **flags}
-    return _missing({**answers, ALTER_ANY_LOGIN: [(alter_any_login,)]}, "acme")
+    return _missing({**answers, ALTER_ANY_LOGIN: [(alter_any_login,)]}, "acme", flags=step)
 
 
 def test_flags_to_set_need_alter_any_login() -> None:
@@ -674,18 +677,11 @@ def test_flags_to_set_with_alter_any_login_lack_nothing() -> None:
     assert _flags_missing(_flags(0, 0)) == ()
 
 
-@pytest.mark.parametrize(
-    "flags",
-    [
-        pytest.param(_flags(1, 0), id="the declared flags"),
-        pytest.param(_flags(1, 1, 1), id="must change pending"),
-        pytest.param({}, id="not a SQL login"),
-    ],
-)
-def test_flags_the_plan_does_not_set_need_no_right(flags: Answers) -> None:
-    """No step, so no right: the declared flags already, a pending
-    MUST_CHANGE, which the plan reports, and a login with no flags."""
-    assert _flags_missing(flags, alter_any_login=0) == ()
+def test_flags_the_plan_does_not_set_need_no_right() -> None:
+    """The plan decides: the flags as declared, a pending MUST_CHANGE, or
+    the vault's record holding them (the review of #1812). The flags here
+    differ from the declared ones, as a held login's do."""
+    assert _flags_missing(_flags(0, 0), alter_any_login=0, step=False) == ()
 
 
 def test_flags_to_set_where_must_change_could_not_be_read_are_refused() -> None:

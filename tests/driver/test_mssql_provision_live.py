@@ -20,7 +20,13 @@ session_module = pytest.importorskip("sopuli.driver.mssql.session")
 
 from sopuli.config.model import ExpandedTarget, Target, TargetMssql  # noqa: E402
 from sopuli.driver.protocol import Credential, DriverError  # noqa: E402
-from sopuli.provision import Action, ActionKind, Desired, RoleGrantState  # noqa: E402
+from sopuli.provision import (  # noqa: E402
+    POLICY_FLAGS,
+    Action,
+    ActionKind,
+    Desired,
+    RoleGrantState,
+)
 from sopuli.secrets import Secret  # noqa: E402
 
 DB = "w2_acme_up_db"
@@ -199,17 +205,19 @@ def test_a_login_without_the_rights_is_named_for_each(made: Any) -> None:
 
 
 def test_an_existing_login_with_its_user_needs_no_alter_any_user(made: Any) -> None:
-    """The login's own flags are declared, so no step needs ALTER ANY LOGIN."""
-    desired = replace(_desired(), check_policy=False)
-    assert _check(made, VIEWER, account=ACCOUNT, desired=desired) == ()
+    assert _check(made, VIEWER, account=ACCOUNT) == ()
 
 
 def test_an_existing_login_whose_flags_differ_needs_alter_any_login(made: Any) -> None:
-    """The login was made with the policy off; the default declares it on."""
-    assert _check(made, VIEWER, account=ACCOUNT) == (
+    """The login was made with the policy off, the default declares it on,
+    and the plan's step is named to the check."""
+    step = frozenset({POLICY_FLAGS})
+    assert _check(made, VIEWER, account=ACCOUNT, attributes=step) == (
         "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)",
     )
-    assert _check(made, account=ACCOUNT) == ()
+    assert _check(made, account=ACCOUNT, attributes=step) == ()
+    # Held for the vault's record, the plan has no step, and needs no right.
+    assert _check(made, VIEWER, account=ACCOUNT) == ()
 
 
 def test_a_role_whose_name_holds_a_dot_and_a_space_is_checked_as_one_name(made: Any) -> None:

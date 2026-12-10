@@ -1055,8 +1055,9 @@ def _render(
             f"{expanded.target.type}, where an account has no host",
             at=at,
             hint=(
-                "{host} is a MySQL account's host. Use {account} or {user} here, or give "
-                "the MySQL targets an application entry of their own"
+                "{host} is a MySQL or MariaDB account's host. Use {account} or {user} "
+                "here, or give the MySQL and MariaDB targets an application entry of "
+                "their own"
             ),
         )
     rendered = substitute(ref, tokens, at=at, source=_SCOPE)
@@ -1205,7 +1206,7 @@ def _tokens(application: Application, account: str, expanded: ExpandedTarget) ->
 
     Three absences are deliberate. A target with no `environment` contributes no
     `{env}`, one with no container no `{container}`, and one that is not MySQL
-    no `{host}` -- so a template using one against a target that has none fails
+    or MariaDB no `{host}` -- so a template using one against a target that has none fails
     to render, which §10 requires of any unresolved token. `{application}` is
     the documented exception: §7 says it is empty in the inline form, so it is
     present and empty rather than missing.

@@ -121,12 +121,15 @@ def test_a_config_with_no_binding_at_all_is_allowed() -> None:
 # ------------------------------------------------ the inline key boundary ---
 
 
-@pytest.mark.parametrize("key", ["targets", "vault", "oracle", "name"])
+@pytest.mark.parametrize(
+    "key", ["targets", "vault", "oracle", "mariadb", "mssql", "kubernetes", "name"]
+)
 def test_application_only_keys_are_not_inline_keys(key: str) -> None:
     """`targets:` at the top level is the estate's target list, not a selector.
 
-    That collision is why the inline form carries only the four keys §1's
-    skeleton lists plus `secret`. A top-level `targets:` must therefore be left
+    That collision is why the inline form carries only the seven keys of
+    `INLINE_KEYS`: the four §1's skeleton lists, `secret`, `roles` and
+    `roles_exact`. A top-level `targets:` must therefore be left
     for the estate section to read -- not silently absorbed into the inline
     application, where it would quietly narrow what the tool acts on.
     """

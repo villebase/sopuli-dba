@@ -3304,8 +3304,8 @@ token's *value* is known only when the ref renders, and it goes in as written.
 A name whose value contains `/` or `#` is refused when a ref uses it
 ([#935](../decisions/log.md#935)). The names are `{account}`, `{account_lower}`,
 `{account_upper}`, `{user}`, `{application}`, `{container}` when the target has
-an Oracle container, and `{host}` on a MySQL or MariaDB target. MySQL accepts a netmask as
-a host, as in `acme_app@10.0.0.0/255.0.0.0`, so that account cannot go through
+an Oracle container, and `{host}` on a MySQL or MariaDB target. MySQL and MariaDB accept a
+netmask as a host, as in `acme_app@10.0.0.0/255.0.0.0`, so that account cannot go through
 `{host}`. The account `acme/web` in `#DB/{account}` would store its
 password under `acme`, then `web`. The account `ACME#WEB`, which Oracle allows
 unquoted, in `apps/acme/{account}` would address the document `apps/acme/ACME`

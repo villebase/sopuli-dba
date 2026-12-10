@@ -95,6 +95,16 @@ MISSING_GRANT = (
     "(02-mssql-privileges.md §2.1)"
 )
 
+#: How a SQL Server target gets ``role_lookup``: the grant that lets the tool
+#: login see user-defined server roles and nested membership (PA2), which
+#: `SOPULI-W075` words its fix from (#1554, Q6). Here rather than in the
+#: session, which imports pyodbc, so `user apply` can tell it from the other
+#: causes without the driver installed.
+ROLE_LOOKUP_REMEDY = (
+    "GRANT VIEW ANY DEFINITION to the tool login, and revoke any DENY of "
+    "VIEW ANY SECURITY DEFINITION or VIEW DEFINITION (02-mssql-privileges.md §2.2)"
+)
+
 #: Guardrail 9's reason on every login when the tool login is denied
 #: ``VIEW ANY SECURITY DEFINITION`` (2022 and later), which hides every
 #: principal, grant and membership row although ``VIEW ANY DEFINITION`` is

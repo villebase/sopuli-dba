@@ -234,6 +234,7 @@ from sopuli.driver.clusters import (
     scope_and_claim,
 )
 from sopuli.driver.grants import PrivilegeSurvey, PrivilegeViewState
+from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
 from sopuli.driver.oracle.wallet import survey as wallet_survey
 from sopuli.driver.protocol import (
     ACCOUNT_LOCK_STATE,
@@ -7734,6 +7735,7 @@ def _plan_user_apply(
         if one.session is None:
             continue
         name = one.target.name
+        _refuse_role_rules_for_user_apply(one.session, config, one.target)
         plans[name] = user_apply.plan_target(
             one.session,
             config,
@@ -7756,6 +7758,65 @@ def _plan_user_apply(
             if refusal is not None:
                 raise refusal
     return plans
+
+
+#: Where `user apply` asks each `role:` entry's question before it plans a
+#: target, as UC-2's verbs do: the products of
+#: :data:`EVERY_ACCOUNT_ROLE_TYPES` whose `user apply` asks it.
+#: TODO(#1816): MySQL and MariaDB do not yet.
+USER_APPLY_ROLE_QUESTION_TYPES = EVERY_ACCOUNT_ROLE_TYPES & frozenset({MSSQL})
+
+#: Why `user apply` cannot read a SQL Server `role:` entry: it connects as
+#: the run-as login, not the tool login the driver's hint names.
+_RUN_AS_ROLE_LOOKUP = (
+    "a personal_accounts: entry's role: names a server role, and the run-as login "
+    "cannot see every server role and which roles each role holds, so the logins the "
+    "entry admits cannot be told: "
+)
+
+#: The fix for each cause the driver names in ``remedy``, said of the run-as
+#: login (02-mssql-privileges.md §9).
+_RUN_AS_ROLE_LOOKUP_FIXES = {
+    ROLE_LOOKUP_REMEDY: "GRANT VIEW ANY DEFINITION to the run-as login",
+    DENIED_SECURITY: "revoke the DENY of VIEW ANY SECURITY DEFINITION to the run-as login",
+    PARTIAL_READ: (
+        "revoke any DENY of VIEW DEFINITION to the run-as login, and run the command again"
+    ),
+}
+
+
+def _run_as_role_lookup_hint(error: UnsupportedCapabilityError) -> str:
+    """The hint for a SQL Server `role_lookup` refusal in `user apply`, by
+    its cause, the driver's ``remedy``: the grant the run-as login lacks, a
+    DENY that hides the roles from it, or a read to run again."""
+    remedy = error.remedy or ROLE_LOOKUP_REMEDY
+    fix = _RUN_AS_ROLE_LOOKUP_FIXES.get(remedy, _RUN_AS_ROLE_LOOKUP_FIXES[ROLE_LOOKUP_REMEDY])
+    return f"{_RUN_AS_ROLE_LOOKUP}{fix} (02-mssql-privileges.md §9)"
+
+
+def _refuse_role_rules_for_user_apply(session: Any, config: Config, target: ExpandedTarget) -> None:
+    """Ask each `role:` entry's question before ``target`` is planned, as
+    UC-2's verbs ask it (:func:`_refuse_mandatory_roles`), where the product
+    is in :data:`USER_APPLY_ROLE_QUESTION_TYPES`. Only an entry `user apply`
+    acts on is asked: its predicate admits the personal accounts the plan
+    finds, and is the one an application account is checked against.
+
+    On SQL Server ``public``, which every login holds, is refused, exit 9,
+    and a run-as login that cannot read the server roles is refused, exit 5:
+    every login would otherwise read as holding no user-defined server role,
+    and no `role:` entry would admit it (invariant 4).
+    """
+    if target.target.type not in USER_APPLY_ROLE_QUESTION_TYPES:
+        return
+    for rule in rules_for(config, target.name):
+        if rule.role is None or not rule.is_user_apply_entry:
+            continue
+        try:
+            session.resolve_role(rule.role)
+        except UnsupportedCapabilityError as error:
+            if target.target.type == MSSQL:
+                error.hint = _run_as_role_lookup_hint(error)
+            raise
 
 
 def _policy_flags_held(

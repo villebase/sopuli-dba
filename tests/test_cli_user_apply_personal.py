@@ -1595,6 +1595,29 @@ def test_a_login_whose_flags_a_reset_recorded_is_held(
     }
 
 
+def test_recorded_flags_on_a_login_whose_policy_reads_on_hold_nothing(
+    write_config: WriteConfig, personal: Any
+) -> None:
+    """A reset that recorded the flags and stopped before its change left the
+    policy on, and the next reset reads the login rather than the record, so
+    the run compares the flags as usual."""
+    _reset_left_the_policy_off(
+        personal,
+        target=TARGET,
+        policy_flags=PolicyFlags(check_policy=True, check_expiration=False).to_record(),
+    )
+    personal["session"].accounts[ACCOUNT.upper()] = _ms_login(
+        roles=(RoleGrantState("acme.ACME_READ_ROLE", True),), policy=True, expiration=False
+    )
+
+    result = apply(write_config, "--account", ACCOUNT, config=MSSQL)
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    (row,) = rows(result)
+    assert "provision_findings" not in row
+    assert personal["events"] == ["attribute"]
+
+
 def test_a_reset_record_with_no_flags_holds_nothing(
     write_config: WriteConfig, personal: Any
 ) -> None:

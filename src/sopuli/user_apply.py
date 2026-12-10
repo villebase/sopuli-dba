@@ -464,8 +464,10 @@ def plan_personal(
     ``flags_held`` says whether UC-2's reset record holds an existing
     login's policy flags: an unseen reset turned its policy off and could not
     set the flags back, and the next reset sets them back itself. It is asked
-    only where the plan sets them, and before the plan-time check, so a held
-    step needs no right; the step becomes ``POLICY_FLAGS_HELD`` (UC-4 §7.5).
+    only where the plan sets them and the login's ``CHECK_POLICY`` reads
+    off, as the reset uses the record only then, and before the plan-time
+    check, so a held step needs no right; the step becomes
+    ``POLICY_FLAGS_HELD`` (UC-4 §7.5).
 
     A missing account is created only where an entry names it (UC-4 §3); the
     policy it is drawn from must fit the target's byte limit, which is asked
@@ -558,7 +560,16 @@ def plan_personal(
         observed = observe(session, account, target_type, desired.databases)
     actions, findings = plan(desired, observed)
     refusal = _guardrails(session, account, target_type, frozenset({state.name}))
-    if refusal is None and sets_flags(actions) and flags_held is not None and flags_held(candidate):
+    # A reset keeps the recorded flags only while the login's policy reads
+    # off: one that reads on stopped before its change, and the next reset
+    # reads the login again rather than the record.
+    if (
+        refusal is None
+        and sets_flags(actions)
+        and observed.check_policy is False
+        and flags_held is not None
+        and flags_held(candidate)
+    ):
         actions, findings = hold_flags(actions, findings)
     planned = AccountPlan(binding, desired, True, actions, findings, refusal=refusal, personal=True)
     if refusal is not None:

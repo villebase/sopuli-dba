@@ -2690,7 +2690,8 @@ account's plugin, which the run leaves as it is (UC-4 §7.4). From run schema
 `MUST_CHANGE_PENDING`, an existing login whose policy flags differ from the
 declared ones while `MUST_CHANGE` is pending, so the server turns no flag off;
 and `POLICY_FLAGS_HELD`, the same while the vault holds UC-1's record of the
-login's flags for a password change in progress (UC-4 §7.5). The run leaves
+login's flags for a password change in progress, or UC-2's reset record of a
+personal login's flags, kept by an unseen reset (UC-4 §7.5). The run leaves
 the flags as they are, and a later run sets them. `AMBIGUOUS_ROLE`, `AMBIGUOUS_PROFILE`, `NOT_INHERITED` and
 `NOINHERIT` refuse the run at plan time, so they appear on a result only for a
 personal account another run created after the plan, which is then `SKIPPED`

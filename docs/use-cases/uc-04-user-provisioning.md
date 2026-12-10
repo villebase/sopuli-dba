@@ -1054,7 +1054,10 @@ apply`.
 A personal login's flags are held the same way while UC-2's reset record
 keeps them (UC-2 §3.1, the record's `policy_flags`): an unseen reset turned
 the policy off and could not set the flags back, and the next reset sets
-them back from the record. The record is the one under `reset_records:` for
+them back from the record. As the reset does, the plan holds them only while
+the login's `CHECK_POLICY` reads off: a record on a login whose policy reads
+on is from a reset that stopped before its change, and the next reset reads
+the login, not the record. The record is the one under `reset_records:` for
 the login and the target. It is read as UC-1's is, during the plan and only
 for a login whose flags differ, once for the run and never written; with no
 `reset_records:` block there is none to hold.
@@ -1063,7 +1066,9 @@ A `creds apply` that starts after the plan found no record can meet the
 step. Its change sends `CHECK_POLICY = OFF` in the same statement as the
 value, so a policy the step turned on does not refuse it, and it then sets
 the recorded flags back. That race is accepted: the next `user apply` sets
-the declared flags. The plan leaves them alone, too, on a
+the declared flags. An unseen reset that starts after the plan meets the step
+the same way, since it too sends its value with `CHECK_POLICY = OFF` in one
+statement, and that race is accepted too. The plan leaves them alone, too, on a
 login with `MUST_CHANGE` pending, as after UC-2's seen reset, where the server
 refuses to turn a flag off, `15128` (FL5): it reports the finding
 `MUST_CHANGE_PENDING` and does not refuse the run. A later run, once the owner

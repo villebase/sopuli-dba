@@ -1115,7 +1115,7 @@ grammar, `non_production` against a `prod` target, `locking.break_expired`
 against `advisory-only` — is decided from the file. None of them needs the
 client. A config naming eleven backends therefore loads, validates and prints
 with none of them installed, and `config show --resolved`, `target list` and
-`config validate` all work as they always did.
+`config validate` all work.
 
 What changes is where it stops:
 
@@ -2166,7 +2166,9 @@ changed, `--dry-run` included (#1551).
 
 `optional`, and `trust_server_certificate: true`, warn with `SOPULI-W058` on
 every run, once per target: anything on the network path can then present its
-own certificate and read the password a run sets. Under `require_encryption`,
+own certificate and read the password a run sets. Both are kept, with the
+warning, for a server whose certificate cannot be checked
+([#1549](../decisions/log.md#1549)). Under `require_encryption`,
 `optional` is refused before any connection. A key under a mode where it does
 nothing is refused, naming the target and the key: `trust_server_certificate`
 under `strict`, where it changes nothing (TL7), or under `optional`;
@@ -2183,9 +2185,6 @@ as for every product, so it refuses `acme_app` and `ACME_APP` declared on one
 target (invariant 5). That matches the server under its default collation,
 which compares login names without case
 ([`02-mssql-privileges.md`](02-mssql-privileges.md) §4).
-
-Keeping the key for an unchecked connection was the maintainer's choice
-([#1549](../decisions/log.md#1549)).
 
 **Each product's keys stay on its own targets.** These are refused, each
 naming the target and the key:

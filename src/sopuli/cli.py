@@ -7055,7 +7055,7 @@ def user_apply_command(
     ):
         # An application binds the name on a selected target, so the run is
         # the application's: a `profile:` or `role:` entry adds no target,
-        # and the run reaches, refuses and counts what it did before #1749.
+        # and the run reaches, refuses and counts the application's targets only.
         candidates = [one for one in candidates if one.named is not None]
     if named is None:
         refuse_unknown(run.config, selection)

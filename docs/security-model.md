@@ -47,9 +47,9 @@ entire permission model — there is nothing else to install in the database.
 The uncomfortable part is that Oracle offers no way to grant that privilege for
 one account only. There is no `GRANT ALTER USER ON acme_app_user`. Any account
 that can change one user's password in a container can change every user's
-password in that container, including `SYS`. This is true up to and including the
-current release: the 23 codebase added *schema privileges*, which looked like they
-might change it, and `GRANT ALTER USER ON SCHEMA` is rejected with `ORA-00990`.
+password in that container, including `SYS`. Oracle 23's *schema privileges*
+look as if they might change that, but `GRANT ALTER USER ON SCHEMA` is
+rejected with `ORA-00990`.
 That was tested, not assumed
 ([`design/02-oracle-privileges.md`](design/02-oracle-privileges.md) §2.1).
 

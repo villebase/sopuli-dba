@@ -268,7 +268,7 @@ def promotes(stage: str) -> bool:
 def source_for(document: Any, ref: SecretRef, *, stage: str | None = None) -> Source | None:
     """What to apply for one account, from ``stage`` or from UC-1 §5's default.
 
-    ``stage`` is ``None`` for the default the flag was added to override:
+    ``stage`` is ``None`` for UC-1 §5's default, which ``--source`` overrides:
     ``pending`` if one is staged, else ``current``. Naming one instead reads
     exactly that stage and returns ``None`` where it holds nothing -- an explicit
     request does **not** fall back, because the fallback is the thing somebody

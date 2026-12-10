@@ -682,10 +682,9 @@ adds no mutation record.
 
 - **Text:** one block for each target, or one table with a target column when
   every target returns the same columns.
-- **JSON:** a new `results[]` shape for `sql run` in the run document. It holds
+- **JSON:** a `results[]` shape for `sql run` in the run document. It holds
   the columns, the rows, the row count, a truncated flag and the outcome for each
-  target. This is a minor schema bump, and a sample is checked against the schema
-  (invariant 12).
+  target. A sample is checked against the schema (invariant 12).
 - **Row cap.** The tool returns up to 100 rows for each target by default.
   `--max-result-rows` changes the cap, for a read only: a write returns no
   rows, so `--write` refuses it as an argv error. A truncated target is marked in the

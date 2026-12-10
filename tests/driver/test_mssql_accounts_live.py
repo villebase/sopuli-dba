@@ -8,6 +8,7 @@ starts `w1_` and is dropped after.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
@@ -85,8 +86,34 @@ def _as_tool(live_mssql: Any) -> Iterator[Any]:
         opened.close()
 
 
-def test_a_sql_login_is_read_in_the_server_s_spelling(tool_session: Any) -> None:
-    state = tool_session.describe_user("W1_ACME_APP")
+@contextmanager
+def _without_view_any_definition(live_mssql: Any) -> Iterator[None]:
+    """The tool login with §2.1's grant alone, and then as it was before:
+    `docs/local-testing.md` grants it `VIEW ANY DEFINITION` by hand, and
+    another module may have granted it too."""
+    connection = live_mssql.connect()
+    try:
+        cursor = connection.cursor()
+        cursor.execute(
+            "SELECT COUNT(*) FROM sys.server_permissions WHERE class = 100 "
+            "AND permission_name = 'VIEW ANY DEFINITION' AND state IN ('G', 'W') "
+            "AND grantee_principal_id = SUSER_ID(?)",
+            live_mssql.tool_user,
+        )
+        before = cursor.fetchone()[0] > 0
+        cursor.execute(f"REVOKE VIEW ANY DEFINITION FROM [{live_mssql.tool_user}]")
+        try:
+            yield
+        finally:
+            if before:
+                cursor.execute(f"GRANT VIEW ANY DEFINITION TO [{live_mssql.tool_user}]")
+    finally:
+        connection.close()
+
+
+def test_a_sql_login_is_read_in_the_server_s_spelling(tool_session: Any, live_mssql: Any) -> None:
+    with _without_view_any_definition(live_mssql):
+        state = tool_session.describe_user("W1_ACME_APP")
     assert state is not None
     assert state.name == "w1_acme_app"
     assert state.status == OPEN

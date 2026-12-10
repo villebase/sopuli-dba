@@ -159,8 +159,10 @@ still open — start at [`docs/README.md`](https://github.com/villebase/sopuli-d
 - It **does not drop database accounts.** `sopuli user apply` creates the
   accounts the config declares, and nothing removes one.
 - It **does not create roles or grant privileges.** `sopuli user apply` grants
-  the roles the config declares, which must already exist. A privilege
-  granted directly is reported, never changed.
+  the roles the config declares, which must already exist. With
+  `roles_exact: true` it also revokes the roles the config does not list,
+  except built-in ones. A privilege granted directly is reported, never
+  revoked.
 - It **does not support a database that keeps no passwords**, such as IBM
   Db2, where the operating system, LDAP, Kerberos or RACF checks the logon. The tool
   changes a password the database stores, so it has nothing to change there.

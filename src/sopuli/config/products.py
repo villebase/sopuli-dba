@@ -654,7 +654,8 @@ def refuse_roles(
 
 def check_personal_oracle_attributes(config: Config) -> None:
     """A `personal_accounts:` rule's `oracle:` attributes reach Oracle only, its
-    `mariadb:` block MariaDB only, and its `roles` :data:`PERSONAL_ROLES` only.
+    `mariadb:` block MariaDB only, its `mssql:` block SQL Server only, and its
+    `roles` and `mssql:` block :data:`PERSONAL_ROLES` only.
 
     Personal accounts never become bindings, so :mod:`sopuli.config.bindings`
     does not see them. Run after references are resolved, so the rule's
@@ -686,6 +687,23 @@ def check_personal_oracle_attributes(config: Config) -> None:
                 who="a personal account rule",
                 at=where.key("mariadb"),
             )
+            refuse_mssql_options(
+                expanded,
+                rule.mssql,
+                roles=bool(rule.roles),
+                who="a personal account rule",
+                at=where.key("mssql"),
+            )
+            if rule.mssql.is_set:
+                # The block alone makes the rule a `user apply` entry, so it
+                # waits for SQL Server in PERSONAL_ROLES, as `roles` does.
+                refuse_roles(
+                    expanded,
+                    key="mssql",
+                    who="a personal account rule",
+                    at=where.key("mssql"),
+                    built=PERSONAL_ROLES,
+                )
 
 
 def named(application: Application) -> str:

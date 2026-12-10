@@ -18,6 +18,7 @@ from jsonschema import Draft202012Validator
 from sopuli.config.errors import ConfigError
 from sopuli.config.loading import build_config
 from sopuli.config.model import Quota, declared_roles
+from sopuli.config.personal_accounts import build_personal_accounts
 from sopuli.config.schema import SCHEMA_FILENAME, SCHEMA_VERSION
 
 VAULTS: dict[str, Any] = {"vault-dev": {"type": "hashicorp", "addr": "https://v.example.com"}}
@@ -669,6 +670,71 @@ def test_a_personal_rules_plugin_is_refused_on_a_mysql_target() -> None:
     assert "'my-dev'" in message
 
 
+def personal_mssql(**keys: Any) -> dict[str, Any]:
+    return document(
+        targets=[MSSQL_SERVER],
+        personal_accounts=[{"accounts": ["dev_alpha"], **keys}],
+    )
+
+
+def test_a_personal_rules_mssql_block_parses_as_an_application_entrys() -> None:
+    """UC-4 §7.5: the same keys and checks as on an application entry."""
+    rules = build_personal_accounts(
+        personal_mssql(mssql={"databases": ["acme"], "check_expiration": True})
+    )
+
+    options = rules[0].mssql
+    assert options.databases == ("acme",)
+    assert (options.policy, options.expiration) == (True, True)
+    assert rules[0].is_user_apply_entry
+
+
+@pytest.mark.parametrize(
+    ("block", "at"),
+    [
+        ({"databases": ["acme.hist"]}, "personal_accounts[0].mssql.databases[0]"),
+        (
+            {"check_policy": False, "check_expiration": True},
+            "personal_accounts[0].mssql.check_expiration",
+        ),
+    ],
+)
+def test_a_personal_rules_mssql_block_is_checked_as_an_application_entrys(
+    block: dict[str, Any], at: str
+) -> None:
+    assert at in refused(personal_mssql(mssql=block))
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        {"mssql": {"databases": ["acme"]}},
+        {"mssql": {"check_policy": False}},
+        {"roles": ["db_datareader"], "mssql": {"databases": ["acme"]}},
+    ],
+)
+def test_a_personal_rules_sql_server_keys_wait_for_user_apply(keys: dict[str, Any]) -> None:
+    """Personal accounts on SQL Server are not built yet (#1795)."""
+    message = refused(personal_mssql(**keys))
+
+    assert "a personal account rule sets" in message
+    assert "SQL Server target 'ms-dev'" in message
+    assert "MariaDB, MySQL, Oracle and PostgreSQL only" in message
+
+
+def test_a_personal_rules_mssql_block_is_refused_on_another_products_target() -> None:
+    message = refused(
+        document(
+            targets=[PERSONAL_MYSQL],
+            personal_accounts=[{"accounts": ["dev_alpha@%"], "mssql": {"databases": ["acme"]}}],
+        )
+    )
+
+    assert "personal_accounts[0].mssql" in message
+    assert "a personal account rule sets `mssql:`" in message
+    assert "MySQL target 'my-dev'" in message
+
+
 def test_an_override_roles_load_on_a_postgresql_target() -> None:
     override = {"where": {"tier": "db"}, "roles": ["acme_app_role"]}
     config = build_config(
@@ -806,8 +872,8 @@ def test_declared_roles_on_a_target_the_entry_does_not_bind() -> None:
     assert declared_roles(config, "acme_app_user", "appdb-dev-alpha") == (frozenset(), False)
 
 
-def test_schema_5_10_validates_samples() -> None:
-    assert SCHEMA_VERSION == "5.10"
+def test_schema_5_11_validates_samples() -> None:
+    assert SCHEMA_VERSION == "5.11"
     path = Path(__file__).resolve().parents[2] / "docs" / "schemas" / SCHEMA_FILENAME
     validator = Draft202012Validator(json.loads(path.read_text(encoding="utf-8")))
     sample = {
@@ -832,7 +898,8 @@ def test_schema_5_10_validates_samples() -> None:
                 "accounts": ["dev_alpha"],
                 "roles": ["acme_read_role"],
                 "oracle": {"quota": {"users": "500M"}},
-            }
+            },
+            {"accounts": ["dev_beta"], "mssql": {"databases": ["acme"], "check_policy": True}},
         ],
     }
 

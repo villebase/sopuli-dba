@@ -1144,6 +1144,8 @@ class PersonalAccountRule:
     oracle: OracleOptions = field(default_factory=OracleOptions)
     #: UC-4 §7.4: the plugin a MariaDB account the entry names is created with.
     mariadb: MariadbOptions = field(default_factory=MariadbOptions)
+    #: UC-4 §7.5: the databases and policy flags of a SQL Server login.
+    mssql: MssqlOptions = field(default_factory=MssqlOptions)
 
     @property
     def is_predicate(self) -> bool:
@@ -1156,12 +1158,13 @@ class PersonalAccountRule:
 
         An entry that declares non-empty ``roles``, any Oracle creation
         attribute (``default_tablespace``, ``temporary_tablespace``, ``quota``),
-        or ``mariadb.plugin``.
+        ``mariadb.plugin``, or any key of ``mssql:``.
         """
         return (
             bool(self.roles)
             or self.oracle.has_creation_attributes
             or self.mariadb.plugin is not None
+            or self.mssql.is_set
         )
 
     @property

@@ -1579,8 +1579,9 @@ class Config:
 def declared_roles(config: Config, account: str, target: str) -> tuple[frozenset[str], bool]:
     """The roles the config declares for one account on one target (UC-4 §3).
 
-    Upper-cased, which is how a name is matched everywhere (invariant 5), and the
-    entry's ``roles_exact`` flag. The first entry that declares the account on the
+    As the config spells them, and the entry's ``roles_exact`` flag. A
+    caller compares them by ``upper()`` (invariant 5); the spelling is what
+    `user apply` shows (#1784). The first entry that declares the account on the
     target answers: one user is bound to one place (invariant 5). An override that
     matches the target replaces the entry's ``roles`` outright, the last match
     winning, and is not merged with them. An account no entry declares, or that
@@ -1604,7 +1605,7 @@ def declared_roles(config: Config, account: str, target: str) -> tuple[frozenset
         if wanted not in (name.upper() for name in rule.accounts):
             continue
         if any(expanded.name == target for expanded in select(config, rule.targets)):
-            return frozenset(role.upper() for role in rule.roles), rule.roles_exact
+            return frozenset(rule.roles), rule.roles_exact
 
     for application in config.applications:
         if wanted not in (name.upper() for name in application.accounts):
@@ -1617,5 +1618,5 @@ def declared_roles(config: Config, account: str, target: str) -> tuple[frozenset
         for override in application.overrides:
             if override.roles is not None and matches(expanded.target, override.where):
                 roles = override.roles
-        return frozenset(role.upper() for role in roles), application.roles_exact
+        return frozenset(roles), application.roles_exact
     return frozenset(), False

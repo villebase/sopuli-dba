@@ -1533,7 +1533,7 @@ def test_a_sql_server_personal_login_is_created_with_its_databases_and_flags(
     (created,) = personal["session"].created_desired
     assert created.databases == ("acme",)
     assert (created.check_policy, created.check_expiration) == (True, True)
-    assert created.roles == frozenset({"acme.ACME_READ_ROLE"})
+    assert created.roles == frozenset({"acme.acme_read_role"})
     assert personal["journal"].read(ms_record_at()) is not None
     # The plan's read and the read under the lock each name the databases,
     # which SQL Server's session requires.

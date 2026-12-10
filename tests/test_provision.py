@@ -524,9 +524,9 @@ def test_a_missing_account_gets_its_roles_as_default_roles_after_the_grants() ->
     assert plan(desired, observed) == (
         (
             CREATE,
-            Action(ActionKind.GRANT, "ACME_APP_ROLE@%", None),
-            Action(ActionKind.GRANT, "ACME_READ_ROLE@%", None),
-            _default("ACME_APP_ROLE@%", "ACME_READ_ROLE@%"),
+            Action(ActionKind.GRANT, "acme_app_role@%", None),
+            Action(ActionKind.GRANT, "acme_read_role@%", None),
+            _default("acme_app_role@%", "acme_read_role@%"),
         ),
         (),
     )
@@ -543,8 +543,8 @@ def test_a_new_grant_plans_a_valued_default_role_step_not_a_conditional_one() ->
     observed = _mysql(roles=(*_mysql().roles, RoleGrantState("hand_role@%", True)))
     assert plan(desired, observed) == (
         (
-            Action(ActionKind.GRANT, "ACME_READ_ROLE@%", None),
-            _default("ACME_APP_ROLE@%", "ACME_READ_ROLE@%", "hand_role@%"),
+            Action(ActionKind.GRANT, "acme_read_role@%", None),
+            _default("acme_app_role@%", "acme_read_role@%", "hand_role@%"),
         ),
         (Finding("EXTRA_ROLE", "hand_role@%"),),
     )
@@ -584,8 +584,8 @@ def test_a_new_login_creates_a_user_in_each_database_before_its_grants() -> None
             CREATE,
             _user("acme"),
             _user("acme_hist"),
-            Action(ActionKind.GRANT, "ACME.ACME_APP_ROLE", None),
-            Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None),
+            Action(ActionKind.GRANT, "acme.acme_app_role", None),
+            Action(ActionKind.GRANT, "acme_hist.acme_read_role", None),
         ),
         (),
     )
@@ -599,7 +599,7 @@ def test_a_login_that_exists_gets_the_users_it_lacks_and_then_their_roles() -> N
         databases=("acme", "acme_hist"),
     )
     assert plan(desired, _mssql()) == (
-        (_user("acme_hist"), Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None)),
+        (_user("acme_hist"), Action(ActionKind.GRANT, "acme_hist.acme_read_role", None)),
         (),
     )
 
@@ -679,7 +679,7 @@ def test_the_flags_step_comes_after_the_users_and_grants() -> None:
     observed = _mssql(roles=(), users=frozenset(), check_policy=False, check_expiration=False)
     assert plan(desired, observed)[0] == (
         _user("acme_hist"),
-        Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None),
+        Action(ActionKind.GRANT, "acme_hist.acme_read_role", None),
         _flags_step(True, False),
     )
 
@@ -723,7 +723,7 @@ def test_held_flags_replace_the_step_with_a_finding() -> None:
     actions, findings = plan(desired, observed)
     assert sets_flags(actions)
     assert hold_flags(actions, findings) == (
-        (_user("acme_hist"), Action(ActionKind.GRANT, "ACME_HIST.ACME_READ_ROLE", None)),
+        (_user("acme_hist"), Action(ActionKind.GRANT, "acme_hist.acme_read_role", None)),
         (Finding(POLICY_FLAGS_HELD, POLICY_FLAGS),),
     )
 
@@ -732,6 +732,45 @@ def test_holding_a_plan_without_the_flags_step_changes_nothing() -> None:
     actions = (_user("acme"),)
     assert not sets_flags(actions)
     assert hold_flags(actions, ()) == (actions, ())
+
+
+# ----------------------------------------------- how a role is named (#1784) ---
+
+
+def test_oracle_names_a_declared_role_by_its_upper_cased_spelling() -> None:
+    """An unquoted name means its upper-cased spelling, so that is the role."""
+    desired = _desired(roles=frozenset({"acme_read_role"}))
+    actions, _ = plan(desired, _observed(exists=False, roles=()))
+    assert Action(ActionKind.GRANT, "ACME_READ_ROLE", None) in actions
+
+
+def test_elsewhere_a_declared_role_is_named_as_the_config_spells_it() -> None:
+    """The key only matches the role; the driver finds the server's spelling."""
+    desired = _desired(roles=frozenset({"Acme_Read_Role"}))
+    actions, _ = plan(desired, _observed(exists=False, roles=(), spelling_exact=False))
+    assert Action(ActionKind.GRANT, "Acme_Read_Role", None) in actions
+
+
+def test_a_role_held_in_another_spelling_is_still_converged_by_its_key() -> None:
+    desired = _desired(roles=frozenset({"Acme_Read_Role"}))
+    observed = _observed(roles=(RoleGrantState("acme_read_role", True),), spelling_exact=False)
+    assert plan(desired, observed) == ((), ())
+
+
+def test_two_spellings_of_one_role_in_the_config_are_one_grant() -> None:
+    desired = _desired(roles=frozenset({"acme_read_role@%", "ACME_READ_ROLE@%"}))
+    actions, _ = plan(desired, _mysql(exists=False, roles=()))
+    assert actions == (
+        CREATE,
+        Action(ActionKind.GRANT, "ACME_READ_ROLE@%", None),
+        _default("ACME_READ_ROLE@%"),
+    )
+
+
+def test_a_sql_server_key_keeps_the_config_spelling_of_its_database() -> None:
+    desired = _desired(roles=frozenset({"Acme_Hist.acme_read_role"}), databases=("Acme_Hist",))
+    actions, _ = plan(desired, _mssql(roles=(), users=frozenset({"ACME_HIST"})))
+    assert actions == (Action(ActionKind.GRANT, "Acme_Hist.acme_read_role", None),)
 
 
 def test_observed_requires_profile() -> None:

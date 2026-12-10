@@ -388,7 +388,7 @@ def desired_for_rule(
     """
     binding = Binding(account=account, target=target, policy=rule.policy)
     return Desired(
-        roles=_in_databases(frozenset(role.upper() for role in rule.roles), rule.mssql),
+        roles=_in_databases(frozenset(rule.roles), rule.mssql),
         exact=rule.roles_exact,
         profile=attributes_for(config, binding).profile,
         default_tablespace=rule.oracle.default_tablespace,

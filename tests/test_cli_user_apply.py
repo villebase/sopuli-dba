@@ -617,8 +617,9 @@ def test_a_sql_server_login_is_read_checked_and_created_with_its_databases(
     assert session.observed_databases[0] == ("acme", "acme_hist")
     checked = [one for one in session.checked_desired if one is not None]
     assert checked[0].databases == ("acme", "acme_hist")
-    # A role is keyed by each listed database, as the planner expects.
-    assert checked[0].roles == frozenset({"acme.ACME_READ_ROLE", "acme_hist.ACME_READ_ROLE"})
+    # A role is keyed by each listed database, as the planner expects, in the
+    # config's spelling (#1784).
+    assert checked[0].roles == frozenset({"acme.acme_read_role", "acme_hist.acme_read_role"})
     (created,) = session.created_desired
     assert (created.check_policy, created.check_expiration) == (True, True)
     assert session.created == [("acme_report_user", CURRENT)]

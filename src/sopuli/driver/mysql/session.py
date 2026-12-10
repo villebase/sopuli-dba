@@ -1059,12 +1059,13 @@ class MysqlSession(StatementRunning, ClosesConnection):
             roles = default_roles_after(desired, self.observe_account(account))
             if roles is None:
                 return False
-            # A declared role comes back upper-cased, so it is looked up by
-            # upper(); a kept role comes back as the account holds it, and is
-            # named so, since another role may differ from it only in case.
+            # A declared role comes back as the config spells it, so it is
+            # looked up by upper(); a kept role comes back as the account holds
+            # it, and is named so, since another role may differ from it only
+            # in case.
             declared = {role.upper() for role in desired.roles}
             spelled = [
-                self._spelled(role) if role in declared else Principal(*split(role))
+                self._spelled(role) if role.upper() in declared else Principal(*split(role))
                 for role in roles
             ]
             statement = provisioning.set_default_roles(spelled, found)

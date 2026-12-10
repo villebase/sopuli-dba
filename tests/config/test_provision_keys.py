@@ -865,7 +865,8 @@ def test_declared_roles_for_an_application_account() -> None:
 
     roles, exact = declared_roles(config, "ACME_APP_USER", "appdb-dev-alpha")
 
-    assert roles == frozenset({"ACME_APP_ROLE", "ACME_READ"})
+    # As the config spells them: the plan shows that spelling (#1784).
+    assert roles == frozenset({"acme_app_role", "Acme_Read"})
     assert exact is True
 
 
@@ -873,7 +874,7 @@ def test_declared_roles_for_a_personal_account() -> None:
     config = build_config(personal(roles=["acme_read_role"]))
 
     assert declared_roles(config, "dev_alpha", "appdb-dev-alpha") == (
-        frozenset({"ACME_READ_ROLE"}),
+        frozenset({"acme_read_role"}),
         False,
     )
 
@@ -889,7 +890,7 @@ def test_declared_roles_override_replaces() -> None:
 
     roles, exact = declared_roles(config, "acme_app_user", "appdb-dev-alpha")
 
-    assert roles == frozenset({"ACME_OTHER_ROLE"})
+    assert roles == frozenset({"acme_other_role"})
     assert exact is True
 
 
@@ -902,7 +903,7 @@ def test_an_override_that_does_not_match_leaves_the_entrys_roles() -> None:
     )
 
     assert declared_roles(config, "acme_app_user", "appdb-dev-alpha")[0] == frozenset(
-        {"ACME_APP_ROLE"}
+        {"acme_app_role"}
     )
 
 

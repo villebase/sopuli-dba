@@ -1124,7 +1124,7 @@ class MariadbSession(StatementRunning, ClosesConnection):
                 )
             (one,) = chosen
             declared = {role.upper() for role in desired.roles}
-            spelled = self._spelled(one) if one in declared else one
+            spelled = self._spelled(one) if one.upper() in declared else one
             statements.append(provisioning.set_default_role(spelled, found))
         for statement in statements:
             try:

@@ -1079,8 +1079,8 @@ state, as `TABLESPACE_NOT_MOVED` does not.
 UC-2. To find the entry that admits a personal login, the plan reads the
 server roles it holds. Before it plans a target, it asks the question of
 each `role:` entry `user apply` acts on there, as UC-2's verbs do, on every
-run: a `role:` naming `public`, which every login holds, is refused, exit 9.
-The run-as login needs `VIEW ANY DEFINITION` wherever such an entry reaches
+run: a `role:` naming `public`, which every login holds, is refused, exit 9,
+by its name, before any server role is read (#1818). The run-as login needs `VIEW ANY DEFINITION` wherever such an entry reaches
 the target, since without it every login reads as holding no user-defined
 server role; the plan then refuses the target, exit 5, as `role_lookup`
 missing. The hint names the grant, or, where a DENY hides the roles, the

@@ -332,8 +332,9 @@ def _flags(desired: Desired, observed: Observed) -> Action | Finding | None:
     pending ``MUST_CHANGE`` holds both on, so any difference turns one off:
     the plan keeps them and reports ``MUST_CHANGE_PENDING`` (#1790, Q2).
     Where the session could not read ``MUST_CHANGE`` the step is planned, and
-    the driver's plan-time check refuses it, as it refuses a run-as login
-    without ALTER ANY LOGIN, which the step needs.
+    the driver's plan-time check refuses it where both flags are on, so that
+    it may be pending, as it refuses a run-as login without ALTER ANY LOGIN,
+    which the step needs.
     """
     if observed.check_policy is None or observed.check_expiration is None:
         return None

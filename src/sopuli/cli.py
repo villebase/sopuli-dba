@@ -7728,6 +7728,8 @@ def _plan_user_apply(
                 raise
     declared = _declared_accounts(run)
     plans: dict[str, user_apply.TargetPlan] = {}
+    # The documents the flags' hold read, each once, whole.
+    read: dict[LockKey, Any] = {}
     for one in connections:
         if one.session is None:
             continue
@@ -7740,7 +7742,7 @@ def _plan_user_apply(
             [binding for binding in bindings if binding.target == name],
             declared=declared,
             personal=[one for one in personal if one.target == name],
-            flags_held=lambda binding: _policy_flags_held(binding, config, run),
+            flags_held=lambda binding: _policy_flags_held(binding, config, run, read),
         )
     user_apply.refuse_problems(list(plans.values()))
     for one in connections:
@@ -7756,23 +7758,29 @@ def _plan_user_apply(
     return plans
 
 
-def _policy_flags_held(binding: Binding, config: Config, run: Invocation) -> bool:
+def _policy_flags_held(
+    binding: Binding, config: Config, run: Invocation, read: dict[LockKey, Any]
+) -> bool:
     """Whether the vault holds UC-1's record of the binding's SQL Server
     login's policy flags (UC-4 §7.5): a `creds apply` has its policy off for
     a password change, and sets the recorded flags back itself.
 
     Asked during the plan, only for an account whose plan sets the flags,
-    `--dry-run` included. Its document is read, never written, and nothing
-    is locked. A record of the wrong shape refuses the run, exit 1, before
-    anything changes (:class:`~sopuli.policy_flags.PolicyFlagsUnreadableError`):
-    it may be the only copy of the login's flags, and nothing here guesses at
-    it. A binding with no vault document has no record.
+    `--dry-run` included. Its document is read once for the run, into
+    ``read``, never written, and nothing is locked. A store that cannot be
+    read refuses the run as for an account to create, and a record of the
+    wrong shape refuses it, exit 1, before anything changes
+    (:class:`~sopuli.policy_flags.PolicyFlagsUnreadableError`): it may be the
+    only copy of the login's flags, and nothing here guesses at it. A binding
+    with no vault document has no record.
     """
     if binding.secret is None or binding.vault is None:
         return False
-    keys = _document_keys([binding])
-    stores = _staged_stores(_stores_for({key.store for key in keys}, config, run=run), run)
-    stored = _stored_document(binding, _read_documents(keys, stores, run=run))
+    keys = [key for key in _document_keys([binding]) if key not in read]
+    if keys:
+        stores = _staged_stores(_stores_for({key.store for key in keys}, config, run=run), run)
+        read.update(_read_documents(keys, stores, run=run))
+    stored = _stored_document(binding, read)
     if stored is None:
         return False
     layout = stage_layout(binding.secret)

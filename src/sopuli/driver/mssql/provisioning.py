@@ -293,6 +293,13 @@ class Flags:
     must_change: bool | None
     """``None`` where ``IsMustChange`` could not be read."""
 
+    @property
+    def may_be_pending(self) -> bool:
+        """``MUST_CHANGE`` could not be read, and may be pending: it holds
+        both flags on (``19_login_flags_probe.py``, FL5), so a login with
+        either off has none to refuse a change with ``15128``."""
+        return self.must_change is None and self.check_policy and self.check_expiration
+
 
 def _flags(cursor: Cursor, sid: bytes) -> Flags | None:
     """The login's flags, or ``None`` for a login that is not a SQL login.
@@ -479,7 +486,7 @@ def _flags_problems(cursor: Cursor, account: str, sid: bytes) -> list[str]:
             "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)"
         ]
     flags = _flags(cursor, sid)
-    if flags is not None and flags.must_change is None:
+    if flags is not None and flags.may_be_pending:
         return [
             f"login {account}: whether MUST_CHANGE is pending could not be read, so its "
             "policy flags cannot be set (UC-4 §7.5)"
@@ -720,7 +727,7 @@ def _flags_step(cursor: Cursor, login: str, sid: bytes, desired: Desired | None)
         desired.check_expiration,
     ):
         return None
-    if flags.must_change is None:
+    if flags.may_be_pending:
         raise ChangedSinceReadError(
             f"login {login}: whether MUST_CHANGE is pending could not be read, so its "
             "policy flags are kept",

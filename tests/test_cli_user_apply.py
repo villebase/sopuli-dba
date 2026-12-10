@@ -680,8 +680,7 @@ def test_a_sql_server_logins_flags_wait_while_the_vault_records_them(
 
     assert exit_of(result) == ExitCode.SUCCESS, result.output
     assert session.applied == []
-    # Held before the plan-time check, so no right is asked for the step
-    # (the review of #1812).
+    # Held before the plan-time check, so no right is asked for the step.
     assert session.checked_attributes == [frozenset()]
     (row,) = document(result)["results"]
     assert (row["state"], row["changed"], row["actions"]) == ("IN_SYNC", False, [])
@@ -718,6 +717,40 @@ def test_a_sql_server_login_with_must_change_pending_keeps_its_flags(
     assert "MUST_CHANGE is pending" in user_apply_view.found(
         Finding("MUST_CHANGE_PENDING", "policy_flags")
     )
+
+
+def test_a_shared_document_is_read_once_for_every_login_whose_flags_differ(
+    write_config: WriteConfig, estate: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two logins in one document, each with its flags off: one read."""
+    record = {"check_policy": True, "check_expiration": False}
+    session = _mssql_login(estate)
+    session.accounts["ACME_AUDIT_USER"] = session.accounts["ACME_REPORT_USER"]
+    store = estate["store"]
+    body = {
+        "DB_CREDENTIALS": {"acme_report_user": CURRENT, "acme_audit_user": CURRENT},
+        "policy_flags": {
+            "acme_report_user": {"my-gamma": record},
+            "acme_audit_user": {"my-gamma": record},
+        },
+    }
+    store.write("apps/acme/my-gamma", body, cas=1)
+    reads: list[str] = []
+    real_read = store.read
+
+    def read(path: str, **kw: Any) -> Any:
+        reads.append(path)
+        return real_read(path, **kw)
+
+    monkeypatch.setattr(store, "read", read)
+    config = MSSQL_ROLES.replace("[acme_report_user]", "[acme_report_user, acme_audit_user]")
+
+    result = apply(write_config, "--target", "my-gamma", config=config, json_out=True)
+
+    assert exit_of(result) == ExitCode.SUCCESS, result.output
+    assert reads == ["apps/acme/my-gamma"]
+    rows = document(result)["results"]
+    assert [row["provision_findings"][0]["code"] for row in rows] == ["POLICY_FLAGS_HELD"] * 2
 
 
 def test_a_policy_flags_record_of_the_wrong_shape_refuses_the_run(

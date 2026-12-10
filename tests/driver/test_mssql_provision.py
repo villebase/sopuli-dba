@@ -634,6 +634,14 @@ def test_the_flags_step_is_refused_where_must_change_could_not_be_read() -> None
     assert "ALTER ANY LOGIN" in (raised.value.hint or "")
 
 
+def test_an_unread_must_change_with_a_flag_off_cannot_be_pending() -> None:
+    """A pending MUST_CHANGE holds both flags on (FL5), so the step is sent."""
+    sent = _flags_step(_flags(0, 0, None), _declared())
+    assert sent is not None
+    assert sent.statement == alter_flags("acme_app", check_policy=True, check_expiration=False)
+    assert _flags_missing(_flags(1, 0, None)) == ()
+
+
 def test_a_race_keeps_the_advice_to_run_again() -> None:
     """A login that is no longer a SQL login is planned anew by a new run."""
     with pytest.raises(ChangedSinceReadError) as raised:
@@ -679,8 +687,8 @@ def test_flags_to_set_with_alter_any_login_lack_nothing() -> None:
 
 def test_flags_the_plan_does_not_set_need_no_right() -> None:
     """The plan decides: the flags as declared, a pending MUST_CHANGE, or
-    the vault's record holding them (the review of #1812). The flags here
-    differ from the declared ones, as a held login's do."""
+    the vault's record holding them. The flags here differ from the
+    declared ones, as a held login's do."""
     assert _flags_missing(_flags(0, 0), alter_any_login=0, step=False) == ()
 
 

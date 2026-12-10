@@ -1025,16 +1025,18 @@ vault: a rotation turned the policy off on purpose, and will set the flags
 back itself, to the flags it recorded; a `user apply` after it sets the
 declared ones. The record is read during the plan, `--dry-run` included, and
 only for a login whose flags differ, so a run that changes no flags reads the
-vault only for an account to create. The hold comes before the plan-time
-check, so a held login needs no `ALTER ANY LOGIN`. A record of the wrong
-shape refuses the run, exit 1, as it refuses `creds apply`.
+vault only for an account to create. Each document is read once. So a run
+that finds such a login needs a vault it can read, as one that creates an
+account does: a store that cannot be read refuses the run. The hold comes
+before the plan-time check, so a held login needs no `ALTER ANY LOGIN`. A
+record of the wrong shape refuses the run, exit 1, as it refuses `creds
+apply`.
 
 A `creds apply` that starts after the plan found no record can meet the
 step. Its change sends `CHECK_POLICY = OFF` in the same statement as the
 value, so a policy the step turned on does not refuse it, and it then sets
 the recorded flags back. That race is accepted: the next `user apply` sets
-the declared flags. UC-2's record of the flags holds them too; that is built
-with personal accounts (#1795). The plan leaves them alone, too, on a
+the declared flags. UC-2's record of the flags is not held yet (open: #1795). The plan leaves them alone, too, on a
 login with `MUST_CHANGE` pending, as after UC-2's seen reset, where the server
 refuses to turn a flag off, `15128` (FL5): it reports the finding
 `MUST_CHANGE_PENDING` and does not refuse the run. A later run, once the owner

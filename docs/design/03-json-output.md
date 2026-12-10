@@ -898,10 +898,11 @@ them is a question of staleness, for whatever compares the documents.
 
 **It is absent, not empty, when the run loaded no configuration layer**: the
 file was missing, unreadable or rejected. Every command that writes a run
-document loads a config before its body runs, except `keyring set` and
-`keyring delete`, which need none and never carry the field (`sopuli about`
-writes no document). So for every other command, absence means the run
-stopped while trying, and the
+document loads a config before its body runs (`sopuli about` writes no
+document). `keyring set` and `keyring delete` load one when the search finds
+one, and then carry the field; when it finds none they run anyway, because a
+new machine sets its credentials before it has a config (#1417). So for every
+other command, absence means the run stopped while trying, and the
 `error` on exit 9 names the path. An empty array would say that the run looked
 and found nothing, which is a different statement.
 

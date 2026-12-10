@@ -2166,8 +2166,8 @@ changed, `--dry-run` included (#1551).
 
 `optional`, and `trust_server_certificate: true`, warn with `SOPULI-W058` on
 every run, once per target: anything on the network path can then present its
-own certificate and read the password a run sets. Both are kept, with the
-warning, for a server whose certificate cannot be checked
+own certificate and read the password a run sets. `trust_server_certificate`
+is kept, with the warning, for a server whose certificate cannot be checked
 ([#1549](../decisions/log.md#1549)). Under `require_encryption`,
 `optional` is refused before any connection. A key under a mode where it does
 nothing is refused, naming the target and the key: `trust_server_certificate`

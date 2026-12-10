@@ -697,12 +697,7 @@ class MssqlStack:
 
     def tool_login(self) -> None:
         """Create the tool login with `02-mssql-privileges.md` §2.1's grant,
-        once, and take back `VIEW ANY DEFINITION`, which §2.1 does not give.
-
-        A test that grants it puts it back as it found it, so a grant left by
-        a run that stopped part way, or by two runs on one server at once,
-        would last for good, and a test that reads the tool login's rights
-        would fail or skip on every later run."""
+        once."""
         connection = self.connect()
         try:
             cursor = connection.cursor()
@@ -711,7 +706,6 @@ class MssqlStack:
                 f"WITH PASSWORD = N'{self.tool_password}', CHECK_POLICY = ON"
             )
             cursor.execute(f"GRANT ALTER ANY LOGIN TO [{self.tool_user}]")
-            cursor.execute(f"REVOKE VIEW ANY DEFINITION FROM [{self.tool_user}]")
         finally:
             connection.close()
 

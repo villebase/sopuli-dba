@@ -818,7 +818,8 @@ entry names the same `secret` and `version`, and `summary.total` counts the
 entries. The run sends one `password.generated` event for the password, not one
 per target. The text output gives the password one row and counts it once.
 
-`rotate` adds one diagnostic and no fields. `SOPULI-W012` is UC-1 §8 step 8.
+`rotate` adds no fields. Its own diagnostic is `SOPULI-W012`, UC-1 §8 step 8,
+and with `--finish-rollover` it can raise `SOPULI-W043` (below).
 When `--max-age-days` narrows a run, `summary.total` shows it; there is no
 member for it. An account the age filter left alone is one this run did not act
 on. A fourth state for it would put "not attempted" in the same vocabulary as
@@ -897,8 +898,10 @@ them is a question of staleness, for whatever compares the documents.
 
 **It is absent, not empty, when the run loaded no configuration layer**: the
 file was missing, unreadable or rejected. Every command that writes a run
-document loads a config before its body runs (`sopuli about` writes none), so
-absence always means the run stopped while trying, and the
+document loads a config before its body runs, except `keyring set` and
+`keyring delete`, which need none and never carry the field (`sopuli about`
+writes no document). So for every other command, absence means the run
+stopped while trying, and the
 `error` on exit 9 names the path. An empty array would say that the run looked
 and found nothing, which is a different statement.
 
@@ -1006,8 +1009,8 @@ given in advance. It is `true` in these cases:
 
 - `safety.confirm_environments` lists an environment the run reaches, and the
   verb asks that setting. These verbs ask it: `creds apply`, `creds generate`,
-  `creds finish-rollover`, `account suspend`, `account expire-password` and
-  `account reset-password`.
+  `creds finish-rollover`, `account suspend`, `account expire-password`,
+  `account reset-password`, `sql run --write` and `user apply`.
 - The verb is `creds rotate`, and it has a credential to rotate. It asks every
   time.
 - The verb is `creds apply --source previous`, the rollback. It asks every time.
@@ -1120,8 +1123,9 @@ because an empty array reads like a finding that came back negative.
 path** being changed ([Q2](../decisions/log.md#q2)). These verbs write the
 section:
 
-- `creds generate`, `creds apply`, `creds rotate` and
-  `account reset-password` take locks and fill `held[]`. All four go through
+- `creds generate`, `creds apply`, `creds rotate`,
+  `account reset-password` and `user apply` take locks and fill `held[]`.
+  All five go through
   `_record_locks` in `sopuli/cli.py`, which runs after release, so `released`
   reports the store's record, not the moment;
 - `lock status` fills `found[]`;

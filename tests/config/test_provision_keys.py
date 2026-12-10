@@ -759,6 +759,23 @@ def test_the_flags_on_a_predicate_entry_are_refused(predicate: dict[str, str], f
     assert "keep their policy flags" in message
 
 
+@pytest.mark.parametrize("predicate", [{"role": "dev_hand_role"}, {"profile": "default"}])
+def test_databases_without_roles_on_a_predicate_entry_are_refused(
+    predicate: dict[str, str],
+) -> None:
+    """A predicate entry's databases are where its roles are granted: with
+    none, they would only give every login it admits a user (UC-4 §7.5)."""
+    message = refused(
+        document(
+            targets=[MSSQL_SERVER],
+            personal_accounts=[{**predicate, "mssql": {"databases": ["acme"]}}],
+        )
+    )
+
+    assert "personal_accounts[0].mssql.databases" in message
+    assert "with no `roles:`" in message
+
+
 def test_a_personal_rules_mssql_block_is_refused_on_another_products_target() -> None:
     message = refused(
         document(

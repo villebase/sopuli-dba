@@ -152,6 +152,15 @@ def _build_entry(raw: Any, *, at: KeyPath) -> PersonalAccountRule:
             at=at.key("mssql").key(flag),
             hint="set the flags in an entry that names its accounts, with `accounts:`",
         )
+    if mssql.databases and not roles and "accounts" not in entry:
+        # The databases are where a predicate entry's roles are granted; with
+        # none to grant they would only give every login it admits a user.
+        raise ConfigError(
+            f"`mssql: databases` sits on an entry declared by `{declared[0]}:` with no "
+            "`roles:`, so it would only give every login the entry admits a user",
+            at=at.key("mssql").key("databases"),
+            hint="add the `roles:` to grant there, or name the accounts with `accounts:`",
+        )
     return PersonalAccountRule(
         accounts=_build_accounts(entry, at=at) if "accounts" in entry else (),
         profile=optional_string(entry, "profile", at=at),

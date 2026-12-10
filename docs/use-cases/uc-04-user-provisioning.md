@@ -1034,7 +1034,8 @@ have, which a DBA may have set by hand, so adding `roles` to such an entry
 changes no login's flags. `mssql.check_policy` or `mssql.check_expiration` on
 it is refused when the file loads, exit 9, as `mariadb.plugin` is
 ([#1795](../decisions/log.md#1795)). Its `mssql.databases` loads, since its
-`roles` need them. A `profile:` entry is refused on SQL Server, which has no
+`roles` need them; without `roles` they would only give each login it admits a
+user, so they are refused when the file loads, exit 9. A `profile:` entry is refused on SQL Server, which has no
 profiles, by the absent `profile_management` capability, exit 5.
 
 The plan leaves a login's flags alone, and reports the finding

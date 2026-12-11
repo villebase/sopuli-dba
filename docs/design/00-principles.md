@@ -597,8 +597,9 @@ path, with fictional passwords, as `dumps` wrote them:
   the store reports no `cas`.
 - **Every read gets P4's check**, as the config file does: a store file that
   someone other than its owner can reach is refused before it is decrypted,
-  and on POSIX so is one owned by a user other than the tool's own or root,
-  as for the config file. Only a regular file is
+  and so is one owned by a user other than the tool's own or the
+  administrator (root; `Administrators` or `SYSTEM` on Windows), as for the
+  config file. Only a regular file is
   read: a pipe or a device at `addr` is refused before anything is read
   from it, without waiting for a writer.
 - **`data` is a JSON object of plain values.** A value JSON cannot hold as it
@@ -973,7 +974,7 @@ equivalent.
 | Concern | Linux/macOS | Windows |
 |---|---|---|
 | Config path | XDG / `/etc/sopuli` | `%APPDATA%` / `%PROGRAMDATA%` |
-| Config permission check | refuse on any `0o077` bit — group/world access of any kind, not only read — and on an owner other than the effective user or root | walk the DACL; refuse any ACE granting read *or write* to a SID outside {owner, `OWNER RIGHTS`, `CREATOR OWNER`, `SYSTEM`, `Administrators`} |
+| Config permission check | refuse on any `0o077` bit — group/world access of any kind, not only read — and on an owner other than the effective user or root | walk the DACL; refuse any ACE granting read *or write* to a SID outside {owner, `OWNER RIGHTS`, `CREATOR OWNER`, `SYSTEM`, `Administrators`}, and refuse an owner other than the process token's user, `Administrators` or `SYSTEM` |
 | Secret in memory | best-effort zeroing, documented as best-effort | same |
 | Path handling | never string-concatenate paths | same |
 | Line endings | write LF, read LF/CRLF | same |

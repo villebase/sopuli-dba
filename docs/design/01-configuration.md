@@ -4665,14 +4665,19 @@ notices until a rotation.
   no explicit ACE for the user at all. Rights that grant neither content access
   nor control — `READ_CONTROL`, `SYNCHRONIZE`, `FILE_READ_ATTRIBUTES` — do not
   count, so the check fires on real exposure rather than on incidental bits
-- config file **owned by another user** → refuse to run (P4, POSIX). The mode
-  check cannot see this: the owner of a `0600` file can still rewrite it. A
-  config file must be owned by the effective user or by root. Otherwise
-  `sudo sopuli` in a directory another user controls would read that user's
-  `./sopuli.yaml`, which sets `secret_template` and
-  `runtime.oracle.client_lib_dir`. Under `sudo` the effective user is root, so
-  a config file you own is refused there too: run as yourself, or chown the file
-  to root. The file is opened once, and the owner and mode are read from that
+- config file **owned by another user** → refuse to run (P4). The access
+  check cannot see this: the owner of a `0600` file, or of a file whose DACL
+  grants only its owner, can still rewrite it. On POSIX a config file must be
+  owned by the effective user or by root. Otherwise `sudo sopuli` in a
+  directory another user controls would read that user's `./sopuli.yaml`,
+  which sets `secret_template` and `runtime.oracle.client_lib_dir`. Under
+  `sudo` the effective user is root, so a config file you own is refused there
+  too: run as yourself, or chown the file to root. On Windows it must be owned
+  by the user in the process token, by `Administrators` or by `SYSTEM`. A
+  standard user can create a folder under `%PROGRAMDATA%`, which the config
+  search reads, and owns the files they put there. An elevated run keeps the
+  user's own SID in its token, so a config the user owns passes elevated too,
+  and a file an elevated administrator creates is owned by `Administrators`. The file is opened once, and the owner and mode are read from that
   descriptor, so a file renamed over the path after the check is not the one
   read. Only the config file is checked for its owner. A wallet is often owned
   by the `oracle` user, and `--vault-token-file` under `sudo` names the invoking

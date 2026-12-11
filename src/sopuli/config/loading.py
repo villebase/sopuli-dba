@@ -5,7 +5,8 @@ Which file, and whether there are several, is
 the steps have to happen:
 
 1. the file exists
-2. nobody else can get at it, and on POSIX the effective user or root owns it
+2. nobody else can get at it, and the user sopuli runs as or the
+   administrator owns it
    (P4 -- see :mod:`sopuli.config.permissions`)
 3. it decodes as UTF-8
 4. it parses as YAML, under the hardened loader

@@ -188,12 +188,85 @@ def test_a_file_that_cannot_be_opened_still_gets_the_owner_refusal(
         load_document(config_file)
 
 
+# ----------------------------------------------------------------- Windows ---
+
+
+@pytest.fixture
+def run_as_another_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run as a user that does not own the test's files.
+
+    Giving a file to another owner needs a privilege a test run does not hold,
+    so the process's user is replaced instead, as ``another_user`` replaces the
+    POSIX effective user: the file and its owner are real, the user compared
+    with them is not. ``ANONYMOUS LOGON`` owns no file a test makes.
+    """
+    import win32security
+
+    from sopuli.config import permissions
+
+    anonymous = win32security.CreateWellKnownSid(win32security.WinAnonymousSid)
+    monkeypatch.setattr(permissions, "_current_user_sid", lambda: anonymous)
+
+
 @windows_only
-def test_the_owner_check_is_posix_only(locked_down: Path) -> None:
+def test_a_file_the_current_user_owns_is_accepted_on_windows(locked_down: Path) -> None:
     check_permissions(locked_down, owner=True)
 
 
-# ----------------------------------------------------------------- Windows ---
+@windows_only
+def test_a_file_owned_by_another_user_is_refused_on_windows(
+    locked_down: Path, run_as_another_user: None
+) -> None:
+    """A DACL that grants only the owner does not help: the owner can rewrite
+    the file. The planted ``%PROGRAMDATA%`` config of #1849 is this case."""
+    with pytest.raises(ConfigError) as caught:
+        check_permissions(locked_down, owner=True)
+
+    message = str(caught.value)
+    assert "config file is owned by another user" in message
+    assert os.environ["USERNAME"] in message, "the message must name the owner"
+    assert "ANONYMOUS LOGON" in message, "the message must name the user sopuli runs as"
+    assert "/setowner" in message
+
+
+@windows_only
+def test_the_owner_is_checked_only_when_asked_on_windows(
+    locked_down: Path, run_as_another_user: None
+) -> None:
+    """The token file and the wallet survey do not ask, as on POSIX."""
+    check_permissions(locked_down)
+
+
+@windows_only
+def test_the_loader_refuses_a_file_owned_by_another_user_on_windows(
+    locked_down: Path, run_as_another_user: None
+) -> None:
+    with pytest.raises(ConfigError, match="owned by another user"):
+        load_document(locked_down)
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("owner", "admitted"),
+    [
+        ("WinLocalSystemSid", True),
+        ("WinBuiltinAdministratorsSid", True),
+        ("WinBuiltinUsersSid", False),
+        ("WinWorldSid", False),
+    ],
+)
+def test_administrators_and_system_may_own_the_file(owner: str, admitted: bool) -> None:
+    """The Windows reading of "the effective user or root". An elevated
+    administrator's new files are owned by Administrators, not by the user.
+    Making a real file with these owners needs a privilege a test run does not
+    hold, so the decision is tested on its own."""
+    import win32security
+
+    from sopuli.config.permissions import owner_admitted
+
+    sid = win32security.CreateWellKnownSid(getattr(win32security, owner))
+    anonymous = win32security.CreateWellKnownSid(win32security.WinAnonymousSid)
+    assert owner_admitted(sid, anonymous) is admitted
 
 
 def _icacls(*args: str) -> None:

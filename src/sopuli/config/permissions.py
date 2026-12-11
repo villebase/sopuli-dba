@@ -74,13 +74,17 @@ def check_permissions(
     config, and "config file is accessible to others" pointing at
     ``~/.vault-token`` would send somebody to edit the wrong file.
 
-    ``owner=True`` also refuses, on POSIX, a file that neither the effective
-    user nor root owns. The mode check cannot see that case: the owner of a
-    ``0600`` file can still rewrite it, and ``sudo sopuli`` in a directory
-    another user controls would read that user's ``./sopuli.yaml``. Only the
-    config loader asks for it. A wallet is often owned by the ``oracle`` user,
-    and a token file under ``sudo`` by the invoking user. On Windows the owner
-    is accepted, as the ACL walk always has.
+    ``owner=True`` also refuses a file that neither the user sopuli runs as nor
+    the platform's administrator owns: on POSIX the effective user or root, on
+    Windows the process token's user, ``Administrators`` or ``SYSTEM``. The
+    access check cannot see that case: the owner of a ``0600`` file, or of a
+    file whose DACL grants only its owner, can still rewrite it. ``sudo
+    sopuli`` in a directory another user controls would read that user's
+    ``./sopuli.yaml``. On Windows a standard user can create a folder under
+    ``%PROGRAMDATA%``, which the config search reads, and owns what they put
+    there (#1849). The config loader and the file store ask for it. A wallet is
+    often owned by the ``oracle`` user, and a token file under ``sudo`` by the
+    invoking user.
 
     ``status`` is the file's ``os.fstat`` result, from a caller that has the
     file open and reads from that descriptor. The POSIX checks then test the
@@ -88,7 +92,7 @@ def check_permissions(
     the path is stat'ed.
     """
     if sys.platform == "win32":
-        _check_windows_acl(path, what)
+        _check_windows_acl(path, what, owner=owner)
         return
     if status is None:
         status = path.stat()
@@ -137,7 +141,7 @@ def _check_posix_mode(path: Path, what: str, status: os.stat_result) -> None:
         )
 
 
-def _check_windows_acl(path: Path, what: str) -> None:
+def _check_windows_acl(path: Path, what: str, *, owner: bool = False) -> None:
     """Walk the DACL and refuse if anyone unexpected is granted access.
 
     "Access" means read *or* write, matching the POSIX side -- see
@@ -177,7 +181,9 @@ def _check_windows_acl(path: Path, what: str) -> None:
             hint="check the file is on a filesystem that supports ACLs",
         ) from error
 
-    owner = descriptor.GetSecurityDescriptorOwner()
+    owner_sid = descriptor.GetSecurityDescriptorOwner()
+    if owner:
+        _check_windows_owner(path, what, owner_sid)
     dacl = descriptor.GetSecurityDescriptorDacl()
     if dacl is None:
         # A NULL DACL is not "no permissions" -- it grants everyone full
@@ -189,8 +195,8 @@ def _check_windows_acl(path: Path, what: str) -> None:
         )
 
     allowed = _permitted_sids()
-    if owner is not None:
-        allowed.append(owner)
+    if owner_sid is not None:
+        allowed.append(owner_sid)
 
     for index in range(dacl.GetAceCount()):
         (ace_type, _flags), mask, sid = dacl.GetAce(index)
@@ -206,6 +212,62 @@ def _check_windows_acl(path: Path, what: str) -> None:
             source=path,
             hint=WINDOWS_HINT,
         )
+
+
+def _check_windows_owner(path: Path, what: str, owner_sid: PySID | None) -> None:
+    """Refuse a file that another user owns, as :func:`_check_posix_owner` does.
+
+    A file with no owner in its security descriptor refuses too: the check
+    cannot tell who may rewrite it, and an unreadable answer is not a safe one.
+    """
+    current = _current_user_sid()
+    if owner_sid is not None and owner_admitted(owner_sid, current):
+        return
+    owned_by = "no one" if owner_sid is None else _name_of(owner_sid)
+    raise ConfigError(
+        f"{what} is owned by another user, {owned_by}; sopuli is running as {_name_of(current)}",
+        source=path,
+        hint=(
+            "run sopuli as the file's owner, or have an administrator make you its owner: "
+            'icacls "<file>" /setowner "%USERNAME%"'
+        ),
+    )
+
+
+def owner_admitted(owner_sid: PySID, current: PySID) -> bool:
+    """Whether a file ``owner_sid`` owns may be read by a run as ``current``.
+
+    The current user, ``Administrators`` and ``SYSTEM``: the Windows reading of
+    POSIX's "the effective user or root". An elevated administrator's files are
+    owned by ``Administrators`` rather than by the user, so that group has to be
+    admitted, and it can rewrite any file anyway.
+    """
+    import win32security
+
+    trusted = [
+        current,
+        win32security.CreateWellKnownSid(win32security.WinLocalSystemSid),
+        win32security.CreateWellKnownSid(win32security.WinBuiltinAdministratorsSid),
+    ]
+    # PySID implements equality by comparing the SID itself, not identity.
+    return any(owner_sid == sid for sid in trusted)
+
+
+def _current_user_sid() -> PySID:
+    """The user in this process's token.
+
+    An elevated run keeps the user's own SID here, so a config the user owns
+    passes whether or not the run is elevated.
+    """
+    import win32api
+    import win32security
+
+    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
+    try:
+        sid: PySID = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+    finally:
+        win32api.CloseHandle(token)
+    return sid
 
 
 def _permitted_sids() -> list[PySID]:

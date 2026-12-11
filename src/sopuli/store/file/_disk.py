@@ -95,8 +95,8 @@ def read(path: Path) -> Read:
     """The file at ``path``, after P4's check, or ``data=None`` if there is none.
 
     Raises :class:`~sopuli.config.errors.ConfigError` when someone other than
-    its owner can reach the file, or, on POSIX, a user other than this one or
-    root owns it, and
+    its owner can reach the file, or a user other than this one or the
+    administrator owns it, and
     :class:`StoreError` when it cannot be read for another reason.
     """
     path = _target(path)

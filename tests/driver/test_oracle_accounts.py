@@ -656,11 +656,12 @@ GRACE_PASSWORD = "Grace-Pass-3x"
 #: test of the grace period needs a new name here.
 GRACE_ACCOUNTS = tuple(f"acme_grace{n}_user" for n in range(1, 7))
 
-#: One minute, as a fraction of a day. Short enough that a test can outlive it,
-#: long enough that the account is not already expired when it is created --
-#: Oracle sets `EXPIRY_DATE` at creation, so a zero life time would race the
-#: fixture rather than the assertion.
-ONE_MINUTE = "1/1440"
+#: Ten seconds, as a fraction of a day. Short enough that the fixture's wait
+#: costs little, long enough that the account is not already expired when it is
+#: created -- Oracle sets `EXPIRY_DATE` at creation, so a zero life time would
+#: race the fixture rather than the assertion. On 23.26.2.0.0 an account read
+#: `EXPIRED(GRACE)` 11 s after its creation (#1835).
+TEN_SECONDS = "1/8640"
 
 
 @pytest.fixture(scope="module")
@@ -668,8 +669,8 @@ def _grace_pool(oracle_target: Environment) -> Iterator[list[str]]:
     """Accounts whose passwords are past their life time and inside the grace window.
 
     **The wait is real and there is no way around it.** `PASSWORD_LIFE_TIME` is
-    the only thing that puts an account into `EXPIRED(GRACE)`, its resolution is
-    the minute, and no `ALTER` reaches the state directly -- `PASSWORD EXPIRE`
+    the only thing that puts an account into `EXPIRED(GRACE)`, it counts from the
+    account's creation, and no `ALTER` reaches the state directly -- `PASSWORD EXPIRE`
     produces a *hard* `EXPIRED`, which is the state this one has to be
     distinguished from. So the module waits once, for every account at the same
     time, and each test takes an account of its own from the pool.
@@ -695,7 +696,7 @@ def _grace_pool(oracle_target: Environment) -> Iterator[list[str]]:
         execute(
             connection,
             f"create profile {GRACE_PROFILE} limit "
-            f"password_life_time {ONE_MINUTE} password_grace_time 1 "
+            f"password_life_time {TEN_SECONDS} password_grace_time 1 "
             f"failed_login_attempts unlimited password_reuse_max unlimited "
             f"password_reuse_time unlimited password_verify_function null",
         )
@@ -749,7 +750,7 @@ def _wait_past_expiry(connection: Any, *, limit: float = 180.0) -> None:
             (elapsed,) = cursor.fetchone()
         if elapsed == len(GRACE_ACCOUNTS):
             return
-        time.sleep(5)
+        time.sleep(1)
     pytest.fail(f"the grace-period accounts did not pass their life time within {limit}s")
 
 

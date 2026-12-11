@@ -48,7 +48,8 @@ sopuli sql run              sopuli user apply
 The `creds` commands manage application credentials (UC-1). The `account`
 commands manage personal accounts (UC-2). `sql run` runs one query or one
 write on many targets (UC-3, §9b). `user apply` creates the missing
-application and personal accounts and grants their roles, on Oracle (UC-4, §9c). `vault orphans` lists vault records
+application and personal accounts and grants their roles, on Oracle,
+PostgreSQL, MySQL, MariaDB and SQL Server (UC-4, §9c). `vault orphans` lists vault records
 the tool wrote at paths the config no longer declares (§13).
 
 There is no `sopuli admin` command. To install the Oracle service account, run
@@ -83,7 +84,7 @@ Check the install:
 
 ```
 $ sopuli --version
-sopuli, version 0.91.0
+sopuli, version 0.97.0
 ```
 
 `sopuli --version` reports the version recorded when the editable install was
@@ -548,7 +549,7 @@ client
   odbc_driver       ODBC Driver 18 for SQL Server
 
 TARGET  REACHABLE  SCOPE    CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-pg-dev  yes        cluster  -          READ WRITE  1             none
+pg-dev  yes        cluster  -          READ WRITE  2             none
   pg-dev: the connection is not encrypted, so a password the tool sets crosses it in clear: set `postgres.sslmode` to verify-full, and give the server a certificate (`ssl = on`)
 ...
 1 warning:
@@ -557,6 +558,8 @@ pg-dev  yes        cluster  -          READ WRITE  1             none
 ```
 
 `libpq` is the one psycopg loaded. `require_auth` needs libpq 16 or later.
+The two capabilities are `role_lookup`, and `account_creation`, which
+`CREATEROLE` gives.
 
 `doctor --check-privileges` also reports what the tool account holds and should
 not. With `GRANT pg_monitor TO sopuli_admin`, it prints:
@@ -565,7 +568,7 @@ not. With `GRANT pg_monitor TO sopuli_admin`, it prints:
 $ sopuli --config postgres.yaml doctor --check-privileges
 ...
 TARGET  REACHABLE  SCOPE    CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-pg-dev  yes        cluster  -          READ WRITE  1             none
+pg-dev  yes        cluster  -          READ WRITE  2             none
   pg-dev: the connection is not encrypted, so a password the tool sets crosses it in clear: set `postgres.sslmode` to verify-full, and give the server a certificate (`ssl = on`)
   pg-dev: over-granted, and the tool needs none of it: pg_monitor, pg_read_all_stats
 ...
@@ -4125,8 +4128,9 @@ DROP LOGIN [dba_alpha];
 ## 9c. Create accounts (UC-4)
 
 `user apply` creates a declared application account that is missing, with the
-vault's `current` password, and grants its declared roles. It runs on Oracle.
-It connects as the account in `run_as:`, here a DBA's own account with the
+vault's `current` password, and grants its declared roles. It runs on Oracle,
+PostgreSQL, MySQL, MariaDB and SQL Server; this section starts on Oracle, and
+the subsections below show the others. It connects as the account in `run_as:`, here a DBA's own account with the
 `DBA` role, never as the account in `admin:`. As SYS in the PDB:
 
 ```sql
@@ -5164,10 +5168,10 @@ schemas are in [`schemas/`](schemas/). For example, read the summary with Python
 ```
 $ sopuli --config sopuli.yaml --output json creds check > check.json
 $ python -c "import json; d=json.load(open('check.json')); print(d['schema_version'], d['exit_code'], d['summary'])"
-1.108 0 {'total': 2, 'ok': 1, 'changed': 0, 'failed': 0, 'unchanged': 2, 'drift': 0, 'unverifiable': 0, 'by_state': {'IN_SYNC': 1, 'ROLLOVER_ACTIVE': 1}}
+1.118 0 {'total': 2, 'ok': 1, 'changed': 0, 'failed': 0, 'unchanged': 2, 'drift': 0, 'unverifiable': 0, 'by_state': {'IN_SYNC': 1, 'ROLLOVER_ACTIVE': 1}}
 ```
 
-`acme_batch_user` is `ROLLOVER_ACTIVE` because the `apply` in §10 opened its
+`acme_batch_user` is `ROLLOVER_ACTIVE` because the `apply` in §8.3 opened its
 rollover window. It is `IN_SYNC` once the window closes, after an hour or after
 `creds finish-rollover`.
 

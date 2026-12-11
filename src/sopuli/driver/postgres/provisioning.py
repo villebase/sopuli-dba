@@ -255,8 +255,15 @@ def missing(
     createrole: bool,
     account: str | None = None,
     create: str | None = None,
+    declared_roles: Iterable[str] = (),
 ) -> tuple[str, ...]:
     """What the cluster lacks for the run, one name each, in a fixed order.
+
+    ``declared_roles`` are every role the config declares for the account,
+    granted by this run or not. One that matches only a role spelled another
+    way is named (#1850): the planner compares held roles by ``upper()``, so
+    without this an account that holds ``"ACME_ROLE"`` would count as holding
+    a declared ``acme_role``, and no grant would be planned to check.
 
     ``roles`` are the roles the run would grant, as the config declares them,
     matched by ``upper()``. ``revokes`` are the roles it would revoke, in the
@@ -306,6 +313,10 @@ def missing(
         problem = _declared_problem(cursor, role)
         if problem is not None:
             found.append(problem)
+    for role in _not_granted(declared_roles, named):
+        problem = _spelling_problem(cursor, role)
+        if problem is not None:
+            found.append(problem)
     for role in revoked:
         cursor.execute(ADMIN_OPTION_QUERY, (role,))
         row = cursor.fetchone()
@@ -332,6 +343,31 @@ def _group_problems(cursor: Cursor, account: str) -> list[str]:
         f'account "{spelling}": a group role, with members {", ".join(members)}; '
         "user apply provisions login accounts, not group roles"
     ]
+
+
+def _not_granted(declared_roles: Iterable[str], granted: dict[str, str]) -> list[str]:
+    """The declared roles this run does not grant, one spelling each, as
+    :func:`missing` names its grants."""
+    named: dict[str, str] = {}
+    for role in sorted(declared_roles):
+        if role.upper() not in granted:
+            named.setdefault(role.upper(), role)
+    return sorted(named.values())
+
+
+def _spelling_problem(cursor: Cursor, role: str) -> str | None:
+    """Why a declared ``role`` the run does not grant is not the role the
+    account holds, or ``None``. Only its spelling is read: a role the run
+    does not grant needs no ``ADMIN OPTION``, and the planner already names
+    two roles that differ only in case."""
+    cursor.execute(ROLE_NAME_QUERY, (role,))
+    rows = _matches(cursor.fetchall(), role)
+    if len(rows) != 1:
+        return None
+    name = str(rows[0][0])
+    if spelled_as_declared(name, role):
+        return None
+    return f'role {role}: matches only the role "{name}", which is another role'
 
 
 def _declared_problem(cursor: Cursor, role: str) -> str | None:

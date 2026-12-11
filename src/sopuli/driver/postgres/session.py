@@ -576,7 +576,7 @@ class PostgresSession(ClosesConnection):
         is the account. ``account`` is the existing account, which a group
         role's members refuse. ``declared`` is ignored: a role name has no
         host part."""
-        del declared, desired, sets_default, attributes
+        del declared, sets_default, attributes
         createrole = self.scope().supports(ACCOUNT_CREATION)
         with self._cursor() as cursor:
             return provisioning.missing(
@@ -588,6 +588,7 @@ class PostgresSession(ClosesConnection):
                 createrole=createrole,
                 account=account,
                 create=create,
+                declared_roles=frozenset() if desired is None else desired.roles,
             )
 
     def create_account(self, account: str, secret: Secret, desired: Desired) -> None:

@@ -222,6 +222,33 @@ def test_a_quoted_role_declared_as_the_server_spells_it_is_grantable() -> None:
     assert _missing(answers, roles=frozenset({"Acme_App_Role"})) == ()
 
 
+def test_a_declared_role_held_only_in_another_spelling_is_named() -> None:
+    """The account holds ``"ACME_ROLE"`` and the config declares ``acme_role``.
+    The planner counts it as held, so no grant is planned; the check still
+    reads every declared role's spelling (#1850)."""
+    answers = {ROLE_NAME_QUERY: [("ACME_ROLE",)]}
+
+    assert _missing(answers, roles=frozenset(), declared_roles=frozenset({"acme_role"})) == (
+        'role acme_role: matches only the role "ACME_ROLE", which is another role',
+    )
+
+
+def test_a_declared_role_held_as_declared_names_nothing() -> None:
+    answers = {ROLE_NAME_QUERY: [("acme_role",)]}
+
+    assert _missing(answers, roles=frozenset(), declared_roles=frozenset({"ACME_ROLE"})) == ()
+
+
+def test_a_declared_role_the_run_grants_is_checked_once() -> None:
+    """A role the run grants is read by the grant check, which names its
+    spelling too, so it is not read again."""
+    answers = {DECLARED_ROLE_QUERY: [_declared("ACME_ROLE")]}
+
+    assert _missing(
+        answers, roles=frozenset({"acme_role"}), declared_roles=frozenset({"acme_role"})
+    ) == ('role acme_role: matches only the role "ACME_ROLE", which is another role',)
+
+
 def test_an_account_that_matches_only_another_spelling_is_named() -> None:
     answers = {ROLE_NAME_QUERY: [("ACME_APP_USER",)]}
 

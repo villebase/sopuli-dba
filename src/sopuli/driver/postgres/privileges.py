@@ -28,6 +28,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from sopuli.driver.postgres.roles import ascii_lower
 from sopuli.driver.protocol import Cursor, PrivilegeAudit
 
 CREATEROLE = "CREATEROLE"
@@ -153,7 +154,9 @@ def classify(
     ``ALTER ROLE`` spells them. ``memberships`` is every role held, and whether
     the tool can use it. ``accounts`` is every role the config declares on this
     target, and ``managed`` the ones of them that exist. A name matches as
-    written first, and by ``upper()`` after; findings use the cluster's spelling.
+    written first, then as an unquoted name folds; findings use the cluster's
+    spelling. A role found only by ``upper()`` is another role (#1850): it is
+    named in a remedy, and asked nothing of.
 
     A declared role the cluster lacks is in neither ``held`` nor ``missing``:
     no grant fixes it. A remedies line says so.
@@ -169,7 +172,14 @@ def classify(
     for one in managed:
         folded.setdefault(one.name.upper(), one)
     for account in accounts:
-        role = exact.get(account) or folded.get(account.upper())
+        role = exact.get(account) or exact.get(ascii_lower(account))
+        other = None if role is not None else folded.get(account.upper())
+        if other is not None:
+            remedies.append(
+                f'{account} matches only the role "{other.name}", which is another role: '
+                "declare it as the server spells it, or remove it from the config"
+            )
+            continue
         if role is None:
             remedies.append(
                 f"{account} does not exist on this cluster: create it, or remove it from "

@@ -314,11 +314,13 @@ def is_declared(account: str, declared: Collection[str]) -> bool:
     dotless i (#1208).
 
     The account reaching this check is the one the driver looked up, so the
-    driver decides which role a declared name means. Two roles whose names
-    differ only in case are refused there. On PostgreSQL, where role names are
-    case-sensitive, the one role found is the declared one only as the config
-    spells it or as an unquoted name folds, and any other spelling is refused
-    there too (#1850).
+    driver decides which account a declared name means, and this comparison
+    cannot narrow it. Where a product's names are case-sensitive, the driver
+    does not reach another spelling: MySQL and MariaDB look the user up
+    exactly (``same_mysql_account``), and PostgreSQL refuses two roles that
+    differ only in case, and a single role spelled other than the config
+    spells it or an unquoted name folds (#1850). Oracle and SQL Server
+    compare as their catalog does.
     """
     return account.upper() in {name.upper() for name in declared}
 

@@ -102,7 +102,9 @@ def read(path: Path) -> Read:
     path = _target(path)
     try:
         with _open_regular(path) as (handle, status):
-            check_permissions(path, what=WHAT, owner=True, status=status)
+            check_permissions(
+                path, what=WHAT, owner=True, status=status, descriptor=handle.fileno()
+            )
             data = handle.read()
     except FileNotFoundError:
         return Read(data=None, digest=ABSENT)

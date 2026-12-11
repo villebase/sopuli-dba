@@ -192,20 +192,28 @@ def test_a_file_that_cannot_be_opened_still_gets_the_owner_refusal(
 
 
 @pytest.fixture
-def run_as_another_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run as a user that does not own the test's files.
+def run_as_another_user(locked_down: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run as a user that does not own ``locked_down``.
 
     Giving a file to another owner needs a privilege a test run does not hold,
     so the process's user is replaced instead, as ``another_user`` replaces the
     POSIX effective user: the file and its owner are real, the user compared
     with them is not. ``ANONYMOUS LOGON`` owns no file a test makes.
+
+    An elevated run's new files are owned by ``Administrators``, which every
+    user may rely on, so there is no other user's file to refuse.
     """
     import win32security
 
     from sopuli.config import permissions
 
     anonymous = win32security.CreateWellKnownSid(win32security.WinAnonymousSid)
-    monkeypatch.setattr(permissions, "_current_user_sid", lambda: anonymous)
+    owner = win32security.GetNamedSecurityInfo(
+        str(locked_down), win32security.SE_FILE_OBJECT, win32security.OWNER_SECURITY_INFORMATION
+    ).GetSecurityDescriptorOwner()
+    if permissions.owner_admitted(owner, anonymous):
+        pytest.skip("an elevated run's files are owned by Administrators, which is admitted")
+    monkeypatch.setattr(permissions, "_current_user_sid", lambda _path, _what: anonymous)
 
 
 @windows_only
@@ -226,7 +234,25 @@ def test_a_file_owned_by_another_user_is_refused_on_windows(
     assert "config file is owned by another user" in message
     assert os.environ["USERNAME"] in message, "the message must name the owner"
     assert "ANONYMOUS LOGON" in message, "the message must name the user sopuli runs as"
-    assert "/setowner" in message
+    assert "copy the file" in message
+
+
+#: A file every Windows install has, owned by ``TrustedInstaller`` and
+#: readable by every user.
+FOREIGN_OWNED = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "notepad.exe"
+
+
+@windows_only
+@pytest.mark.skipif(not FOREIGN_OWNED.is_file(), reason=f"needs {FOREIGN_OWNED}")
+def test_the_open_file_is_checked_not_the_path_on_windows(locked_down: Path) -> None:
+    """A junction re-pointed between the open and the check makes the path
+    name another file than the one read. The descriptor is the file read."""
+    descriptor = os.open(FOREIGN_OWNED, os.O_RDONLY | getattr(os, "O_BINARY", 0))
+    try:
+        with pytest.raises(ConfigError, match="owned by another user"):
+            check_permissions(locked_down, owner=True, descriptor=descriptor)
+    finally:
+        os.close(descriptor)
 
 
 @windows_only

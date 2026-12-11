@@ -4677,9 +4677,11 @@ notices until a rotation.
   standard user can create a folder under `%PROGRAMDATA%`, which the config
   search reads, and owns the files they put there. An elevated run keeps the
   user's own SID in its token, so a config the user owns passes elevated too,
-  and a file an elevated administrator creates is owned by `Administrators`. The file is opened once, and the owner and mode are read from that
-  descriptor, so a file renamed over the path after the check is not the one
-  read. Only the config file is checked for its owner. A wallet is often owned
+  and a file an elevated administrator creates is owned by `Administrators`.
+  The file is opened once, and the owner and the mode or DACL are read from
+  that open file, so a file renamed over the path, or a junction re-pointed,
+  after the open is not the one checked. Only the config file and the file
+  store's file are checked for their owner. A wallet is often owned
   by the `oracle` user, and `--vault-token-file` under `sudo` names the invoking
   user's file
 

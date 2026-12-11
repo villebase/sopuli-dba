@@ -60,6 +60,7 @@ def check_permissions(
     what: str = "config file",
     owner: bool = False,
     status: os.stat_result | None = None,
+    descriptor: int | None = None,
 ) -> None:
     """Raise :class:`ConfigError` unless only the owner can reach ``path``.
 
@@ -86,13 +87,15 @@ def check_permissions(
     often owned by the ``oracle`` user, and a token file under ``sudo`` by the
     invoking user.
 
-    ``status`` is the file's ``os.fstat`` result, from a caller that has the
-    file open and reads from that descriptor. The POSIX checks then test the
-    file that is read, not whatever the path names a moment later. Without it
-    the path is stat'ed.
+    ``status`` and ``descriptor`` come from a caller that has the file open and
+    reads from that descriptor: ``status`` is its ``os.fstat`` result, which
+    POSIX checks, and ``descriptor`` is the descriptor itself, whose security
+    descriptor Windows reads. The checks then test the file that is read, not
+    whatever the path names a moment later, such as after a junction is
+    re-pointed. Without them the path is checked.
     """
     if sys.platform == "win32":
-        _check_windows_acl(path, what, owner=owner)
+        _check_windows_acl(path, what, owner=owner, descriptor=descriptor)
         return
     if status is None:
         status = path.stat()
@@ -141,7 +144,9 @@ def _check_posix_mode(path: Path, what: str, status: os.stat_result) -> None:
         )
 
 
-def _check_windows_acl(path: Path, what: str, *, owner: bool = False) -> None:
+def _check_windows_acl(
+    path: Path, what: str, *, owner: bool = False, descriptor: int | None = None
+) -> None:
     """Walk the DACL and refuse if anyone unexpected is granted access.
 
     "Access" means read *or* write, matching the POSIX side -- see
@@ -163,17 +168,25 @@ def _check_windows_acl(path: Path, what: str, *, owner: bool = False) -> None:
 
     Inherited aces are counted like any other. Access granted by inheritance is
     access.
+
+    With ``descriptor``, the security descriptor is read from that open file
+    rather than by path. A file opened for reading carries ``READ_CONTROL``,
+    which is all the read needs.
     """
     import ntsecuritycon
     import pywintypes
     import win32security
 
+    wanted = win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION
     try:
-        descriptor = win32security.GetNamedSecurityInfo(
-            str(path),
-            win32security.SE_FILE_OBJECT,
-            win32security.OWNER_SECURITY_INFORMATION | win32security.DACL_SECURITY_INFORMATION,
-        )
+        if descriptor is None:
+            security = win32security.GetNamedSecurityInfo(
+                str(path), win32security.SE_FILE_OBJECT, wanted
+            )
+        else:
+            security = win32security.GetSecurityInfo(
+                _os_handle(descriptor), win32security.SE_FILE_OBJECT, wanted
+            )
     except pywintypes.error as error:
         raise ConfigError(
             f"cannot read the security descriptor of the {what}: {error.strerror}",
@@ -181,10 +194,10 @@ def _check_windows_acl(path: Path, what: str, *, owner: bool = False) -> None:
             hint="check the file is on a filesystem that supports ACLs",
         ) from error
 
-    owner_sid = descriptor.GetSecurityDescriptorOwner()
+    owner_sid = security.GetSecurityDescriptorOwner()
     if owner:
         _check_windows_owner(path, what, owner_sid)
-    dacl = descriptor.GetSecurityDescriptorDacl()
+    dacl = security.GetSecurityDescriptorDacl()
     if dacl is None:
         # A NULL DACL is not "no permissions" -- it grants everyone full
         # control. The one case where the absence of a rule is the worst case.
@@ -214,23 +227,43 @@ def _check_windows_acl(path: Path, what: str, *, owner: bool = False) -> None:
         )
 
 
+def _os_handle(descriptor: int) -> int:
+    """The Windows handle behind ``descriptor``.
+
+    The platform check is here so that mypy on Linux, which has no
+    ``msvcrt``, does not read the call below.
+    """
+    if sys.platform != "win32":  # pragma: no cover - the caller is Windows only
+        raise ValueError("a Windows handle exists only on Windows")
+    import msvcrt
+
+    return msvcrt.get_osfhandle(descriptor)
+
+
+#: Copying the file makes the copy the copier's own, needs no privilege, and
+#: reads the same in cmd.exe and PowerShell.
+OWNER_HINT = (
+    "run sopuli as the file's owner, or copy the file, as the user that runs sopuli, "
+    "to a place only that user can reach and use the copy"
+)
+
+
 def _check_windows_owner(path: Path, what: str, owner_sid: PySID | None) -> None:
     """Refuse a file that another user owns, as :func:`_check_posix_owner` does.
 
     A file with no owner in its security descriptor refuses too: the check
     cannot tell who may rewrite it, and an unreadable answer is not a safe one.
     """
-    current = _current_user_sid()
-    if owner_sid is not None and owner_admitted(owner_sid, current):
+    current = _current_user_sid(path, what)
+    if owner_sid is None:
+        raise ConfigError(f"{what} has no owner", source=path, hint=OWNER_HINT)
+    if owner_admitted(owner_sid, current):
         return
-    owned_by = "no one" if owner_sid is None else _name_of(owner_sid)
     raise ConfigError(
-        f"{what} is owned by another user, {owned_by}; sopuli is running as {_name_of(current)}",
+        f"{what} is owned by another user, {_name_of(owner_sid)};"
+        f" sopuli is running as {_name_of(current)}",
         source=path,
-        hint=(
-            "run sopuli as the file's owner, or have an administrator make you its owner: "
-            'icacls "<file>" /setowner "%USERNAME%"'
-        ),
+        hint=OWNER_HINT,
     )
 
 
@@ -253,20 +286,32 @@ def owner_admitted(owner_sid: PySID, current: PySID) -> bool:
     return any(owner_sid == sid for sid in trusted)
 
 
-def _current_user_sid() -> PySID:
+def _current_user_sid(path: Path, what: str) -> PySID:
     """The user in this process's token.
 
     An elevated run keeps the user's own SID here, so a config the user owns
-    passes whether or not the run is elevated.
+    passes whether or not the run is elevated. ``path`` and ``what`` are for
+    the message when the token cannot be read.
     """
+    import pywintypes
     import win32api
     import win32security
 
-    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32security.TOKEN_QUERY)
     try:
-        sid: PySID = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
-    finally:
-        win32api.CloseHandle(token)
+        token = win32security.OpenProcessToken(
+            win32api.GetCurrentProcess(), win32security.TOKEN_QUERY
+        )
+        try:
+            sid: PySID = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        finally:
+            win32api.CloseHandle(token)
+    except pywintypes.error as error:
+        raise ConfigError(
+            f"cannot tell who owns the {what}: this process's user is unreadable"
+            f" ({error.strerror})",
+            source=path,
+            hint="run sopuli in an ordinary logon session",
+        ) from error
     return sid
 
 

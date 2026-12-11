@@ -703,14 +703,15 @@ def _delivery_warnings(config: Config) -> tuple[ConfigWarning, ...]:
 def _read(path: Path) -> str:
     """Check the file and read it, through one open descriptor.
 
-    On POSIX the checks test the descriptor's ``fstat``, so a file renamed over
-    the path after the check is not the one read. Windows walks the ACL by path.
+    The checks test the descriptor, its ``fstat`` on POSIX and its security
+    descriptor on Windows, so a file renamed over the path, or a junction
+    re-pointed, after the open is not the one checked.
     """
     try:
         with _open(path) as handle:
             status = os.fstat(handle.fileno())
             _require_regular(path, status)
-            check_permissions(path, owner=True, status=status)
+            check_permissions(path, owner=True, status=status, descriptor=handle.fileno())
             data = handle.read()
         return data.decode(ENCODING)
     except UnicodeDecodeError as error:

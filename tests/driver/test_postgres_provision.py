@@ -233,6 +233,16 @@ def test_a_declared_role_held_only_in_another_spelling_is_named() -> None:
     )
 
 
+def test_a_declared_role_that_matches_two_roles_is_named_though_not_granted() -> None:
+    """The cluster has ``acme_role`` and ``"ACME_ROLE"``, and the account holds
+    only the second. The planner counts it as held and plans no grant."""
+    answers = {ROLE_NAME_QUERY: [("acme_role",), ("ACME_ROLE",)]}
+
+    assert _missing(answers, roles=frozenset(), declared_roles=frozenset({"acme_role"})) == (
+        'role acme_role: matches more than one role: "ACME_ROLE", "acme_role"',
+    )
+
+
 def test_a_declared_role_held_as_declared_names_nothing() -> None:
     answers = {ROLE_NAME_QUERY: [("acme_role",)]}
 

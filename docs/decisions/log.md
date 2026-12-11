@@ -7433,9 +7433,9 @@ the register.
   finds the candidates, and two candidates are still refused. The one
   candidate is the declared role only when it is spelled as the config spells
   it, or as PostgreSQL folds an unquoted name, `A` to `Z` in lower case. Any
-  other spelling is refused, exit 9, with the role's spelling in the message.
-  It applies to accounts, `role:` predicates and the roles `user apply`
-  grants.
+  other spelling is refused, with the role's spelling in the message: exit 9
+  for an account or a `role:` predicate, and exit 5 at `user apply`'s plan
+  for a role it would grant or the account must hold.
 - **Why:** it closes the gap and keeps every config that names a role as
   PostgreSQL folds it, or as the server spells it. It refuses where it would
   otherwise guess.

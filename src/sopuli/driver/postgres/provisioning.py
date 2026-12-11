@@ -358,12 +358,16 @@ def _not_granted(declared_roles: Iterable[str], granted: dict[str, str]) -> list
 def _spelling_problem(cursor: Cursor, role: str) -> str | None:
     """Why a declared ``role`` the run does not grant is not the role the
     account holds, or ``None``. Only its spelling is read: a role the run
-    does not grant needs no ``ADMIN OPTION``, and the planner already names
-    two roles that differ only in case."""
+    does not grant needs no ``ADMIN OPTION``. Two roles that match are named
+    as the grant check names them: the planner names them only where the
+    account holds both, and an account that holds only ``"ACME_ROLE"`` beside
+    an ``acme_role`` would otherwise count as holding the declared role."""
     cursor.execute(ROLE_NAME_QUERY, (role,))
     rows = _matches(cursor.fetchall(), role)
-    if len(rows) != 1:
+    if not rows:
         return None
+    if len(rows) > 1:
+        return f"role {role}: matches more than one role: {_spellings(rows)}"
     name = str(rows[0][0])
     if spelled_as_declared(name, role):
         return None

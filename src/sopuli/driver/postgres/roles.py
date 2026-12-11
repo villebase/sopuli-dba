@@ -227,8 +227,8 @@ def spelling_refusal(role: str, name: str, *, target: str) -> RoleSpellingError:
         f'target "{target}": "{name}" matches only the role "{role}", which is '
         "another role: PostgreSQL role names are case-sensitive",
         hint=(
-            f'declare it as the server spells it, "{role}", if it is the account '
-            "you mean, or leave it out of the config"
+            f'if it is the account you mean, name it as the server spells it, "{role}", '
+            "in the config or on the command line; otherwise leave it out of the config"
         ),
     )
 

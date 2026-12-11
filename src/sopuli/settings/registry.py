@@ -281,8 +281,7 @@ class Setting:
     #: with one must have none. The second is the half that stops the marking
     #: rotting -- wiring an inert key up fails the suite until somebody deletes
     #: the reason, which is the moment to ask whether the documents still say
-    #: the right thing. `01-configuration.md` §5's paragraph about
-    #: `db.query_timeout_s` had already gone stale exactly that way.
+    #: the right thing.
     inert_reason: str | None = None
 
     def __post_init__(self) -> None:
@@ -525,7 +524,7 @@ SETTINGS: MappingProxyType[str, Setting] = MappingProxyType(
             ),
             _setting(
                 # Refuse to send a password over an unencrypted connection
-                # (#857). Off by default: the notice #697 added is the decided
+                # (#857). Off by default: the unencrypted-connection notice (#697) is the decided
                 # behaviour, and this turns it into a refusal for a site that
                 # cannot set SQLNET.ENCRYPTION_SERVER on every target.
                 "safety.require_encryption",

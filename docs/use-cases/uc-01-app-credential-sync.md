@@ -801,7 +801,7 @@ the promotion and leave the application on the old password. This is
 invariant 4's rule for a missing capability. A `--dry-run` with a Secret
 write, and any run whose blocks only name ExternalSecrets, get `SOPULI-W080`
 and go on. A real run then raises `SOPULI-W078` for each ExternalSecret after
-the promotion, as before, since C18's refresh never changes a run's outcome.
+the promotion, since C18's refresh never changes a run's outcome.
 
 These rules decide what `apply` does with each account:
 

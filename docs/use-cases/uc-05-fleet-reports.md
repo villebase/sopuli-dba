@@ -756,7 +756,7 @@ Without them, what they would read is *not checked*. Measured on 16.0.4325.4
 
 ## 9. Decisions
 
-Decided by the maintainer on 2026-11-07, with the design (#1375). The two
+These were decided with the design (#1375). The two
 that change an invariant have a record in the decision log, #1376. The rest
 are this document's specification, and the sections above give their reasons.
 No question here is open, so none has an ID in the decision register.
@@ -772,7 +772,7 @@ No question here is open, so none has an ID in the decision register.
 | Does a privilege through a role count for the account? | yes, and the role is named (§5) |
 | How long a history? | every rotation the store still has, and where it ends (§6) |
 | Which product first? | Oracle |
-| Which product after Oracle? | PostgreSQL, decided on 2026-11-10 (#1411) |
+| Which product after Oracle? | PostgreSQL (#1411) |
 | An account with no rule | the `no rule` state: shown, not a problem, not OK (§3) |
 | Built-in rules? | none (§7) |
 | Is the rule format specific to Oracle? | no; the settings are stated in words common to all products, and Oracle's profiles are an addition (§7) |

@@ -1387,7 +1387,7 @@ def read_lockout_evidence(
     (§2), nor where either limit is ``DEFAULT`` on the account's profile.
     **A read that fails gives no evidence rather than an error.** The sentence
     changes only the wording of a refusal, so it must never fail the read that
-    the refusal depends on. The refusal then reads as it did before #1454.
+    the refusal depends on. The refusal is then given without the sentence.
     """
     if profile is None or not deliberately_locked(status):
         return None

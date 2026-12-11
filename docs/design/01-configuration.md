@@ -43,7 +43,8 @@ applications:
 ```
 
 The two forms are mutually exclusive: any of the inline binding keys —
-`accounts`, `secret`, `secret_template`, `policy`, `overrides` — alongside
+`accounts`, `secret`, `secret_template`, `policy`, `overrides`, `roles` and
+`roles_exact` — alongside
 `applications:` is a validation error, not only `accounts:`. A leftover
 top-level `secret_template:` after a file is converted would otherwise be
 silently ignored, which is the mistake §1 calls the one with the worst
@@ -52,8 +53,8 @@ consequences.
 The inline form is exactly sugar for a single unnamed application entry —
 everything below applies to both, with one boundary worth knowing:
 
-**The inline form carries only those five keys.** `targets`, `vault`, `oracle`,
-`mariadb` and `name` are available only inside `applications:`, because at the top level
+**The inline form carries only those seven keys.** `targets`, `vault`, `oracle`,
+`mariadb`, `mssql`, `kubernetes` and `name` are available only inside `applications:`, because at the top level
 `targets:` already means the estate's explicit target list and cannot also mean
 one application's target selector. An inline application therefore applies to
 all targets, which is the documented default anyway; needing any of those keys
@@ -2695,7 +2696,7 @@ A closed list. Anything else is a validation error.
 | Key | Effect |
 |---|---|
 | `vault` | which named store to use, by name |
-| `vaults.<name>.*` | how to *reach* a named store — everything except the three below. This is what lets a profile say "token from a laptop, AppRole from CI" without re-declaring the store. Not `type`, and not `non_production` or `locking` — see below (C13) |
+| `vaults.<name>.*` | how to *reach* a named store — everything except the keys below. This is what lets a profile say "token from a laptop, AppRole from CI" without re-declaring the store. Not `type`, `non_production` or `locking`, not an OCI store's `vault_id`, `compartment_id`, `key_id` or `region`, and not a `file` store's `identity`, `recipients` or `max_versions` — see below (C13) |
 | `safety.*` | any key of a `safety:` block (§3a): `max_targets`, `confirm_environments`, `readonly`, `delivery.allowed_methods`, `require_encryption` |
 | `locking.break_expired` | may an unattended run take over an expired lock? The profile is where this belongs: it is a property of running without anybody watching |
 | `confirm` | whether interactive confirmation is possible at all. `false` makes every gate that would prompt refuse with exit 8 instead, even at a terminal; `--confirm` still answers in advance, except for the seen reset, which then cannot run. Unset means "ask if stdin is a terminal" |
@@ -2735,6 +2736,14 @@ reason — both are guardrails. `non_production` is what §10 checks a `prod` ta
 against, and `locking: advisory-only` is the operator conceding a store cannot
 hold P5's lock. A profile that could set either would be a way to relax a safety
 setting from the invocation context, which invariant 10 forbids outright.
+
+An OCI store's `vault_id`, `compartment_id`, `key_id` and `region` are not
+patchable, because each names which OCI vault the store is, as `type` names
+its backend. A different value is a second store: declare it under `vaults:`.
+A `file` store's `identity`, `recipients` and `max_versions` are not patchable,
+because they say how the store's file is encrypted and kept, so they are
+written once, on the store's entry. An identity that differs by machine can be
+`identity: {env: NAME}`.
 
 **Everything else is patchable.** Stating the rule as the complement means a key
 added to a vault entry becomes patchable unless somebody writes down why it is
@@ -3283,8 +3292,8 @@ rather than missing in the inline form.
 `{user}` and `{host}` keep a MySQL account's `@` and its host's wildcards out
 of a vault path ([#1202](../decisions/log.md#1202)). `acme_app@10.%` renders
 `mysql/{host}#DB_CREDENTIALS/{user}` as `mysql/10.any#DB_CREDENTIALS/acme_app`,
-and `acme_app@%` as `mysql/any#DB_CREDENTIALS/acme_app`. Only a MySQL target
-supplies `{host}`. On another target a label called `host` fills it, and with
+and `acme_app@%` as `mysql/any#DB_CREDENTIALS/acme_app`. Only a MySQL or MariaDB
+target supplies `{host}`. On another target a label called `host` fills it, and with
 no such label the ref is refused, naming the target.
 
 A template parses as the ref it will expand into: the punctuation that gives a
@@ -3295,8 +3304,8 @@ token's *value* is known only when the ref renders, and it goes in as written.
 A name whose value contains `/` or `#` is refused when a ref uses it
 ([#935](../decisions/log.md#935)). The names are `{account}`, `{account_lower}`,
 `{account_upper}`, `{user}`, `{application}`, `{container}` when the target has
-an Oracle container, and `{host}` on a MySQL target. MySQL accepts a netmask as
-a host, as in `acme_app@10.0.0.0/255.0.0.0`, so that account cannot go through
+an Oracle container, and `{host}` on a MySQL or MariaDB target. MySQL and MariaDB accept a
+netmask as a host, as in `acme_app@10.0.0.0/255.0.0.0`, so that account cannot go through
 `{host}`. The account `acme/web` in `#DB/{account}` would store its
 password under `acme`, then `web`. The account `ACME#WEB`, which Oracle allows
 unquoted, in `apps/acme/{account}` would address the document `apps/acme/ACME`

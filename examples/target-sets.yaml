@@ -50,7 +50,7 @@ target_sets:
     dsn: "{host}:1521/{tenant}{env}.{db_domain}"
     environment: "{env}"
     vault: "{vault}"
-    # The tool asks for this password once for every target this entry makes,
+    # The tool asks for this password once, for every target this entry makes,
     # dev and qa alike. That is right only when C##SOPULI_SVC has one password
     # in both environments. If each has its own, write one entry for each
     # environment, or read the password from a vault. admin-credentials.yaml

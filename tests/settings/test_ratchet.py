@@ -154,8 +154,7 @@ def test_the_enumeration_is_not_empty() -> None:
     """Guards the generator itself.
 
     An empty case list would make every assertion below a vacuous pass -- green,
-    and checking nothing. The same reason ``tests/test_schemas.py`` guards its
-    glob.
+    and checking nothing.
     """
     assert len({name for name, _ in CASES}) == len(SAFETY_SETTINGS)
     assert len(CASES) > 100

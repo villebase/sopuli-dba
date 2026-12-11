@@ -10,9 +10,10 @@ document a command actually emits. This file covers the other half, which
   ``--output jsonl`` writes, in ``tests/test_output_jsonl.py``
 * every committed sample validates against the schema it claims to describe
 
-A superseded schema is not checked again (#1835). It was checked while it was
-current, and invariant 12 makes any change to a schema a new version, not an
-edit to a committed file. Checking every file was about 140 tests on every run.
+A superseded schema is checked only for being JSON (#1835). It had the full
+check while it was current, and invariant 12 makes any change to a schema a
+new version, not an edit to a committed file, though no test enforces that.
+The full check of every file was about 140 tests on every run.
 """
 
 from __future__ import annotations
@@ -52,6 +53,29 @@ CURRENT = (
     f"sopuli-config-{CONFIG_SCHEMA_VERSION}.schema.json",
     f"sopuli-event-{EVENT_SCHEMA_VERSION}.schema.json",
 )
+
+
+def test_every_schema_kind_has_a_current_file_here() -> None:
+    """The kinds in `docs/schemas/` are the kinds in :data:`CURRENT`, so a new
+    kind cannot be committed without its validity check."""
+    requires_repo(SCHEMA_DIR)
+    committed = {path.name.rpartition("-")[0] for path in SCHEMA_DIR.glob("*.schema.json")}
+
+    assert committed == {name.rpartition("-")[0] for name in CURRENT}
+
+
+def test_every_superseded_schema_is_still_json() -> None:
+    """A superseded schema stays published for a build that emits its version,
+    so it must still parse. Much cheaper than the full check."""
+    requires_repo(SCHEMA_DIR)
+    broken = []
+    for path in sorted(SCHEMA_DIR.glob("*.schema.json")):
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            broken.append(f"{path.name}: {error}")
+
+    assert broken == []
 
 
 @pytest.mark.parametrize("name", CURRENT)

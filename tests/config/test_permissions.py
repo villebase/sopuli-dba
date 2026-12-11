@@ -22,6 +22,7 @@ import pytest
 from sopuli.config.errors import ConfigError
 from sopuli.config.loading import load_document
 from sopuli.config.permissions import check_permissions
+from windows_owner import pretend_another_user_owns
 
 posix_only = pytest.mark.skipif(
     sys.platform == "win32",
@@ -193,27 +194,31 @@ def test_a_file_that_cannot_be_opened_still_gets_the_owner_refusal(
 
 @pytest.fixture
 def run_as_another_user(locked_down: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run as a user that does not own ``locked_down``.
+    """Run as a user that does not own ``locked_down``: see
+    :mod:`windows_owner`."""
+    pretend_another_user_owns(locked_down, monkeypatch)
 
-    Giving a file to another owner needs a privilege a test run does not hold,
-    so the process's user is replaced instead, as ``another_user`` replaces the
-    POSIX effective user: the file and its owner are real, the user compared
-    with them is not. ``ANONYMOUS LOGON`` owns no file a test makes.
 
-    An elevated run's new files are owned by ``Administrators``, which every
-    user may rely on, so there is no other user's file to refuse.
-    """
-    import win32security
+def test_the_loader_checks_the_file_it_opened(
+    config_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check gets the open descriptor on both platforms, so a path
+    re-pointed after the open cannot pass the check in place of the file read."""
+    from sopuli.config import loading
 
-    from sopuli.config import permissions
+    if sys.platform != "win32":
+        config_file.chmod(0o600)
+    seen: list[object] = []
 
-    anonymous = win32security.CreateWellKnownSid(win32security.WinAnonymousSid)
-    owner = win32security.GetNamedSecurityInfo(
-        str(locked_down), win32security.SE_FILE_OBJECT, win32security.OWNER_SECURITY_INFORMATION
-    ).GetSecurityDescriptorOwner()
-    if permissions.owner_admitted(owner, anonymous):
-        pytest.skip("an elevated run's files are owned by Administrators, which is admitted")
-    monkeypatch.setattr(permissions, "_current_user_sid", lambda _path, _what: anonymous)
+    def spy(path: Path, **kwargs: object) -> None:
+        seen.append(kwargs.get("descriptor"))
+        check_permissions(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(loading, "check_permissions", spy)
+    load_document(config_file)
+
+    assert seen, "the loader must check the file"
+    assert isinstance(seen[0], int), "the loader must pass its open descriptor"
 
 
 @windows_only

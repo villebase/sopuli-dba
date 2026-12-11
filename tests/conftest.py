@@ -403,7 +403,10 @@ def yopass_stack() -> Iterator[YopassStack]:
     The image has no shell, so compose cannot healthcheck it. This asks
     `/health` instead, every half second, and gives up once ten seconds have
     passed since the first try. Each try waits at most two seconds for an
-    answer. Then it checks `/version`, because another service on the port, or
+    answer. It waits only where `SOPULI_TEST_TIER1` is set, the lane that has
+    just started the stack. Elsewhere one try decides, because each `pytest -n`
+    worker would wait the ten seconds on its own, in a run with no stack
+    (#1835). Then it checks `/version`, because another service on the port, or
     another clone's Yopass, could answer `/health` too. `httpx` is imported
     here: it is an extra, and a base install must reach the skip.
     """
@@ -413,7 +416,7 @@ def yopass_stack() -> Iterator[YopassStack]:
         _missing_environment("httpx is not installed; `pip install -e '.[hashicorp]'`")
 
     client = httpx.Client(base_url=YOPASS_URL, timeout=2)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + (10 if os.environ.get(TIER1) else 0)
     while True:
         try:
             health = client.get("/health")

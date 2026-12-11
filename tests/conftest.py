@@ -832,6 +832,16 @@ _SKIPS = {"capability": 0, "environment": 0}
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    # Tier 1 runs in one process: its tests share the stack's accounts and
+    # fixed vault paths, so two workers would undo each other's setup (#1835).
+    # A run that says it is tier 1 refuses `-n`. A laptop with a stack up and
+    # neither variable set is not caught; CONTRIBUTING.md says to drop `-n`.
+    if config.getoption("numprocesses", default=None) and (
+        os.environ.get(TIER1) or os.environ.get(MSSQL)
+    ):
+        raise pytest.UsageError(
+            f"{TIER1} or {MSSQL} is set, and tier 1 runs in one process: run pytest without -n"
+        )
     config.addinivalue_line(
         "markers",
         "requires_capability(*names): run only where the target reports every one",

@@ -96,6 +96,7 @@ def test_every_module_can_be_imported_first(shard: int) -> None:
     total, checked, broken = _first_import_report(shard)
 
     assert total > 100, "the probe found almost nothing; check the path it walks"
+    assert checked, f"shard {shard} of {SHARDS} checked no module"
     assert set(broken) == set(KNOWN_CYCLES) & set(checked), (
         f"import cycles changed.\nbroken now: {broken}\n"
         f"known: {sorted(KNOWN_CYCLES)}\n"
@@ -103,6 +104,17 @@ def test_every_module_can_be_imported_first(shard: int) -> None:
         f"imported before the package it cycles with -- which nothing in this repository "
         f"will notice, because `sopuli.cli` imports `sopuli.config` first on every run"
     )
+
+
+def test_every_known_cycle_names_a_module() -> None:
+    """A shard checks only its own modules, so an entry for a module that was
+    deleted or renamed is in no shard. This finds it."""
+    modules = set()
+    for path in (SRC / "sopuli").rglob("*.py"):
+        parts = path.relative_to(SRC).with_suffix("").parts
+        modules.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+
+    assert set(KNOWN_CYCLES) <= modules, sorted(set(KNOWN_CYCLES) - modules)
 
 
 def test_the_lock_package_imports_on_its_own() -> None:

@@ -228,24 +228,33 @@ def test_a_safe_password_survives_a_compose_env_file(charset: str, tmp_path: Pat
 def test_printable_ascii_breaks_an_env_file_on_the_characters_section_8_names(
     tmp_path: Path,
 ) -> None:
-    """One file per character: a stray `'` swallows the lines after it."""
+    """One file per character: a stray `'` swallows the lines after it.
+
+    Each file is a service's `env_file` only. The safe-charset test above
+    reads a file named `.env`, which Compose also reads as the project's own
+    `.env`, so that reading is checked for the charsets §8 calls safe.
+    """
     compose = _compose()
     candidates = _swept(_specials("printable_ascii"))
-    read = dict(zip(candidates, _each_in_its_own_file(compose, tmp_path, candidates), strict=True))
+    errors: list[str] = []
+    values = _each_in_its_own_file(compose, tmp_path, candidates, errors)
+    read = dict(zip(candidates, values, strict=True))
 
-    assert _broken(lambda candidate: read[candidate] == candidate, candidates) == BREAKS["env"]
+    broken = _broken(lambda candidate: read[candidate] == candidate, candidates)
+    assert broken == BREAKS["env"], "\n".join(errors)
 
 
 def _each_in_its_own_file(
-    compose: list[str], directory: Path, candidates: list[str]
+    compose: list[str], directory: Path, candidates: list[str], errors: list[str]
 ) -> list[str | None]:
-    """What Compose reads for each candidate, from a `.env` file of its own.
+    """What Compose reads for each candidate, from an env file of its own.
 
     Each file belongs to a service of its own, so one `config` reads them all
     and no candidate reaches another's file. A file Compose refuses fails the
     whole run, so a refused run is split in half until each refusal is alone.
-    A file refused alone reads as nothing. One run per candidate took 18 s on
-    Windows (#1835).
+    A file refused alone reads as nothing, and Compose's stderr for it goes to
+    ``errors``, so a failure that is not the candidate's says what it was. One
+    run per candidate took 18 s on Windows (#1835).
     """
     services = []
     for index, candidate in enumerate(candidates):
@@ -264,11 +273,11 @@ def _each_in_its_own_file(
         values = [read[f"p{n}"].get("environment", {}).get("P") for n in range(len(services))]
         return [None if value is None else value.replace("$$", "$") for value in values]
     if len(candidates) == 1:
+        errors.append(f"{candidates[0]!r}: {result.stderr.strip()}")
         return [None]
     half = len(candidates) // 2
-    return _each_in_its_own_file(compose, directory, candidates[:half]) + _each_in_its_own_file(
-        compose, directory, candidates[half:]
-    )
+    first = _each_in_its_own_file(compose, directory, candidates[:half], errors)
+    return first + _each_in_its_own_file(compose, directory, candidates[half:], errors)
 
 
 # --------------------------------------------------------- connect string ---

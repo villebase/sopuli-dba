@@ -65,8 +65,9 @@ That gives you:
 Neither is secure and neither survives a restart of the container. That is the
 point: it is a sandbox.
 
-Create an account for this guide to manage. It has to exist already — this tool
-changes passwords, it does not create accounts. Save this as `accounts.sql`:
+Create an account for this guide to manage. The `creds` commands this guide
+uses change passwords and do not create accounts, so it has to exist already.
+Save this as `accounts.sql`:
 
 ```sql
 CREATE USER acme_app_user IDENTIFIED BY "Placeholder#1" QUOTA UNLIMITED ON USERS;

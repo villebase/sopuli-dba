@@ -3,7 +3,7 @@
 # sopuli sql
 
 Run one statement on the selected targets (UC-3). Oracle, PostgreSQL,
-MySQL and MariaDB.
+MySQL, MariaDB and SQL Server.
 
 The statement runs as the account `run_as:` or `--as` names, never as the
 account the tool uses for its own work.

@@ -6,12 +6,15 @@ reason the fence exists; the third is a store that could never have made a
 takeover safe, and it is the one that carries an exit code -- see
 :class:`NoFenceError` for why the other two must not.
 
-Both carry ``category = "lock"``, which is already a value in the run schema's
+The first two, :class:`LockDeniedError` and :class:`LockStolenError`, carry
+``category = "lock"``, which is already a value in the run schema's
 ``error.category`` enum. The exception says what kind of failure it is rather
 than the boundary inferring one from its type -- the same arrangement
 :class:`~sopuli.config.errors.ConfigError` uses, and for the same reason.
+:class:`NoFenceError` carries ``category = "capability"`` and exit 5.
 
-**Neither carries an exit code**, unlike ``ConfigError``, and that is deliberate.
+**Neither of the first two carries an exit code**, unlike ``ConfigError``, and
+that is deliberate.
 :class:`LockDeniedError` is exit 7 and always will be. :class:`LockStolenError` is exit 7
 when the run had applied nothing and exit 4 -- partial -- when it had, and only
 the command knows which of those it is. An exit code attached here would have to

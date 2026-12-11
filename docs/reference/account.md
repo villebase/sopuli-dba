@@ -14,8 +14,9 @@ Make a person change their password at next logon, without setting one.
 
 The command issues `ALTER USER ... PASSWORD EXPIRE` for an account that
 `personal_accounts:` declares. It works on Oracle, MySQL and MariaDB targets.
-PostgreSQL cannot make a role change its password at its next login, so a
-PostgreSQL target refuses the run with exit 5 before any account is
+PostgreSQL cannot make a role change its password at its next login, and
+SQL Server takes MUST_CHANGE only with a new password, so a PostgreSQL or
+SQL Server target refuses the run with exit 5 before any account is
 touched. It draws, sends and shows no password, so there is nothing to
 deliver and nothing that could leak. That is why it is a separate verb, not
 a flag on `reset-password`.

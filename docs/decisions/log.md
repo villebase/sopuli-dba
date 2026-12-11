@@ -7420,3 +7420,24 @@ the register.
   `roles` line would reset hand-set flags across a role's logins. Comparing
   them only where the entry writes them: an unwritten flag would then mean
   the default on a named entry and nothing on a predicate one.
+
+## #1850
+
+- **Decided:** 2026-12-11, #1850
+- **Question:** PostgreSQL role names are case-sensitive, and the driver
+  matched a declared name by `upper()`. Where the one role found was spelled
+  another way, such as the quoted `"ACME_APP"` for a declared `acme_app`, the
+  tool changed it, though the config declares another role. How should a
+  declared name match a role?
+- **Decision:** The maintainer's, as recommended (option B). `upper()` still
+  finds the candidates, and two candidates are still refused. The one
+  candidate is the declared role only when it is spelled as the config spells
+  it, or as PostgreSQL folds an unquoted name, `A` to `Z` in lower case. Any
+  other spelling is refused, exit 9, with the role's spelling in the message.
+  It applies to accounts, `role:` predicates and the roles `user apply`
+  grants.
+- **Why:** it closes the gap and keeps every config that names a role as
+  PostgreSQL folds it, or as the server spells it. It refuses where it would
+  otherwise guess.
+- **Rejected:** matching only the lower-cased name (option A): a quoted
+  mixed-case role could then never be declared.

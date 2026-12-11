@@ -644,9 +644,9 @@ class PostgresSession(ClosesConnection):
             raise ValueError(f"no PostgreSQL statement for the action {action}")
         require_read_write(self.scope(), target=self.target.name)
         with self._cursor() as cursor:
-            spelling, ambiguous = provisioning.account_spelling(cursor, account)
-        if ambiguous is not None or spelling is None:
-            what = f"matches more than one role: {ambiguous}" if ambiguous else "does not exist"
+            spelling, problem = provisioning.account_spelling(cursor, account)
+        if problem is not None or spelling is None:
+            what = problem or "does not exist"
             raise DriverError(
                 f'account "{account}" {what} on target "{self.target.name}"',
                 hint="the cluster changed after the plan read it; run `user apply` again",

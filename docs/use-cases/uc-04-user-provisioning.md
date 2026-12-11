@@ -631,7 +631,10 @@ The account's name is created in lower case, the spelling that an unquoted
 and a DBA reaches it in `psql` without quotes. The maintainer decided this in
 [#1759](../decisions/log.md#1759). A role name from the config is matched by
 `upper()`, and each statement names the role in the spelling `pg_roles` gives
-back. An account that holds two roles whose names differ only in case is
+back. That spelling must be the config's, or the config's with `A` to `Z` in
+lower case: a declared account or role that matches only another spelling,
+such as `acme_role` and the quoted `"ACME_ROLE"`, is another role and is
+refused at plan time ([#1850](../decisions/log.md#1850)). An account that holds two roles whose names differ only in case is
 refused at plan time, exit 5, as on Oracle (§7.1). So is a declared role that
 matches two roles on the cluster, such as `acme_role` and `"ACME_ROLE"`: the
 message names both, as it does for an account's own name.

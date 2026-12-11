@@ -195,14 +195,38 @@ def test_a_grantable_role_names_nothing() -> None:
 def test_a_declared_role_that_does_not_exist_is_named() -> None:
     answers: dict[Any, list[tuple[Any, ...]]] = {DECLARED_ROLE_QUERY: []}
 
-    assert _missing(answers, roles=frozenset({"acme_app_role"})) == ("role ACME_APP_ROLE",)
+    assert _missing(answers, roles=frozenset({"acme_app_role"})) == ("role acme_app_role",)
 
 
 def test_a_declared_role_that_matches_two_roles_names_both() -> None:
     answers = {DECLARED_ROLE_QUERY: [_declared("acme_app_role"), _declared("ACME_APP_ROLE")]}
 
     assert _missing(answers, roles=frozenset({"acme_app_role"})) == (
-        'role ACME_APP_ROLE: matches more than one role: "ACME_APP_ROLE", "acme_app_role"',
+        'role acme_app_role: matches more than one role: "ACME_APP_ROLE", "acme_app_role"',
+    )
+
+
+def test_a_declared_role_that_matches_only_another_spelling_is_named() -> None:
+    """``"ACME_APP_ROLE"`` is not the declared ``acme_app_role`` (#1850)."""
+    answers = {DECLARED_ROLE_QUERY: [_declared("ACME_APP_ROLE")]}
+
+    assert _missing(answers, roles=frozenset({"acme_app_role"})) == (
+        'role acme_app_role: matches only the role "ACME_APP_ROLE", which is another role',
+    )
+
+
+def test_a_quoted_role_declared_as_the_server_spells_it_is_grantable() -> None:
+    """The config's spelling reaches the check, not its upper-cased key."""
+    answers = {DECLARED_ROLE_QUERY: [_declared("Acme_App_Role")]}
+
+    assert _missing(answers, roles=frozenset({"Acme_App_Role"})) == ()
+
+
+def test_an_account_that_matches_only_another_spelling_is_named() -> None:
+    answers = {ROLE_NAME_QUERY: [("ACME_APP_USER",)]}
+
+    assert _missing(answers, account="acme_app_user") == (
+        'account acme_app_user: matches only the role "ACME_APP_USER", which is another role',
     )
 
 
@@ -247,7 +271,7 @@ def test_the_guarded_roles_are_bound_not_interpolated() -> None:
     query, params = cursor.sent[0]
     assert query == DECLARED_ROLE_QUERY
     assert set(params[0]) == set(GUARDED_ROLES)
-    assert params[1] == "ACME_APP_ROLE"
+    assert params[1] == "acme_app_role"
 
 
 def test_a_grant_without_admin_option_is_named_on_every_release() -> None:

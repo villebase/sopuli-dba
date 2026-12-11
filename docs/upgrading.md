@@ -19,4 +19,9 @@ oldest first.
 
 ## Unreleased
 
-Nothing to do.
+**PostgreSQL: a declared name no longer reaches a role spelled another way.**
+Role names are case-sensitive on PostgreSQL. A declared `acme_app` or
+`ACME_APP` names the role `acme_app`. A role created with quotes, such as
+`"ACME_APP"` or `"Acme_App"`, is now refused unless the config spells it
+exactly as the server does (#1850). The message gives the server's spelling.
+If that role is the one you mean, write it in the config with that spelling.

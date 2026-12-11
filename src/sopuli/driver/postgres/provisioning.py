@@ -45,6 +45,7 @@ from sopuli.driver.postgres.roles import (
     ROLE_NAME_QUERY,
     _one_match,
     ascii_lower,
+    spelled_as_declared,
 )
 from sopuli.driver.protocol import Cursor, DriverError
 from sopuli.exit_codes import ExitCode
@@ -177,14 +178,23 @@ def has_inherit_option(cursor: Cursor) -> bool:
 
 
 def account_spelling(cursor: Cursor, account: str) -> tuple[str | None, str | None]:
-    """The account's spelling in ``pg_roles``, and the spellings where more
-    than one role matches ``account`` by ``upper()``. ``(None, None)`` for no
-    role."""
+    """The account's spelling in ``pg_roles``, or why there is none to use.
+
+    ``(spelling, None)`` for the declared role, ``(None, None)`` for no role,
+    and ``(None, problem)`` when more than one role matches ``account`` by
+    ``upper()``, or the one that does is not :func:`spelled_as_declared`
+    (#1850). ``problem`` follows the account's name in a message.
+    """
     cursor.execute(ROLE_NAME_QUERY, (account,))
     rows = _matches(cursor.fetchall(), account)
     if len(rows) > 1:
-        return None, _spellings(rows)
-    return (str(rows[0][0]), None) if rows else (None, None)
+        return None, f"matches more than one role: {_spellings(rows)}"
+    if not rows:
+        return None, None
+    spelling = str(rows[0][0])
+    if not spelled_as_declared(spelling, account):
+        return None, f'matches only the role "{spelling}", which is another role'
+    return spelling, None
 
 
 def observe(cursor: Cursor, account: str, *, target: str) -> Observed:
@@ -282,7 +292,13 @@ def missing(
             found.append(f"account {create}: {error.message}")
     if account is not None:
         found += _group_problems(cursor, account)
-    grants = sorted({r.upper() for r in roles})
+    # The config's spelling, which decides whether a role is the declared one
+    # (#1850). Two spellings of one key are one role, named by the first in
+    # sorted order, as the planner names it.
+    named: dict[str, str] = {}
+    for role in sorted(roles):
+        named.setdefault(role.upper(), role)
+    grants = sorted(named.values())
     revoked = sorted(set(revokes))
     if (create is not None or grants or revoked) and not createrole:
         found.append("the run-as role: no CREATEROLE (UC-4 §7.2)")
@@ -303,9 +319,9 @@ def missing(
 
 
 def _group_problems(cursor: Cursor, account: str) -> list[str]:
-    spelling, ambiguous = account_spelling(cursor, account)
-    if ambiguous is not None:
-        return [f"account {account}: matches more than one role: {ambiguous}"]
+    spelling, problem = account_spelling(cursor, account)
+    if problem is not None:
+        return [f"account {account}: {problem}"]
     if spelling is None:
         return []
     cursor.execute(MEMBERS_QUERY, (spelling,))
@@ -327,6 +343,8 @@ def _declared_problem(cursor: Cursor, role: str) -> str | None:
     if len(rows) > 1:
         return f"role {role}: matches more than one role: {_spellings(rows)}"
     name, superuser, *attributes, held, admin = rows[0]
+    if not spelled_as_declared(str(name), role):
+        return f'role {role}: matches only the role "{name}", which is another role'
     if superuser:
         return f'role "{name}": a superuser, which guardrail check 6 refuses'
     guarded = [word for word, has in zip(_GUARDED_ATTRIBUTES, attributes, strict=True) if has]

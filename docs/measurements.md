@@ -36,6 +36,7 @@ release it ran on. The suite has no rows in this file.
 | `23.26.3.3.0` | 26ai, an Autonomous Database (serverless) on OCI |
 | `23.26.3.0.0` | 26ai Free, the `gvenzl/oracle-free` container, as pulled on 2026-10-24. Also the number of the Instant Client for Windows that the wallet results below and `14_session_loss_probe.py` ran with. A header writes the client as "Instant Client 23.26.3.0.0" |
 | `21.3.0.0.0` | 21c XE, the `gvenzl/oracle-xe:21-slim` container |
+| `19.33.0.0.0` | 19c EE, an OCI Base Database Service DB system. A release update |
 | `19.32.0.0.0` | 19c EE, an OCI Base Database Service DB system. A release update |
 | `19.24.0.0.0` | 19c EE High Performance. Checked by hand, once |
 | `19.3.0.0.0` | 19c EE, the Oracle registry image, `test/compose.yaml` profile `oracle19c`. The 19c base release |
@@ -44,7 +45,7 @@ release it ran on. The suite has no rows in this file.
 | `11.2.0.2.0` | 11g XE, the `gvenzl/oracle-xe:11.2.0.2-slim` container. A non-CDB |
 
 Not measured: 12.1, any 23ai release before 23.26, and every 19c release update
-other than 19.24 and 19.32. One release update is not every release update.
+other than 19.24, 19.32 and 19.33. One release update is not every release update.
 
 ## Scripts
 
@@ -166,7 +167,8 @@ not from a script in `sql/oracle/`.
 | Thin mode | `23.26.3.3.0` | 2026-10-01 | #575 | Connects over TCPS; no NNE is negotiated |
 | Wallet failures over mutual TLS | `23.26.3.3.0` | 2026-09-28 | #472 | Missing, misplaced or unreadable: `ORA-28759`. Damaged: `ORA-28768`. Each took 64 s, because the alias sets `retry_count=20`. Instant Client 23.26.3.0.0, on Windows only |
 | The tool end to end | `23.26.3.3.0` | 2026-09-28 | #479 | Install, a rotation, a rollback and a rollover window, with a vault-held password. `docs/maintainer-environments.md` §6 has the setup |
-| The tool end to end | `19.32.0.0.0` | 2026-10-01 | #581 | As the least-privilege service account, including a rollover window. `docs/maintainer-environments.md` §5 has the setup and the run |
+| The tool end to end | `19.32.0.0.0` | 2026-10-01 | #581 | As the least-privilege service account, including a rollover window |
+| The tool end to end | `19.33.0.0.0` | 2026-11-20 | #1620 | As the least-privilege service account: `doctor`, `creds apply` and `creds finish-rollover`. `docs/maintainer-environments.md` §5 has the setup and the run |
 | `CREATE USER … IDENTIFIED BY` text | `23.26.3.0.0` | 2026-12-05 | #1746 | No row of `V$SQL`, `V$SQLAREA` or `V$SQLSTATS` names the account after a create with its attributes: no cursor, as for `ALTER USER`. Twice by hand in `FREEPDB1` as `SYSTEM`, and by `tests/driver/test_oracle_provision_live.py` |
 | `DBA_TS_QUOTAS` after `QUOTA 0` | `23.26.3.0.0` | 2026-12-05 | #1746 | The account's row for the tablespace is gone. `QUOTA 10M` shows `MAX_BYTES` 10485760, and `QUOTA UNLIMITED` shows -1 |
 

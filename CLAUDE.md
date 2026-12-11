@@ -92,6 +92,12 @@ detail.
    `keyring set` passes the tool's own credential, such as a vault token, which
    the operator typed or piped in, to the OS keyring the tool reads it back
    from. No managed password takes that path (#1417).
+   Four sites present the tool's own credentials to a service it calls, and
+   carry no managed password. The vault login sends its auth material, such
+   as an AppRole secret ID, to the vault. The HashiCorp transport sends the
+   vault token on the wire. The `file` store gives its age identity to `pyrage` in the
+   process to open the store, and only ciphertext leaves (#1415). A webhook
+   notification sends its URL, which is a credential (C9), on the wire.
 
    `tests/test_reveal_sites.py` parses `src/` and fails on a `.reveal()` call in
    a module that holds none of these sites, and on a second call in the seen

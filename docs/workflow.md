@@ -46,7 +46,7 @@ commits are not.
 
 `.github/workflows/ci.yml` runs tiers 0 and 1 (`design/04-testing.md` §4) on
 every pull request. Tier 0 is `ruff check`, `ruff format --check`, `mypy`,
-`pytest`, and a smoke check that the installed `sopuli` binary runs: no
+`pytest -n auto`, and a smoke check that the installed `sopuli` binary runs: no
 containers, under a minute. Tier 1 is the `tier1` job, the container lane. The
 jobs run in parallel, and `ci ok` waits for all of them, so a red tier 1 fails
 the one required check (#1120).

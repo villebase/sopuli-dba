@@ -403,7 +403,10 @@ def yopass_stack() -> Iterator[YopassStack]:
     The image has no shell, so compose cannot healthcheck it. This asks
     `/health` instead, every half second, and gives up once ten seconds have
     passed since the first try. Each try waits at most two seconds for an
-    answer. Then it checks `/version`, because another service on the port, or
+    answer. It waits only where `SOPULI_TEST_TIER1` is set, the lane that has
+    just started the stack. Elsewhere one try decides, because each `pytest -n`
+    worker would wait the ten seconds on its own, in a run with no stack
+    (#1835). Then it checks `/version`, because another service on the port, or
     another clone's Yopass, could answer `/health` too. `httpx` is imported
     here: it is an extra, and a base install must reach the skip.
     """
@@ -413,7 +416,7 @@ def yopass_stack() -> Iterator[YopassStack]:
         _missing_environment("httpx is not installed; `pip install -e '.[hashicorp]'`")
 
     client = httpx.Client(base_url=YOPASS_URL, timeout=2)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + (10 if os.environ.get(TIER1) else 0)
     while True:
         try:
             health = client.get("/health")
@@ -832,6 +835,16 @@ _SKIPS = {"capability": 0, "environment": 0}
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    # Tier 1 runs in one process: its tests share the stack's accounts and
+    # fixed vault paths, so two workers would undo each other's setup (#1835).
+    # A run that says it is tier 1 refuses `-n`. A laptop with a stack up and
+    # neither variable set is not caught; CONTRIBUTING.md says to drop `-n`.
+    if config.getoption("numprocesses", default=None) and (
+        os.environ.get(TIER1) or os.environ.get(MSSQL)
+    ):
+        raise pytest.UsageError(
+            f"{TIER1} or {MSSQL} is set, and tier 1 runs in one process: run pytest without -n"
+        )
     config.addinivalue_line(
         "markers",
         "requires_capability(*names): run only where the target reports every one",

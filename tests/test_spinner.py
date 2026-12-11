@@ -191,8 +191,12 @@ def test_colour_is_not_consulted() -> None:
 def test_it_animates_and_clears_the_line() -> None:
     stream = Terminal()
 
+    # Waits for the first frame rather than a fixed time: under `pytest -n`
+    # the spinner's thread may not run within a short sleep (#1835).
+    deadline = time.monotonic() + 10
     with make(MESSAGE, stream=stream):
-        time.sleep(0.25)
+        while not stream.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     written = spun(stream)
     assert written.startswith("\r")

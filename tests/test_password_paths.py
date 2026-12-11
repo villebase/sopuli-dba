@@ -228,13 +228,56 @@ def test_a_safe_password_survives_a_compose_env_file(charset: str, tmp_path: Pat
 def test_printable_ascii_breaks_an_env_file_on_the_characters_section_8_names(
     tmp_path: Path,
 ) -> None:
-    """One file per character: a stray `'` swallows the lines after it."""
+    """One file per character: a stray `'` swallows the lines after it.
+
+    Each file is a service's `env_file` only. The safe-charset test above
+    reads a file named `.env`, which Compose also reads as the project's own
+    `.env`, so that reading is checked for the charsets §8 calls safe.
+    """
     compose = _compose()
+    candidates = _swept(_specials("printable_ascii"))
+    errors: list[str] = []
+    values = _each_in_its_own_file(compose, tmp_path, candidates, errors)
+    read = dict(zip(candidates, values, strict=True))
 
-    def survives(candidate: str) -> bool:
-        return _through_env(compose, tmp_path, [candidate])[0] == [candidate]
+    broken = _broken(lambda candidate: read[candidate] == candidate, candidates)
+    assert broken == BREAKS["env"], "\n".join(errors)
 
-    assert _broken(survives, _swept(_specials("printable_ascii"))) == BREAKS["env"]
+
+def _each_in_its_own_file(
+    compose: list[str], directory: Path, candidates: list[str], errors: list[str]
+) -> list[str | None]:
+    """What Compose reads for each candidate, from an env file of its own.
+
+    Each file belongs to a service of its own, so one `config` reads them all
+    and no candidate reaches another's file. A file Compose refuses fails the
+    whole run, so a refused run is split in half until each refusal is alone.
+    A file refused alone reads as nothing, and Compose's stderr for it goes to
+    ``errors``, so a failure that is not the candidate's says what it was. One
+    run per candidate took 18 s on Windows (#1835).
+    """
+    services = []
+    for index, candidate in enumerate(candidates):
+        (directory / f"p{index}.env").write_text(f"P={candidate}\n", encoding="utf-8", newline="\n")
+        services.append(f"  p{index}:\n    image: alpine\n    env_file: p{index}.env\n")
+    (directory / "compose.yaml").write_text("services:\n" + "".join(services), encoding="utf-8")
+    result = subprocess.run(
+        [*compose, "--project-directory", str(directory), "config", "--format", "json"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=TIMEOUT,
+    )
+    if result.returncode == 0:
+        read = json.loads(result.stdout)["services"]
+        values = [read[f"p{n}"].get("environment", {}).get("P") for n in range(len(services))]
+        return [None if value is None else value.replace("$$", "$") for value in values]
+    if len(candidates) == 1:
+        errors.append(f"{candidates[0]!r}: {result.stderr.strip()}")
+        return [None]
+    half = len(candidates) // 2
+    first = _each_in_its_own_file(compose, directory, candidates[:half], errors)
+    return first + _each_in_its_own_file(compose, directory, candidates[half:], errors)
 
 
 # --------------------------------------------------------- connect string ---

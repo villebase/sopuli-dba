@@ -295,6 +295,13 @@ pull request cannot merge. A re-run fails again, because the seed is the same.
 The next push gets a new run id and so a new seed. That seed may pass, but the
 order dependency is still there until its issue is fixed.
 
+**The other tier-0 cells run in parallel** (#1835). They run `pytest -n auto`,
+with one `pytest-xdist` worker per core, which keeps tier 0 under its budget in
+§4. `pytest-xdist` is in the `dev` extra. The shuffled cell runs in one process:
+xdist hands each test to whichever worker is free, so the order a worker runs
+depends on timing, and the seed would not reproduce it. Tier 1 runs in one
+process too, because its tests share the stack's accounts and vault paths.
+
 ---
 
 ## 4. Tiers

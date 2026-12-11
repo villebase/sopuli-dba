@@ -30,6 +30,7 @@ from __future__ import annotations
 import ast
 import re
 from collections import defaultdict
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,17 @@ PREFIX = {"warning": "SOPULI-W", "error": "SOPULI-"}
 HIGHEST = {"warning": 81, "error": 20011}
 
 
+@cache
+def _sources() -> tuple[tuple[Path, str, ast.Module], ...]:
+    """Each module in `src/`, its text and its tree, read and parsed once for
+    every test here (#1835). The trees are only read, never changed."""
+    return tuple(
+        (path, text, ast.parse(text))
+        for path in sorted(SRC.rglob("*.py"))
+        for text in [path.read_text(encoding="utf-8")]
+    )
+
+
 def _constants(pattern: re.Pattern[str]) -> dict[str, list[str]]:
     """Each code assigned to a name in `src/`, and every name it is assigned to.
 
@@ -75,8 +87,7 @@ def _constants(pattern: re.Pattern[str]) -> dict[str, list[str]]:
     does for `SOPULI-W004`, is not counted as a second constant.
     """
     found: dict[str, list[str]] = defaultdict(list)
-    for path in sorted(SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for path, _, tree in _sources():
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign):
                 targets, value = node.targets, node.value
@@ -103,8 +114,8 @@ def _written(pattern: re.Pattern[str], shorthand: re.Pattern[str], prefix: str) 
     such as ``SOPULI-W``.
     """
     found: dict[str, str] = {}
-    for path in sorted(SRC.rglob("*.py")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for path, text, _ in _sources():
+        for number, line in enumerate(text.splitlines(), 1):
             where = f"{path.relative_to(ROOT).as_posix()}:{number}"
             for match in pattern.finditer(line):
                 found.setdefault(match.group(0), where)
@@ -266,12 +277,8 @@ def _uncoded_warnings() -> dict[str, int]:
                 found[f"{where}::{inner}"] += 1
             visit(child, where, inner)
 
-    for path in sorted(SRC.rglob("*.py")):
-        visit(
-            ast.parse(path.read_text(encoding="utf-8")),
-            path.relative_to(SRC.parent).as_posix(),
-            "<module>",
-        )
+    for path, _, tree in _sources():
+        visit(tree, path.relative_to(SRC.parent).as_posix(), "<module>")
     return dict(found)
 
 

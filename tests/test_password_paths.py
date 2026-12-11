@@ -230,11 +230,45 @@ def test_printable_ascii_breaks_an_env_file_on_the_characters_section_8_names(
 ) -> None:
     """One file per character: a stray `'` swallows the lines after it."""
     compose = _compose()
+    candidates = _swept(_specials("printable_ascii"))
+    read = dict(zip(candidates, _each_in_its_own_file(compose, tmp_path, candidates), strict=True))
 
-    def survives(candidate: str) -> bool:
-        return _through_env(compose, tmp_path, [candidate])[0] == [candidate]
+    assert _broken(lambda candidate: read[candidate] == candidate, candidates) == BREAKS["env"]
 
-    assert _broken(survives, _swept(_specials("printable_ascii"))) == BREAKS["env"]
+
+def _each_in_its_own_file(
+    compose: list[str], directory: Path, candidates: list[str]
+) -> list[str | None]:
+    """What Compose reads for each candidate, from a `.env` file of its own.
+
+    Each file belongs to a service of its own, so one `config` reads them all
+    and no candidate reaches another's file. A file Compose refuses fails the
+    whole run, so a refused run is split in half until each refusal is alone.
+    A file refused alone reads as nothing. One run per candidate took 18 s on
+    Windows (#1835).
+    """
+    services = []
+    for index, candidate in enumerate(candidates):
+        (directory / f"p{index}.env").write_text(f"P={candidate}\n", encoding="utf-8", newline="\n")
+        services.append(f"  p{index}:\n    image: alpine\n    env_file: p{index}.env\n")
+    (directory / "compose.yaml").write_text("services:\n" + "".join(services), encoding="utf-8")
+    result = subprocess.run(
+        [*compose, "--project-directory", str(directory), "config", "--format", "json"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=TIMEOUT,
+    )
+    if result.returncode == 0:
+        read = json.loads(result.stdout)["services"]
+        values = [read[f"p{n}"].get("environment", {}).get("P") for n in range(len(services))]
+        return [None if value is None else value.replace("$$", "$") for value in values]
+    if len(candidates) == 1:
+        return [None]
+    half = len(candidates) // 2
+    return _each_in_its_own_file(compose, directory, candidates[:half]) + _each_in_its_own_file(
+        compose, directory, candidates[half:]
+    )
 
 
 # --------------------------------------------------------- connect string ---

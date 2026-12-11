@@ -23,6 +23,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SRC = Path(__file__).resolve().parents[1] / "src"
 
 #: Cycles that are still here, and the issue that tracks each. **Empty**.
@@ -32,6 +34,11 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 #: quietly describe a repository that has moved on. The same discipline
 #: `tests/settings/test_settings_are_wired.py` uses for `inert_reason`.
 KNOWN_CYCLES: dict[str, str] = {}
+
+#: The probe's modules are split into this many shards, one test each, so that
+#: `pytest -n` runs them side by side (#1835). One probe took 28 s on Windows,
+#: longer than the rest of a worker's share of tier 0.
+SHARDS = 4
 
 PROBE = """
 import importlib, json, pathlib, sys
@@ -43,6 +50,8 @@ for path in sorted(root.rglob("*.py")):
     if parts[-1] == "__init__":
         parts = parts[:-1]
     names.append(".".join(parts))
+total = len(names)
+names = names[int(sys.argv[2])::int(sys.argv[3])]
 
 broken = {}
 for name in names:
@@ -56,20 +65,21 @@ for name in names:
     except Exception as error:
         broken[name] = f"{type(error).__name__}: {error}"
 
-print(json.dumps({"checked": len(names), "broken": broken}))
+print(json.dumps({"total": total, "checked": names, "broken": broken}))
 """
 
 
-def _first_import_report() -> tuple[int, dict[str, str]]:
-    """Import every module first, in a subprocess, and report what broke.
+def _first_import_report(shard: int) -> tuple[int, list[str], dict[str, str]]:
+    """Import every module of one shard first, in a subprocess, and report the
+    number of modules in all shards, the shard's modules, and what broke.
 
-    A subprocess because the probe deletes `sopuli` out of `sys.modules` 123
-    times, and doing that inside the test session would leave every module
+    A subprocess because the probe deletes `sopuli` out of `sys.modules` once
+    per module, and doing that inside the test session would leave every module
     object in this suite stale -- fixtures holding classes that are no longer the
     classes anything else imports.
     """
     result = subprocess.run(
-        [sys.executable, "-c", PROBE, str(SRC)],
+        [sys.executable, "-c", PROBE, str(SRC), str(shard), str(SHARDS)],
         capture_output=True,
         text=True,
         check=False,
@@ -77,15 +87,16 @@ def _first_import_report() -> tuple[int, dict[str, str]]:
     )
     assert result.returncode == 0, f"the probe itself failed:\n{result.stderr}"
     report = json.loads(result.stdout)
-    return int(report["checked"]), dict(report["broken"])
+    return int(report["total"]), list(report["checked"]), dict(report["broken"])
 
 
-def test_every_module_can_be_imported_first() -> None:
+@pytest.mark.parametrize("shard", range(SHARDS))
+def test_every_module_can_be_imported_first(shard: int) -> None:
     """The property `python -c "import sopuli.lock"` was failing."""
-    checked, broken = _first_import_report()
+    total, checked, broken = _first_import_report(shard)
 
-    assert checked > 100, "the probe found almost nothing; check the path it walks"
-    assert set(broken) == set(KNOWN_CYCLES), (
+    assert total > 100, "the probe found almost nothing; check the path it walks"
+    assert set(broken) == set(KNOWN_CYCLES) & set(checked), (
         f"import cycles changed.\nbroken now: {broken}\n"
         f"known: {sorted(KNOWN_CYCLES)}\n"
         f"If you fixed one, delete its entry. If you added one, the module cannot be "

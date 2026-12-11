@@ -145,10 +145,10 @@ through an external password store (`auth: external`).
 ruff check .
 ruff format --check .
 mypy
-pytest
+pytest -n auto
 ```
 
-Tier 0 is pure logic: config parsing and validation, target-set expansion,
+`-n auto` runs the tests in parallel, one process per core. Tier 0 is pure logic: config parsing and validation, target-set expansion,
 precedence resolution, SecretRef parsing, password generation, redaction. It
 opens no sockets. Keeping those layers free of I/O is an architecture
 requirement, not just a test convenience.

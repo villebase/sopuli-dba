@@ -281,28 +281,30 @@ is written for. Any other command refuses the target with `SOPULI-20006` before
 it resolves a credential or connects. The PostgreSQL entry lists UC-1's
 commands, `creds generate`, `apply`, `check`, `rotate`, `status` and
 `finish-rollover`, UC-2's `account list`, `reset-password`, `suspend` and
-`expire-password`, and UC-5's `report accounts`, `report privileges` and
-`report history`. That is every command that connects to a target. The config
+`expire-password`, UC-5's `report accounts`, `report privileges` and
+`report history`, UC-3's `sql run` (#1689), and UC-4's `user apply` (#1763,
+#1764). That is every command that connects to a target. The config
 also accepts `type: mysql`, and PyMySQL comes with `sopuli-dba[mysql]`.
 `doctor` connects to a MySQL server and reports the scope, `server`. The MySQL
 entry lists UC-1's `creds generate`, `apply`, `check`, `rotate`, `status` and
 `finish-rollover` (#1223, #1224), UC-2's `account list`,
-`reset-password`, `suspend` and `expire-password` (#1225), and UC-5's three
-`report` commands (#1460, #1461, #1482): every command that connects to a
-target, as for PostgreSQL. The config accepts `type: mariadb`
+`reset-password`, `suspend` and `expire-password` (#1225), UC-5's three
+`report` commands (#1460, #1461, #1482), `sql run` (#1712) and `user apply`
+(#1776, #1777): every command that connects to a target, as for PostgreSQL. The config accepts `type: mariadb`
 too, and PyMySQL with PyNaCl comes with `sopuli-dba[mariadb]`. `doctor`
 connects to a MariaDB server and reports the scope, `server` (#1268). The
 MariaDB entry lists UC-1's `creds generate`, `apply`, `check`, `rotate` and
-`status` (#1270), UC-2's commands (#1272), `finish-rollover` (#1271), and
-UC-5's three `report` commands (#1460, #1462, #1483): every command that connects to
-a target. The config accepts `type: mssql`, and pyodbc comes with
+`status` (#1270), UC-2's commands (#1272), `finish-rollover` (#1271),
+UC-5's three `report` commands (#1460, #1462, #1483), `sql run` (#1712) and
+`user apply` (#1788, #1789): every command that connects to a target. The config accepts `type: mssql`, and pyodbc comes with
 `sopuli-dba[mssql]`, beside Microsoft's ODBC Driver 18, a system package
 ([#1538](../decisions/log.md#1538), decision 6). `doctor` connects to a SQL
 Server instance and reports the scope, `server`, and the driver reads a
 declared login. Its entry lists UC-1's `creds generate`, `apply`, `rotate`
 and `finish-rollover`, which change a password (#1551), `creds check`, which
 logs in on a Linux host and is refused at plan time on any other (#1552),
-`creds status` (#1631), UC-5's three reports (#1555), and UC-2's `account list`, `account suspend`
+`creds status` (#1631), UC-5's three reports (#1555), `sql run` (#1727),
+`user apply` (#1794, #1795), and UC-2's `account list`, `account suspend`
 and `account reset-password` on both paths, with `account expire-password`
 refused at plan time by capability (#1554). What
 PostgreSQL lacks, such as a rollover window, a profile, or a forced password

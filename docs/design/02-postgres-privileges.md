@@ -6,7 +6,8 @@ This document says what the tool account is granted on a PostgreSQL cluster,
 what it must not be granted, and what the tool can leave behind on the server.
 The probes are in `sql/postgres/`. Which release each probe ran on, and what it
 showed, is in [`../measurements.md`](../measurements.md). A major release named
-here, such as "from 16", means the one release of it that was measured.
+here, such as "from 16", means the releases of it that were measured, which
+`measurements.md` lists.
 
 A PostgreSQL target is the whole cluster, not one database in it
 ([`01-configuration.md`](01-configuration.md) §*`postgres:` on a target*). Every

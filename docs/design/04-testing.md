@@ -166,6 +166,8 @@ prints:
 ```
 capabilities exercised
                        oracle
+account_alteration       ok  
+account_creation         ok  
 account_lock_state       ok  
 common_users             --  
 expire_on_reset          ok  
@@ -175,6 +177,7 @@ password_reuse_policy    ok
 password_rollover        ok  
 password_value           --  
 profile_management       ok  
+role_admin               ok  
 role_lookup              ok  
 1 tests skipped (capability absent), 0 skipped (environment unavailable)
 ```

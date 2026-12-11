@@ -5,15 +5,15 @@ this runs in CI." ``tests/test_run_document.py`` covers one half of that, the
 document a command actually emits. This file covers the other half, which
 ``docs/README.md`` asserts in prose:
 
-* every committed schema is a valid Draft 2020-12 schema, including the
-  superseded ``sopuli-event-1.*`` files that no build emits any more -- the
-  current one is also validated line by line against what ``--output jsonl``
-  writes, in ``tests/test_output_jsonl.py``
+* the run, config and event schemas the build emits are valid Draft 2020-12
+  schemas -- the event one is also validated line by line against what
+  ``--output jsonl`` writes, in ``tests/test_output_jsonl.py``
 * every committed sample validates against the schema it claims to describe
 
-The schemas are found by glob rather than listed. A schema added later is then
-covered by having been committed, which is the only way this stays true --
-a hand-maintained list is a list someone forgets to extend.
+A superseded schema is checked only for being JSON (#1835). It had the full
+check while it was current, and invariant 12 makes any change to a schema a
+new version, not an edit to a committed file, though no test enforces that.
+The full check of every file was about 140 tests on every run.
 """
 
 from __future__ import annotations
@@ -47,21 +47,38 @@ def _load(name: str) -> Any:
     return json.loads((SCHEMA_DIR / name).read_text(encoding="utf-8"))
 
 
-def _schema_files() -> list[str]:
-    return sorted(path.name for path in SCHEMA_DIR.glob("*.schema.json"))
+#: The schema file of each kind that the build emits.
+CURRENT = (
+    f"sopuli-run-{SCHEMA_VERSION}.schema.json",
+    f"sopuli-config-{CONFIG_SCHEMA_VERSION}.schema.json",
+    f"sopuli-event-{EVENT_SCHEMA_VERSION}.schema.json",
+)
 
 
-def test_there_are_schemas_to_check() -> None:
-    """Guards the glob itself.
-
-    A moved directory or a renamed suffix would otherwise turn every test below
-    into a vacuous pass over an empty list -- green, and checking nothing.
-    """
+def test_every_schema_kind_has_a_current_file_here() -> None:
+    """The kinds in `docs/schemas/` are the kinds in :data:`CURRENT`, so a new
+    kind cannot be committed without its validity check."""
     requires_repo(SCHEMA_DIR)
-    assert _schema_files()
+    committed = {path.name.rpartition("-")[0] for path in SCHEMA_DIR.glob("*.schema.json")}
+
+    assert committed == {name.rpartition("-")[0] for name in CURRENT}
 
 
-@pytest.mark.parametrize("name", _schema_files())
+def test_every_superseded_schema_is_still_json() -> None:
+    """A superseded schema stays published for a build that emits its version,
+    so it must still parse. Much cheaper than the full check."""
+    requires_repo(SCHEMA_DIR)
+    broken = []
+    for path in sorted(SCHEMA_DIR.glob("*.schema.json")):
+        try:
+            json.loads(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            broken.append(f"{path.name}: {error}")
+
+    assert broken == []
+
+
+@pytest.mark.parametrize("name", CURRENT)
 def test_schema_is_valid_draft_2020_12(name: str) -> None:
     """A schema with a typo in a keyword does not fail -- it silently allows.
 
@@ -69,6 +86,7 @@ def test_schema_is_valid_draft_2020_12(name: str) -> None:
     the event one cannot quietly stop meaning anything before the first consumer
     arrives.
     """
+    requires_repo(SCHEMA_DIR / name)
     Draft202012Validator.check_schema(_load(name))
 
 

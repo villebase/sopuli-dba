@@ -35,7 +35,7 @@ from typing import Any
 
 import pytest
 
-from conftest import PASSWORD, USER
+from conftest import PASSWORD, USER, sysdba_connect
 from fault_harness import (
     ACCOUNT,
     LOCK,
@@ -75,6 +75,9 @@ ORPHANS = "ACME_FAULT_ORPHANS"
 #: state: ``ORA-65011``, it does not exist, and ``ORA-65020``, it is already
 #: closed. Measured on 26ai Free 23.26.2.0.0.
 ABSENT_OR_CLOSED = ("ORA-65011", "ORA-65020")
+
+#: What ``OPEN`` says about a PDB that is already open.
+ALREADY_OPEN = "ORA-65019"
 
 #: What step 5 can meet at a closed PDB. ``ORA-01109``, database not open, on
 #: every run measured: the run opens a new session at step 5, and the closed
@@ -217,45 +220,76 @@ def _remove_orphans(sysdba: Any, directory: str, names: list[str]) -> None:
         execute(sysdba, f"drop directory {ORPHANS}")
 
 
-@pytest.fixture
-def second_pdb(sysdba: Any, live_oracle: Environment) -> Iterator[str]:
-    """A PDB of its own with the fault account in it, and its DSN.
+@pytest.fixture(scope="module")
+def _pdb(oracle_target: Environment) -> Iterator[str]:
+    """A PDB of its own for this module, and its DSN.
 
-    The datafiles go beside the seed's. Dropped at the end, and before the
-    start in case an earlier run died with one in place.
+    Takes the session's ``oracle_target``, as ``live_oracle`` is per test.
+    :func:`second_pdb` asks for ``sysdba`` first, so ``live_oracle`` has
+    skipped by then where there is no database.
+
+    Made once for the module rather than once per test: a create and a drop
+    took 30 to 45 s of each test's setup in the tier-1 lane (#1835).
+    :func:`second_pdb` gives each test the state it needs. The datafiles go
+    beside the seed's. Dropped at the end, and before the start in case an
+    earlier run died with one in place.
     """
-    if current_container(sysdba) == "NON-CDB":
-        pytest.skip("this database has no containers, so no second PDB")
-    easy = EASY_CONNECT.fullmatch(live_oracle.dsn)
-    if easy is None:
-        pytest.skip(
-            f"this fixture makes the second PDB's DSN from a plain host:port/service DSN, "
-            f"and {live_oracle.dsn} is not one"
-        )
-    dsn = f"{easy['address']}/{PDB}"
-    home = current_container(sysdba)
-    _drop_pdb(sysdba)
+    sysdba = sysdba_connect(oracle_target)
     try:
-        _container(sysdba, "cdb$root")
-        try:
-            execute(
-                sysdba,
-                f"create pluggable database {PDB} admin user acme_pdb_admin "
-                f'identified by "{PDB_ADMIN_PASSWORD}"{_file_names(sysdba)}',
-                f"alter pluggable database {PDB} open",
+        if current_container(sysdba) == "NON-CDB":
+            pytest.skip("this database has no containers, so no second PDB")
+        easy = EASY_CONNECT.fullmatch(oracle_target.dsn)
+        if easy is None:
+            pytest.skip(
+                f"this fixture makes the second PDB's DSN from a plain host:port/service DSN, "
+                f"and {oracle_target.dsn} is not one"
             )
-        finally:
-            _container(sysdba, home)
-        _wait_for_service(dsn)
-        with contextlib.closing(_connect(dsn, USER, PASSWORD)) as system:
-            execute(
-                system,
-                f'create user {ACCOUNT} identified by "{OLD}"',
-                f"grant create session to {ACCOUNT}",
-            )
-        yield dsn
-    finally:
+        home = current_container(sysdba)
         _drop_pdb(sysdba)
+        try:
+            _container(sysdba, "cdb$root")
+            try:
+                execute(
+                    sysdba,
+                    f"create pluggable database {PDB} admin user acme_pdb_admin "
+                    f'identified by "{PDB_ADMIN_PASSWORD}"{_file_names(sysdba)}',
+                )
+            finally:
+                _container(sysdba, home)
+            yield f"{easy['address']}/{PDB}"
+        finally:
+            _drop_pdb(sysdba)
+    finally:
+        sysdba.close()
+
+
+@pytest.fixture
+def second_pdb(sysdba: Any, _pdb: str) -> str:
+    """The module's second PDB, open, with the fault account made afresh in it,
+    and its DSN.
+
+    A test may leave it closed, or leave the account with another password, so
+    each test opens it if it is not open and recreates the account.
+    """
+    home = current_container(sysdba)
+    _container(sysdba, "cdb$root")
+    try:
+        execute(sysdba, f"alter pluggable database {PDB} open")
+    except Exception as error:  # noqa: BLE001 -- classified on the next line
+        if ALREADY_OPEN not in str(error):
+            raise
+    finally:
+        _container(sysdba, home)
+    _wait_for_service(_pdb)
+    with contextlib.closing(_connect(_pdb, USER, PASSWORD)) as system:
+        with contextlib.suppress(Exception):  # absent after the create
+            execute(system, f"drop user {ACCOUNT} cascade")
+        execute(
+            system,
+            f'create user {ACCOUNT} identified by "{OLD}"',
+            f"grant create session to {ACCOUNT}",
+        )
+    return _pdb
 
 
 @pytest.fixture

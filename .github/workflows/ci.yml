@@ -612,11 +612,13 @@ jobs:
           # worse than no lane, because it would be quoted as evidence.
           SOPULI_TEST_TIER1: required
           SOPULI_TEST_ORACLE_NAME: 23ai Free
+        # The slowest tests are printed, so a test that pushes tier 1 past its
+        # budget in `04-testing.md` §4 is named (#1835).
         run: |
           if [ "$COVERAGE" = true ]; then
-            pytest --cov
+            pytest --cov --durations=30
           else
-            pytest
+            pytest --durations=30
           fi
 
       # This lane runs tiers 0 and 1 together, so it is the one place the

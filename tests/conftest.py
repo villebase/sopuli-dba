@@ -1077,7 +1077,7 @@ def session(live_oracle: Environment, session_module: Any) -> Iterator[Any]:
 
 
 @pytest.fixture
-def sysdba(live_oracle: Environment, session_module: Any) -> Iterator[Any]:
+def sysdba(live_oracle: Environment) -> Iterator[Any]:
     """A `SYS AS SYSDBA` connection on the tier-1 database, closed afterwards.
 
     For the statements an operator issues and `system` cannot. Each is
@@ -1105,8 +1105,18 @@ def sysdba(live_oracle: Environment, session_module: Any) -> Iterator[Any]:
     The password is :func:`oracle_harness.sys_password`'s. Where the `SYS` logon
     is refused, the test skips with a reason that names the variable (#779).
     """
+    connection = sysdba_connect(live_oracle)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def sysdba_connect(live_oracle: Environment) -> Any:
+    """A new `SYS AS SYSDBA` connection, as :func:`sysdba` makes it, for a
+    fixture of a wider scope. The caller closes it."""
     oracledb = pytest.importorskip("oracledb")
-    session_module.initialise(env=os.environ)
+    pytest.importorskip("sopuli.driver.oracle.session").initialise(env=os.environ)
     try:
         connection = oracledb.connect(
             user="sys",
@@ -1119,10 +1129,7 @@ def sysdba(live_oracle: Environment, session_module: Any) -> Iterator[Any]:
             raise
         _SKIPS["environment"] += 1
         _missing_environment(sys_login_refused(os.environ))
-    try:
-        yield connection
-    finally:
-        connection.close()
+    return connection
 
 
 @pytest.fixture(autouse=True)

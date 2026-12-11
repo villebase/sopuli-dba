@@ -656,11 +656,12 @@ GRACE_PASSWORD = "Grace-Pass-3x"
 #: test of the grace period needs a new name here.
 GRACE_ACCOUNTS = tuple(f"acme_grace{n}_user" for n in range(1, 7))
 
-#: One minute, as a fraction of a day. Short enough that a test can outlive it,
-#: long enough that the account is not already expired when it is created --
-#: Oracle sets `EXPIRY_DATE` at creation, so a zero life time would race the
-#: fixture rather than the assertion.
-ONE_MINUTE = "1/1440"
+#: Ten seconds, as a fraction of a day. Short enough that the fixture's wait
+#: costs little, long enough that the account is not already expired when it is
+#: created -- Oracle sets `EXPIRY_DATE` at creation, so a zero life time would
+#: race the fixture rather than the assertion. One minute cost the tier-1 lane
+#: a minute (#1835); on 23.26.2.0.0 the account read `EXPIRED(GRACE)` after 11 s.
+TEN_SECONDS = "1/8640"
 
 
 @pytest.fixture(scope="module")
@@ -695,7 +696,7 @@ def _grace_pool(oracle_target: Environment) -> Iterator[list[str]]:
         execute(
             connection,
             f"create profile {GRACE_PROFILE} limit "
-            f"password_life_time {ONE_MINUTE} password_grace_time 1 "
+            f"password_life_time {TEN_SECONDS}password_grace_time 1 "
             f"failed_login_attempts unlimited password_reuse_max unlimited "
             f"password_reuse_time unlimited password_verify_function null",
         )
@@ -749,7 +750,7 @@ def _wait_past_expiry(connection: Any, *, limit: float = 180.0) -> None:
             (elapsed,) = cursor.fetchone()
         if elapsed == len(GRACE_ACCOUNTS):
             return
-        time.sleep(5)
+        time.sleep(1)
     pytest.fail(f"the grace-period accounts did not pass their life time within {limit}s")
 
 

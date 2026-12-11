@@ -718,7 +718,7 @@ sopuli creds apply --application acme
    expected.
 3. Verify that the account exists, and read its state: locked, profile,
    verifiers. A missing account is `ACCOUNT_MISSING`. `creds apply` does not
-   create it (Q8). UC-4's `user apply` does, and is not built (open: #1748).
+   create it (Q8). UC-4's `user apply` does.
 4. Change the password (§6 has the Oracle statement). Where the server refuses
    the *value*, because of a verify function or a reuse rule, and the tool drew
    the staged password (`origin: generated`, §3), draw another, write it to the

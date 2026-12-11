@@ -48,7 +48,13 @@ from fault_harness import (
     VaultGate,
     start_paused,
 )
-from oracle_harness import Environment, current_container, execute, service_account_grants
+from oracle_harness import (
+    Environment,
+    current_container,
+    decide_skip,
+    execute,
+    service_account_grants,
+)
 from sopuli.config.targets import ADMIN_PASSWORD_ENV
 from sopuli.diagnostics import PROMOTION_WITHHELD
 from sopuli.exit_codes import ExitCode
@@ -224,9 +230,11 @@ def _remove_orphans(sysdba: Any, directory: str, names: list[str]) -> None:
 def _pdb(oracle_target: Environment) -> Iterator[str]:
     """A PDB of its own for this module, and its DSN.
 
-    Takes the session's ``oracle_target``, as ``live_oracle`` is per test.
-    :func:`second_pdb` asks for ``sysdba`` first, so ``live_oracle`` has
-    skipped by then where there is no database.
+    Module-scoped, so it is set up before the per-test ``live_oracle`` that
+    reports a missing database. Without a database it yields an empty DSN and
+    connects to nothing, as ``_grace_pool`` in `test_oracle_accounts.py` does,
+    and ``sysdba``, through ``live_oracle``, then skips, or fails under
+    ``SOPULI_TEST_TIER1=required``.
 
     Made once for the module rather than once per test: a create and a drop
     took 30 to 45 s of each test's setup in the tier-1 lane (#1835).
@@ -234,6 +242,9 @@ def _pdb(oracle_target: Environment) -> Iterator[str]:
     beside the seed's. Dropped at the end, and before the start in case an
     earlier run died with one in place.
     """
+    if decide_skip(oracle_target) is not None:
+        yield ""
+        return
     sysdba = sysdba_connect(oracle_target)
     try:
         if current_container(sysdba) == "NON-CDB":
@@ -282,8 +293,11 @@ def second_pdb(sysdba: Any, _pdb: str) -> str:
         _container(sysdba, home)
     _wait_for_service(_pdb)
     with contextlib.closing(_connect(_pdb, USER, PASSWORD)) as system:
-        with contextlib.suppress(Exception):  # absent after the create
+        try:
             execute(system, f"drop user {ACCOUNT} cascade")
+        except Exception as error:  # noqa: BLE001 -- classified on the next line
+            if "ORA-01918" not in str(error):  # absent after the create
+                raise
         execute(
             system,
             f'create user {ACCOUNT} identified by "{OLD}"',

@@ -849,15 +849,18 @@ login.
   database they name, and the permissions on the objects. Any login reads
   `ORIGINAL_LOGIN()`, `SUSER_SNAME()`, `SERVERPROPERTY('ServerName')` and
   `DB_NAME()` (`17_statement_run_probe.py`, S1 and S9, #1729).
-- **The login a `sql run --write` connects as holds no right to change a
-  login or a user.** `sql run` refuses DDL by the statement types the plan
-  lists, but `INSERT INTO t EXEC('GRANT …')` lists as an `INSERT`, and the
-  statement inside the `EXEC` is not examined; a procedure the login may
-  run reaches the same way ([#1851](../decisions/log.md#1851)). So it is not
-  a `sysadmin` and holds no `CONTROL SERVER`, `ALTER ANY LOGIN` or
-  `IMPERSONATE`, and in each database no `db_owner`, `db_securityadmin`,
-  `db_accessadmin`, `ALTER ANY USER` or `ALTER ANY ROLE`. `user apply`'s
-  run-as login holds some of these, so it is not the login for `sql run`.
+- **The login `sql run` connects as holds no right to change a login or a
+  user.** `sql run` refuses DDL by the statement types the plan lists, but
+  `INSERT INTO t EXEC('GRANT …')` lists as an `INSERT`, and the statement
+  inside the `EXEC` is not examined; a procedure the login may run reaches
+  the same way, and one created `WITH EXECUTE AS OWNER`, or signed by a
+  certificate whose user holds a right, runs with that right
+  ([#1851](../decisions/log.md#1851)). So it is not a `sysadmin` and holds
+  no `CONTROL SERVER`, `ALTER ANY LOGIN` or `IMPERSONATE`, in each database
+  no `db_owner`, `db_securityadmin`, `db_accessadmin`, `ALTER ANY USER` or
+  `ALTER ANY ROLE`, and no `EXECUTE` on a module that runs as, or is signed
+  for, a principal that holds one. `user apply`'s run-as login holds some of
+  these, so it is not the login for `sql run`.
 
 ## 9. UC-4 adds no grant to the tool login
 

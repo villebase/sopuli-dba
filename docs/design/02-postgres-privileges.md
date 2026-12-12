@@ -497,11 +497,16 @@ as the tool account. It connects as the run-as role, which the config names in
 - The run-as role needs nothing beyond what its statements need. It reads
   `pg_control_system()`, which every role may run by default, for the plan
   fingerprint, and `pg_auth_members`, which every role may read.
-- **The role a `sql run --write` connects as is not a superuser, and holds
-  no `CREATEROLE`.** `sql run` refuses DDL, but a superuser's `UPDATE` of
-  `pg_authid` is an ordinary write, and so is a call of a function that
-  changes a role ([#1851](../decisions/log.md#1851)). What a write can
-  change is bounded by the role's own grants.
+- **The role `sql run` connects as is not a superuser, and holds no
+  `CREATEROLE`.** `sql run` refuses DDL, but a superuser's `UPDATE` of
+  `pg_authid` is an ordinary write. A read or a write that calls a
+  `SECURITY DEFINER` function runs with its owner's rights, so the role holds
+  no `EXECUTE` on one whose owner is a superuser or holds `CREATEROLE`. And
+  where the `dblink` extension is installed, any role may call
+  `dblink_exec()` in a read, which acts as whatever role its connection
+  string names, and the rollback does not undo it, as UC-3 says: revoke
+  `EXECUTE` on it from `PUBLIC`, or do not install it where `sql run`
+  connects ([#1851](../decisions/log.md#1851)).
 - ADR-001 is unchanged. The tool account still holds `CREATEROLE` and the
   `ADMIN OPTION` of §2.1, and §3 still lists what it must never hold.
 

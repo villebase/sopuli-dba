@@ -1171,11 +1171,12 @@ first question is where their test database runs.
   `sql run` (UC-3) reads whatever the connecting account may read, so a
   statement the operator writes can list undeclared accounts. The tool lists
   nothing itself ([#1376](../decisions/log.md#1376),
-  [#1658](../decisions/log.md#1658)). It refuses DDL, but what a write can
-  change is bounded only by the run-as account's grants: a write to the
-  server's own grant tables, a function or a procedure can change an
-  account. So the login a `sql run --write` connects as holds no right to
-  change accounts, as each product's `02-*-privileges.md` says
+  [#1658](../decisions/log.md#1658)). It refuses DDL, but what a statement
+  can change is bounded only by the run-as account's grants: a write to the
+  server's own grant tables can change an account, and so can a read or a
+  write that calls a function or a procedure. So the login any `sql run`
+  connects as holds no right to change accounts, and none to run a routine
+  that has one, as each product's `02-*-privileges.md` says
   ([#1851](../decisions/log.md#1851)).
   On the writing side, `user apply` (UC-4) creates only an account that an
   entry names in `accounts:`, never one a predicate would admit

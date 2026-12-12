@@ -3,8 +3,8 @@
 ``config compose`` asks a DBA about one product's targets and writes a first
 config. This module does no I/O: it holds the answers, renders them as YAML
 text with the comments a newcomer needs, and checks that text with the
-loader's own validation. The questions are :mod:`sopuli.compose_flow`'s, and
-the file is written by the CLI verb.
+loader's own validation. Asking the questions and writing the file are the
+CLI verb's.
 
 **Text snippets, not a YAML dump.** PyYAML drops comments, and the file is
 meant to teach as it is read, as ``examples/`` does. Every value a person

@@ -32,6 +32,7 @@ from sopuli.config.compose import (
     Store,
     TargetAnswer,
     default_template,
+    key_folder,
     preview,
     render,
     validate_text,
@@ -70,6 +71,16 @@ FILE_STORE_CAVEAT = (
     "It is for trying the tool out: not for production, not for people's own "
     "passwords, and no application on another machine can read it."
 )
+
+ORACLE_DSN_WITH_LOGIN = (
+    "That connection holds an `@`, so it can carry a user and a password, and "
+    "this file never holds a password. Give host:port/service or a TNS alias; "
+    "the admin login is asked next."
+)
+
+#: An account no file declares, to check an application's name before its
+#: accounts are asked: a template its name breaks fails with this one too.
+PLACEHOLDER_ACCOUNT = "sopuli_compose_check"
 
 NO_VAULT_FOR_PROD = (
     "Application passwords on a `prod` target need a vault: a local file store "
@@ -131,7 +142,14 @@ def _ask_target(asker: Asker, product: str, *, used: set[str]) -> TargetAnswer:
             break
         asker.say(f"A target named {name!r} is already in this file. Give another name.")
     environment = asker.text("Environment (`prod` marks production)", default="dev")
-    dsn = asker.text(f"Connection ({DSN_EXAMPLES[product]})")
+    while True:
+        dsn = asker.text(f"Connection ({DSN_EXAMPLES[product]})")
+        if product != "oracle" or "@" not in dsn:
+            break
+        # The loader accepts `user/password@host:port/service` on Oracle
+        # (#1865). Neither Easy Connect nor a TNS alias holds an `@`, so
+        # compose refuses one, and never repeats what was typed.
+        asker.say(ORACLE_DSN_WITH_LOGIN)
     admin = _ask_credential(asker, product, who="admin login", run_as=False)
     scope: str | None = None
     container: str | None = None
@@ -177,19 +195,32 @@ def _ask_store(asker: Asker, answers: Answers) -> Store | None:
     if any(target.environment == PRODUCTION for target in answers.targets):
         asker.say(NO_VAULT_FOR_PROD)
         return None
-    return _ask_file_store(asker)
+    return _ask_file_store(asker, answers)
 
 
 def _ask_vault(asker: Asker, answers: Answers) -> Store:
     while True:
         kind = asker.choice("Vault type", ("hashicorp", "oci"), default="hashicorp")
         store: Store = _ask_hashicorp(asker) if kind == "hashicorp" else _ask_oci(asker)
-        try:
-            validate_text(render(replace(answers, store=store)))
-        except ConfigError as error:
-            asker.say(str(error))
+        if _store_refused(asker, answers, store):
             continue
         return store
+
+
+def _store_refused(asker: Asker, answers: Answers, store: Store) -> bool:
+    """Whether the loader refuses ``store``, or the template it would propose.
+
+    A store's name is the first part of every secret ref, so a name the ref
+    grammar cannot hold, such as one with `#`, is refused here, at the store,
+    and not later at an application that cannot be fixed by its own answers.
+    """
+    try:
+        validate_text(render(replace(answers, store=store)))
+        parse_secret_ref(default_template(answers.product, store, "acme"))
+    except ConfigError as error:
+        asker.say(str(error))
+        return True
+    return False
 
 
 def _ask_hashicorp(asker: Asker) -> HashicorpStore:
@@ -212,18 +243,24 @@ def _ask_oci(asker: Asker) -> OciStore:
     return OciStore(name, vault_id, compartment_id, key_id, region, login)
 
 
-def _ask_file_store(asker: Asker) -> FileStore:
+def _ask_file_store(asker: Asker, answers: Answers) -> FileStore:
     asker.say(FILE_STORE_CAVEAT)
-    name = asker.text("A name for the store in this file", default="vault-file")
-    addr = _ask_path(asker, "The store's file", default="~/sopuli-file/store.age")
-    identity = _ask_path(asker, "The age key that opens it", default="~/sopuli-file/identity.txt")
-    directory = identity.rsplit("/", 1)[0] if "/" in identity else "."
+    while True:
+        name = asker.text("A name for the store in this file", default="vault-file")
+        addr = _ask_path(asker, "The store's file", default="~/sopuli-file/store.age")
+        identity = _ask_path(
+            asker, "The age key that opens it", default="~/sopuli-file/identity.txt"
+        )
+        store = FileStore(name, addr, identity)
+        if not _store_refused(asker, answers, store):
+            break
     asker.say(
         "compose does not make the key. Make it once, before the first run, and keep "
-        f"it readable only by you:\n    mkdir {directory}\n    age-keygen -o {identity}\n"
+        f"it readable only by you:\n    mkdir {key_folder(identity)}\n"
+        f"    age-keygen -o {identity}\n"
         'The file store needs the file extra:  pip install "sopuli-dba[file]"'
     )
-    return FileStore(name, addr, identity)
+    return store
 
 
 def _ask_path(asker: Asker, prompt: str, *, default: str) -> str:
@@ -250,8 +287,7 @@ def _ask_applications(asker: Asker, answers: Answers) -> Answers:
 
 def _ask_application(asker: Asker, answers: Answers) -> Answers:
     assert answers.store is not None
-    name = asker.text("Application name, such as acme")
-    template = default_template(answers.product, answers.store, name)
+    name, template = _ask_application_name(asker, answers)
     while True:
         accounts = _ask_accounts(asker, answers.product)
         trial = _with_application(answers, ApplicationAnswer(name, accounts, template))
@@ -275,6 +311,34 @@ def _ask_application(asker: Asker, answers: Answers) -> Answers:
             continue
         asker.say("Each password would live here:\n  " + "\n  ".join(lines))
         return trial
+
+
+def _ask_application_name(asker: Asker, answers: Answers) -> tuple[str, str]:
+    """An application's name, and the template compose proposes for it.
+
+    The name is checked before the accounts are asked, with a placeholder
+    account, so a name the loader refuses is asked again here. Once the name
+    passes, a refusal after the accounts is about the accounts, and only they
+    are asked again.
+    """
+    assert answers.store is not None
+    used = {application.name for application in answers.applications}
+    while True:
+        name = asker.text("Application name, such as acme")
+        if name in used:
+            asker.say(f"An application named {name!r} is already in this file. Give another name.")
+            continue
+        template = default_template(answers.product, answers.store, name)
+        placeholder = PLACEHOLDER_ACCOUNT + ("@%" if answers.product in MYSQL_FAMILY else "")
+        try:
+            parse_secret_ref(template)
+            preview(
+                _with_application(answers, ApplicationAnswer(name, (placeholder,), template)), name
+            )
+        except ConfigError as error:
+            asker.say(str(error))
+            continue
+        return name, template
 
 
 def _ask_accounts(asker: Asker, product: str) -> tuple[str, ...]:

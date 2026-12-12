@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from pathlib import PurePath
+from pathlib import PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from sopuli.config.errors import ROOT
@@ -42,6 +42,7 @@ __all__ = [
     "Store",
     "TargetAnswer",
     "default_template",
+    "key_folder",
     "next_steps",
     "preview",
     "render",
@@ -337,7 +338,7 @@ def _vaults(store: Store | None) -> str:
             f"    auth: {{ method: {store.auth_method} }}",
         ]
     else:
-        directory = store.identity.rsplit("/", 1)[0] if "/" in store.identity else "."
+        directory = key_folder(store.identity)
         lines += [
             "    # The passwords kept in one age-encrypted file on this machine. For",
             "    # trying the tool out: not for production, not for people's own",
@@ -539,6 +540,19 @@ def _oracle_flow(target: TargetAnswer) -> str:
     if target.oracle_container is not None:
         parts.append(f"container: {_quoted(target.oracle_container)}")
     return "{ " + ", ".join(parts) + " }" if parts else ""
+
+
+def key_folder(identity: str) -> str:
+    """The folder to make for an age key file, as the DBA wrote the path.
+
+    A Windows path (a drive, or a backslash) is split as Windows splits it,
+    anything else as POSIX does, so `~/sopuli-file/identity.txt` keeps its `/`
+    and `C:\\sopuli\\identity.txt` gives `C:\\sopuli`.
+    """
+    windows = PureWindowsPath(identity)
+    if windows.drive or "\\" in identity:
+        return str(windows.parent)
+    return str(PurePosixPath(identity).parent)
 
 
 def _address(secret: SecretRef | None, vault: str | None) -> str:

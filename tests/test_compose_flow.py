@@ -366,3 +366,93 @@ def test_oracle_target_lines_are_complete() -> None:
     answers = ask_answers(asker)
 
     assert answers.targets[0].oracle_scope is None
+
+
+# --- Final review fixes ------------------------------------------------------
+
+
+def test_a_reused_application_name_is_reasked_at_the_name() -> None:
+    # Once ended in an endless loop over the accounts.
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False, *HASHICORP,
+            "acme", "acme_app_user", True, True,
+            "acme", "acme_batch", "acme_batch_user", True,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert [a.name for a in answers.applications] == ["acme", "acme_batch"]
+    assert any("already" in line for line in asker.said)
+
+
+def test_an_application_name_the_template_cannot_hold_is_reasked() -> None:
+    # `#` ends a secret ref's path, so the proposed template breaks. Once
+    # ended in an endless loop over the accounts.
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False, *HASHICORP,
+            "ac#me", "acme", "acme_app_user", True, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.applications[0].name == "acme"
+
+
+@pytest.mark.parametrize("on_vault", [True, False], ids=["hashicorp", "file"])
+def test_a_store_name_the_template_cannot_hold_is_reasked(on_vault: bool) -> None:
+    if on_vault:
+        store: Script = [
+            True, "hashicorp", "bad#name", "https://vault.example.com:8200", "kv", "2", "token",
+            "hashicorp", "vault-main", "https://vault.example.com:8200", "kv", "2", "token",
+        ]  # fmt: skip
+    else:
+        store = [
+            False, "bad#name", "~/sopuli-file/store.age", "~/sopuli-file/identity.txt",
+            "vault-file", "~/sopuli-file/store.age", "~/sopuli-file/identity.txt",
+        ]  # fmt: skip
+    asker = ScriptedAsker(
+        ["postgresql", *target(), False, True, False, *store, "acme", "acme_app_user", True, False]
+    )
+
+    answers = ask_answers(asker)
+
+    assert answers.store is not None
+    assert "#" not in answers.store.name
+
+
+def test_an_oracle_dsn_with_a_login_is_reasked_and_not_echoed() -> None:
+    # The loader accepts `user/password@host:port/service` on Oracle (#1865);
+    # compose refuses it so a newcomer's first file never holds a password.
+    asker = ScriptedAsker(
+        [
+            "oracle",
+            "dev-alpha", "dev", "scott/hunter2@db.example.com:1521/ALPHA",
+            "db.example.com:1521/ALPHA", "env", "sopuli_svc", "none",
+            False, False, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.targets[0].dsn == "db.example.com:1521/ALPHA"
+    assert any("@" in line for line in asker.said)
+    assert all("hunter2" not in line for line in asker.said)
+
+
+def test_the_key_folder_is_right_for_a_windows_path() -> None:
+    identity = "C:\\Users\\dba\\sopuli-file\\identity.txt"
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False,
+            False, "vault-file", "C:\\Users\\dba\\sopuli-file\\store.age", identity,
+            "acme", "acme_app_user", True, False,
+        ]
+    )  # fmt: skip
+
+    ask_answers(asker)
+
+    assert any("mkdir C:\\Users\\dba\\sopuli-file" in line for line in asker.said)

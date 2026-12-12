@@ -4434,9 +4434,13 @@ hosts apart.
 
 **How it checks.** Each answer is checked as it is given, by this loader's
 validation of everything answered so far, and an answer the loader refuses is
-asked again with the loader's message. A DSN that can carry a password is
-refused this way, and the message does not repeat it. The finished file is
-validated once more before it is written.
+asked again with the loader's message. On PostgreSQL, MySQL, MariaDB and SQL
+Server the loader refuses a DSN that can carry a password. On Oracle compose
+itself refuses a DSN with an `@`, which `user/password@host:port/service` needs
+and neither Easy Connect nor a TNS alias has; the loader does not yet (#1865).
+Neither message repeats the DSN. An application name or a store name that the
+proposed template cannot hold, such as one with `#`, is asked again at the
+name. The finished file is validated once more before it is written.
 
 **What it refuses or never writes.**
 

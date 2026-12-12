@@ -19,4 +19,10 @@ oldest first.
 
 ## Unreleased
 
-Nothing to do.
+**Windows: a config file or a `file` store file must be owned by you or by an
+administrator.** The tool now refuses one owned by another user, as it already
+did on Linux and macOS (#1849). The owner may be the user that runs the tool,
+`Administrators` or `SYSTEM`. A file an installer or another account created
+may be refused with `owned by another user` on the first run. To fix it,
+copy the file, as the user that runs the tool, to a place only that user can
+reach, and use the copy.

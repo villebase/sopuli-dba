@@ -92,6 +92,7 @@ from sopuli.driver.protocol import (
     PASSWORD_EXPIRE,
     PASSWORD_ROLLOVER,
     PASSWORD_SET,
+    PASSWORD_VALUE,
     PROFILE_MANAGEMENT,
     ROLE_ADMIN,
     ROLE_LOOKUP,
@@ -287,6 +288,11 @@ class MysqlSession(StatementRunning, ClosesConnection):
         new hash, then ``DISCARD OLD PASSWORD``, so it comes with
         ``expire_password`` (#1554, Q8).
 
+        ``password_value`` where the tool computes a hash with the variable's
+        value (:func:`~sopuli.driver.mysql.password.hashes_with`): a multiple
+        of 1000, and at most 100,000. A command that sets a password refuses
+        a target without it at plan time (#1861).
+
         ``account_creation`` and ``account_alteration`` where the session
         holds ``CREATE USER``, and ``role_admin`` where it holds
         ``ROLE_ADMIN``, read from ``SHOW GRANTS``, which counts a direct grant
@@ -305,6 +311,8 @@ class MysqlSession(StatementRunning, ClosesConnection):
             if error.code != str(UNKNOWN_SYSTEM_VARIABLE):
                 raise
             return frozenset({ROLE_LOOKUP, *rights})
+        if password_module.hashes_with(self._rounds):
+            rights.add(PASSWORD_VALUE)
         return frozenset(
             {EXPIRE_PASSWORD, EXPIRE_ON_RESET, PASSWORD_ROLLOVER, ROLE_LOOKUP, *rights}
         )
@@ -984,10 +992,14 @@ class MysqlSession(StatementRunning, ClosesConnection):
         (:func:`~sopuli.driver.mysql.provisioning.missing`). ``CREATE USER``
         and ``ROLE_ADMIN`` come from the scope's capabilities. ``profile`` is
         ignored: the verb names a profile for every account, since MySQL has
-        none."""
+        none. An account to create needs ``password_value``, since it is
+        created with a hash (#1861)."""
         del profile, desired, sets_default, attributes
         scope = self.scope()
-        return self._read_grants(
+        value: tuple[str, ...] = ()
+        if create is not None and not scope.supports(PASSWORD_VALUE):
+            value = (f"the server: no password_value; {password_module.VALUE_HINT}",)
+        return value + self._read_grants(
             lambda cursor: provisioning.missing(
                 cursor,
                 roles=roles,

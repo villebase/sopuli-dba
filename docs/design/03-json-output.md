@@ -1598,7 +1598,8 @@ session's `transaction_read_only`, is on, and `read_write` is false then.
 `db_version` is `VERSION()` up to its first `-`. `capabilities` holds
 `role_lookup`; `expire_password`, `expire_on_reset` and
 `password_rollover` too where the server has
-`caching_sha2_password_digest_rounds`; `account_creation` and
+`caching_sha2_password_digest_rounds`; `password_value` where that
+variable is a multiple of 1,000 and at most 100,000; `account_creation` and
 `account_alteration` where the session holds `CREATE USER`, as the tool
 account does; and `role_admin` where it holds `ROLE_ADMIN`. The
 encryption comes from the session's own `Ssl_version` status: `tls`, `none`

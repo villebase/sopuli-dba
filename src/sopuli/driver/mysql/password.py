@@ -146,6 +146,22 @@ def draw_salt() -> bytes:
 #: anything is sent (#1852).
 MAX_DIGEST_ROUNDS = 100_000
 
+#: The hint for a MySQL target without ``password_value``, given at plan time
+#: (#1861). The driver's own refusal, when it would send, names the value.
+VALUE_HINT = (
+    "the tool computes the caching_sha2_password hash on the client with the server's "
+    "caching_sha2_password_digest_rounds, which must be a multiple of 1000 and at most "
+    f"{MAX_DIGEST_ROUNDS}. A DBA can set the variable in the server's configuration and "
+    "restart it (02-mysql-privileges.md §6)"
+)
+
+
+def hashes_with(rounds: int | None) -> bool:
+    """Whether the tool computes a hash with the server's ``rounds``: the
+    server has the variable, the stored hash can write it in thousands, and
+    it is at most :data:`MAX_DIGEST_ROUNDS` (#1852, #1861)."""
+    return rounds is not None and rounds % 1000 == 0 and rounds <= MAX_DIGEST_ROUNDS
+
 
 def caching_sha2_hash(secret: Secret, rounds: int, *, salt: bytes | None = None) -> bytes:
     """The value MySQL stores for ``secret``, with ``rounds`` and a new salt.

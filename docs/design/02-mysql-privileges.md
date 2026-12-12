@@ -531,10 +531,15 @@ server's own rounds, from `caching_sha2_password_digest_rounds`, which any
 account reads. It agrees with the hash the server computes for the same
 password, salt and rounds, and a password set this way logs in
 (`02_client_hash_probe.py`, CH1, CH2 and CH5). The stored hash writes the
-rounds in thousands, so a server whose rounds are not a multiple of 1,000 is
-refused before anything is sent. So is a server set above 100,000 rounds: the
+rounds in thousands, so the tool does not set a password on a server whose
+rounds are not a multiple of 1,000. Nor on one set above 100,000 rounds: the
 server takes up to 4,095,000, and the client computes each hash, which took
-0.25 s at 100,000 and 1.7 s at 1,000,000 on a laptop (#1852).
+0.25 s at 100,000 and 1.7 s at 1,000,000 on a laptop (#1852). The rounds are
+read with the session's scope, which then lacks `password_value`. `creds
+apply`, `creds rotate`, `account reset-password`, and `user apply` for an
+account it would create, refuse such a target at plan time, exit 5, before
+any target changes (#1861). The driver refuses again before it sends, and
+names the value.
 
 The account is named as `mysql.user` spells it, each part between backquotes:
 `ALTER USER` takes no bind parameters. A backquoted name escapes only a doubled

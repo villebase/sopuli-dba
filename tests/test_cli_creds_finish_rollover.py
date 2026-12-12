@@ -34,6 +34,7 @@ from sopuli.driver.protocol import (
     FAIL,
     PASS,
     PASSWORD_ROLLOVER,
+    PASSWORD_VALUE,
     SKIPPED,
     UNAVAILABLE,
     VERIFY_LOGIN,
@@ -186,7 +187,7 @@ def estate(monkeypatch: pytest.MonkeyPatch) -> Harness:
         documents: Mapping[str, dict[str, Any]] | None = None,
         users: Mapping[str, UserState | None] | None = None,
         answers: Mapping[str, VerifyResult] | None = None,
-        capabilities: frozenset[str] = frozenset({EXPIRE_PASSWORD}),
+        capabilities: frozenset[str] = frozenset({EXPIRE_PASSWORD, PASSWORD_VALUE}),
         connect_error: Exception | None = None,
         already_closed: bool = False,
     ) -> dict[str, Any]:
@@ -306,15 +307,34 @@ def test_a_target_that_refuses_the_value_is_refused_before_the_question(
     dry_run: bool,
 ) -> None:
     """#1310: a target whose product reports `password_value`, and whose scope
-    lacks it, is refused at plan time, exit 5, and no window is closed. The
-    fake is Oracle-shaped, so Oracle is made such a product here."""
+    lacks it, is refused at plan time, exit 5, and no window is closed, where
+    the close sends a password value. The fake is Oracle-shaped, so Oracle is
+    made such a product here."""
     monkeypatch.setattr("sopuli.cli.PASSWORD_VALUE_TYPES", frozenset({"oracle"}))
+    monkeypatch.setattr("sopuli.cli.CLOSE_SETS_PASSWORD_TYPES", frozenset({"oracle"}))
     harness = estate(capabilities=frozenset({PASSWORD_ROLLOVER}))
     flags = ["--dry-run"] if dry_run else ["--confirm"]
     result = run(runner, write_config(CONFIG), "--select", "tenant=alpha", *flags)
 
     assert getattr(result.exception, "exit_code", None) == ExitCode.UNSUPPORTED_CAPABILITY
     assert all(session.closed == [] for session in harness["sessions"])
+
+
+def test_a_close_that_sends_no_value_is_not_refused_for_one(
+    runner: CliRunner,
+    write_config: Callable[[str], Path],
+    estate: Harness,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#1861: MySQL reports `password_value`, but its close sends `DISCARD OLD
+    PASSWORD` and no value, so a target without it still closes its window.
+    The fake is Oracle-shaped, so Oracle is made such a product here."""
+    monkeypatch.setattr("sopuli.cli.PASSWORD_VALUE_TYPES", frozenset({"oracle"}))
+    harness = estate(capabilities=frozenset({EXPIRE_PASSWORD}))
+    result = run(runner, write_config(CONFIG), "--select", "tenant=alpha")
+
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    assert harness["sessions"][0].closed == ["ACME_WEB_USER"]
 
 
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry-run", "run"])
@@ -416,7 +436,12 @@ def test_a_refused_close_beside_a_made_one_exits_4(
     assert text.exit_code == ExitCode.PARTIAL, text.output
     assert "1 note:" in text.output
     assert "the rollover window stays open for acme_batch_user on appdb-alpha" in text.output
-    assert harness["sessions"][0].closed == ["ACME_WEB_USER"]
+    # One close per run. The plan's own sessions, which read the scope
+    # (#1310), close nothing.
+    assert [session.closed for session in harness["sessions"] if session.closed] == [
+        ["ACME_WEB_USER"],
+        ["ACME_WEB_USER"],
+    ]
 
 
 def test_a_check_a_flag_waives_does_not_keep_a_window_open(
@@ -433,7 +458,8 @@ def test_a_check_a_flag_waives_does_not_keep_a_window_open(
     result = run(runner, write_config(CONFIG), "--account", "acme_web_user", "--confirm")
 
     assert result.exit_code == ExitCode.SUCCESS, result.output
-    assert [session.closed for session in harness["sessions"]] == [
+    # The plan's own sessions, which read the scope (#1310), close nothing.
+    assert [session.closed for session in harness["sessions"] if session.closed] == [
         ["ACME_WEB_USER"],
         ["ACME_WEB_USER"],
     ]

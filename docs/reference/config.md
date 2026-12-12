@@ -27,7 +27,7 @@ The file is written to PATH, readable only by you, with comments that
 explain each section. PATH must not exist: the command never overwrites
 a file. At the end it offers to run `doctor` with the new file, and exits
 with doctor's exit code if you accept. `--dry-run` prints the file and
-writes nothing.
+writes nothing, so PATH may then exist.
 
 The command needs a terminal. It is not a run: it has no JSON output and
 reads no configuration, so it refuses the global options written before

@@ -8,6 +8,9 @@ before the first question.
 
 from __future__ import annotations
 
+import errno
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -158,3 +161,83 @@ def test_doctor_offer_declined_exits_0(tmp_path: Path, runner: CliRunner) -> Non
 
     assert result.exit_code == 0
     assert "Run doctor with the new file now?" in result.output
+
+
+# --- #1869: the gaps the final review left ---------------------------------
+
+
+def test_doctor_offer_accepted_runs_doctor_on_the_file(
+    tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "sopuli.yaml"
+    ran: list[list[str]] = []
+
+    def fake_run(argv: list[str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        ran.append(argv)
+        return subprocess.CompletedProcess(argv, 3)
+
+    monkeypatch.setattr("sopuli.cli.subprocess.run", fake_run)
+
+    result = runner.invoke(cli, ["config", "compose", str(path)], input=TARGETS_ONLY + "\ny\n")
+
+    assert ran == [[sys.executable, "-m", "sopuli", "--config", str(path), "doctor"]]
+    assert result.exit_code == 3  # doctor's own exit code
+    assert path.is_file()
+
+
+class _FailingHandle:
+    def __enter__(self) -> _FailingHandle:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def write(self, data: bytes) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_failed_write_leaves_no_file(
+    tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "sopuli.yaml"
+
+    def create(target: Path) -> _FailingHandle:
+        target.write_bytes(b"")  # created, as create_owner_only would
+        return _FailingHandle()
+
+    monkeypatch.setattr("sopuli.cli.create_owner_only", create)
+
+    result = runner.invoke(cli, ["config", "compose", str(path)], input=TARGETS_ONLY + "\nn\n")
+
+    assert result.exit_code != 0
+    assert not path.exists()
+
+
+def test_a_path_made_during_the_questions_is_a_usage_error(
+    tmp_path: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "sopuli.yaml"
+
+    def create(target: Path) -> _FailingHandle:
+        raise FileExistsError(errno.EEXIST, "exists", str(target))
+
+    monkeypatch.setattr("sopuli.cli.create_owner_only", create)
+
+    result = runner.invoke(cli, ["config", "compose", str(path)], input=TARGETS_ONLY + "\nn\n")
+
+    assert result.exit_code == ExitCode.USAGE
+    assert "never overwrites" in result.output
+
+
+def test_dry_run_over_an_existing_path_previews(tmp_path: Path, runner: CliRunner) -> None:
+    # A preview writes nothing, so whether PATH exists does not matter.
+    path = tmp_path / "sopuli.yaml"
+    path.write_text("keep me")
+
+    result = runner.invoke(
+        cli, ["config", "compose", "--dry-run", str(path)], input=TARGETS_ONLY + "\n"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert 'dsn: "db.example.com:5432"' in result.output
+    assert path.read_text() == "keep me"

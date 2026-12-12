@@ -499,3 +499,19 @@ def test_the_key_folder_is_right_for_a_windows_path() -> None:
     ask_answers(asker)
 
     assert any("mkdir C:\\Users\\dba\\sopuli-file" in line for line in asker.said)
+
+
+@pytest.mark.parametrize(
+    ("character", "named"),
+    [("\x7f", "U+007F"), ("\u2028", "U+2028"), ("\u0085", "U+0085"), ("\t", "U+0009")],
+)
+def test_a_control_character_or_line_break_is_reasked(character: str, named: str) -> None:
+    # #1869: YAML reads U+2028, U+2029 and U+0085 as line breaks, so one in a
+    # comment ends it early; a control character is refused by the loader
+    # with a message that does not say which answer held it.
+    asker = ScriptedAsker(["postgresql", f"dev{character}alpha", *target(), False, False, False])
+
+    answers = ask_answers(asker)
+
+    assert answers.targets[0].name == "dev-alpha"
+    assert any(named in line for line in asker.said)

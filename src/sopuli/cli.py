@@ -6314,7 +6314,7 @@ def config_compose(options: GlobalOptions | None, path: Path, preview: bool) -> 
     explain each section. PATH must not exist: the command never overwrites
     a file. At the end it offers to run `doctor` with the new file, and exits
     with doctor's exit code if you accept. `--dry-run` prints the file and
-    writes nothing.
+    writes nothing, so PATH may then exist.
 
     The command needs a terminal. It is not a run: it has no JSON output and
     reads no configuration, so it refuses the global options written before
@@ -6339,9 +6339,10 @@ def config_compose(options: GlobalOptions | None, path: Path, preview: bool) -> 
     path = path.absolute()
     if not (is_a_terminal(sys.stdin) and is_a_terminal(sys.stdout)):
         raise click.UsageError("config compose asks questions, so it needs a terminal")
-    if path.exists():
-        raise click.UsageError(f"{path} exists, and config compose never overwrites a file")
-    if not path.parent.is_dir():
+    # A preview writes nothing, so where PATH is does not matter to it.
+    if not preview and path.exists():
+        raise click.UsageError(_compose_exists(path))
+    if not preview and not path.parent.is_dir():
         raise click.UsageError(f"{path.parent} is not a folder; make it first")
 
     try:
@@ -6359,8 +6360,18 @@ def config_compose(options: GlobalOptions | None, path: Path, preview: bool) -> 
         click.echo(text, nl=False)
         return
 
-    with create_owner_only(path) as handle:
-        handle.write(text.encode("utf-8"))
+    try:
+        handle = create_owner_only(path)
+    except FileExistsError as exc:
+        # Made by someone else while the questions were asked.
+        raise click.UsageError(_compose_exists(path)) from exc
+    try:
+        with handle:
+            handle.write(text.encode("utf-8"))
+    except OSError:
+        # A partial file would make the next run refuse PATH as existing.
+        path.unlink(missing_ok=True)
+        raise
     for line in compose_next_steps(answers, path):
         click.echo(line)
 
@@ -6373,6 +6384,10 @@ def config_compose(options: GlobalOptions | None, path: Path, preview: bool) -> 
     )
     if finished.returncode:
         raise SystemExit(finished.returncode)
+
+
+def _compose_exists(path: Path) -> str:
+    return f"{path} exists, and config compose never overwrites a file"
 
 
 class _ClickAsker:

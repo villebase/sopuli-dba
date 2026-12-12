@@ -335,6 +335,12 @@ def test_preview_says_nothing_about_sharing_across_environments() -> None:
         # Single quotes: bash and PowerShell both read them literally.
         ("acme dev admin", "sopuli keyring set 'acme dev admin'"),
         ("acme $dev", "sopuli keyring set 'acme $dev'"),
+        # The shell strips quotes, so click would still read `-acme` as an
+        # option: `--` ends the options instead.
+        ("-acme", "sopuli keyring set -- -acme"),
+        # A bare leading `@` is splatting in PowerShell.
+        ("@admin", "sopuli keyring set '@admin'"),
+        ("acme@dev", "sopuli keyring set acme@dev"),
     ],
 )
 def test_the_keyring_command_is_quoted_only_when_it_must_be(entry: str, shown: str) -> None:

@@ -503,7 +503,16 @@ def test_the_key_folder_is_right_for_a_windows_path() -> None:
 
 @pytest.mark.parametrize(
     ("character", "named"),
-    [("\x7f", "U+007F"), ("\u2028", "U+2028"), ("\u0085", "U+0085"), ("\t", "U+0009")],
+    [
+        ("\x7f", "U+007F"),
+        ("\u2028", "U+2028"),
+        ("\u0085", "U+0085"),
+        ("\t", "U+0009"),
+        # Format characters: a bidi override or a zero-width space makes the
+        # file show something other than what the loader reads.
+        ("\u202e", "U+202E"),
+        ("\u200b", "U+200B"),
+    ],
 )
 def test_a_control_character_or_line_break_is_reasked(character: str, named: str) -> None:
     # #1869: YAML reads U+2028, U+2029 and U+0085 as line breaks, so one in a

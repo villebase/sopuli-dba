@@ -124,8 +124,9 @@ class _PlainText:
             if bad is None:
                 return answer
             self._asker.say(
-                f"That answer holds U+{ord(bad):04X}, a control character or a line "
-                "break, which a config file cannot show. Type it again without it."
+                f"That answer holds U+{ord(bad):04X}, a control, format or line-break "
+                "character, which a config file cannot show as typed. Type it again "
+                "without it."
             )
 
     def choice(self, prompt: str, options: tuple[str, ...], *, default: str | None = None) -> str:
@@ -139,8 +140,10 @@ class _PlainText:
 
 
 #: Unicode categories refused in a typed answer: controls (U+0085 among
-#: them), and the line and paragraph separators.
-UNPRINTABLE = frozenset({"Cc", "Zl", "Zp"})
+#: them), the line and paragraph separators, and format characters, such as
+#: a bidi override or a zero-width space, which make the file show something
+#: other than what the loader reads.
+UNPRINTABLE = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
 def ask_answers(asker: Asker) -> Answers:

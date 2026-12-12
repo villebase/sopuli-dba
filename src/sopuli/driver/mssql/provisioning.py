@@ -108,6 +108,28 @@ FLAGS = (
     "FROM sys.sql_logins WHERE sid = ?"
 )
 
+#: Whether a SQL login's password is expired, by its SID, as the server
+#: evaluates it now: with ``CHECK_EXPIRATION`` on, against the maximum
+#: password age of the host's or the domain's policy.
+IS_EXPIRED = (
+    "SELECT CAST(LOGINPROPERTY(name, 'IsExpired') AS int) FROM sys.sql_logins WHERE sid = ?"
+)
+
+#: Ends the trial's transaction, also where its ``ALTER LOGIN`` failed.
+ROLLBACK = "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION"
+
+#: Why a login whose password the declared flags would expire is refused.
+EXPIRES_AT_ONCE = (
+    "turning CHECK_EXPIRATION on would expire its password at once: it is older than "
+    "the maximum password age of the server's Windows policy (UC-4 §7.5)"
+)
+
+#: What to do about it.
+EXPIRES_HINT = (
+    "rotate the login's password first, with creds rotate or account reset-password, "
+    "then run user apply again"
+)
+
 #: Whether the run-as login may create a login, and may see every login, as
 #: the server evaluates both.
 ALTER_ANY_LOGIN = "SELECT HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN')"
@@ -277,10 +299,41 @@ def _same_name(cursor: Cursor, account: str) -> list[tuple[str, bytes, bool]]:
     return [(_text(n), bytes(sid), bool(role)) for n, sid, role in cursor.fetchall()]
 
 
-def _login_sid(cursor: Cursor, account: str) -> bytes | None:
-    """The login's SID, where exactly one login matches."""
-    logins = [sid for _, sid, role in _same_name(cursor, account) if not role]
+def _login(cursor: Cursor, account: str) -> tuple[str, bytes] | None:
+    """The login's name as the server spells it, and its SID, where exactly
+    one login matches."""
+    logins = [(name, sid) for name, sid, role in _same_name(cursor, account) if not role]
     return logins[0] if len(logins) == 1 else None
+
+
+def expires_at_once(cursor: Cursor, login: str, sid: bytes, desired: Desired) -> bool:
+    """Whether setting ``desired``'s flags would expire the login's password
+    the moment they are set.
+
+    The server takes the maximum password age from the Windows policy, which
+    no catalog view shows, so the flags are tried instead: ``ALTER LOGIN``
+    in a transaction, a read of ``IsExpired``, and a rollback (#1814). The
+    server accepts ``ALTER LOGIN`` in a user transaction, and the rollback
+    restores the flags; that ``IsExpired`` reads 1 inside the transaction
+    for an aged password is ``20_password_age_probe.py``'s PA5, not run
+    yet. Without the
+    trial, a password older than that age is expired at once and the login
+    is refused, ``18487``, with no error at the ``ALTER LOGIN`` (PA3). The
+    trial needs ``ALTER ANY LOGIN``, as the step does, and a server audit
+    may record its ``ALTER LOGIN``, also on ``--dry-run``.
+
+    Only ``CHECK_EXPIRATION`` turned on can expire a password, so any other
+    change is not tried."""
+    if not desired.check_expiration:
+        return False
+    cursor.execute("BEGIN TRANSACTION")
+    try:
+        cursor.execute(alter_flags(login, check_policy=desired.check_policy, check_expiration=True))
+        cursor.execute(IS_EXPIRED, (sid,))
+        row = cursor.fetchone()
+    finally:
+        cursor.execute(ROLLBACK)
+    return bool(row and row[0])
 
 
 @dataclass(frozen=True)
@@ -352,9 +405,10 @@ def observe(cursor: Cursor, account: str, databases: Sequence[str]) -> Observed:
     or that the run-as login cannot enter is read as holding nothing, and
     its catalog is not read, which the server would refuse; :func:`missing`
     names it."""
-    sid = _login_sid(cursor, account)
-    if sid is None:
+    login = _login(cursor, account)
+    if login is None:
         return _observed(exists=False)
+    sid = login[1]
     flags = _flags(cursor, sid)
     users: set[str] = set()
     roles: list[RoleGrantState] = []
@@ -426,6 +480,7 @@ def missing(
     create: bool,
     tablespaces: Iterable[str] = (),
     flags: bool = False,
+    trial: bool = True,
 ) -> tuple[str, ...]:
     """What the server lacks for the run, one name each, in a fixed order.
 
@@ -434,12 +489,16 @@ def missing(
     ``create`` is whether the run creates the login, and ``flags`` whether
     the plan sets an existing login's policy flags: not where it found them
     as declared, ``MUST_CHANGE`` pending, or the vault's record holding them.
+    ``trial`` is whether the session may try the flags
+    (:func:`expires_at_once`): not in a session found read-only, which the
+    plan refuses anyway.
     """
     found: list[str] = []
     if create:
         found += _create_problems(cursor, account)
-    sid = None if create else _login_sid(cursor, account)
-    if not create and sid is None:
+    login = None if create else _login(cursor, account)
+    sid = None if login is None else login[1]
+    if not create and login is None:
         # The plan read the login. The catalog shows a login only to one with
         # a right on it, so either the run-as login lacks that right, or the
         # login was dropped since, or another login now matches it.
@@ -454,8 +513,8 @@ def missing(
             f"login {account}: the run-as login cannot see it; it needs ALTER ANY LOGIN "
             "or VIEW ANY DEFINITION",
         )
-    if flags and sid is not None:
-        found += _flags_problems(cursor, account, sid)
+    if flags and login is not None:
+        found += _flags_problems(cursor, account, login, desired if trial else None)
     listed: dict[str, Database] = {}
     for name in _listed(desired.databases):
         problem, database = _database_problem(cursor, name, sid=sid, account=account)
@@ -473,24 +532,37 @@ def missing(
     return tuple(found)
 
 
-def _flags_problems(cursor: Cursor, account: str, sid: bytes) -> list[str]:
+def _flags_problems(
+    cursor: Cursor, account: str, login: tuple[str, bytes], desired: Desired | None
+) -> list[str]:
     """What the run lacks for the plan's ``policy_flags`` step. It needs
     ALTER ANY LOGIN, and a ``MUST_CHANGE`` the session cannot read refuses
     it, since the server refuses a flag turned off while it is pending
-    (``15128``). A login that is no longer a SQL login is left to the step,
-    which refuses it."""
+    (``15128``). A login whose password the declared flags would expire at
+    once is refused (:func:`expires_at_once`), where ``desired`` is given.
+    A login that is no longer a SQL login is left to the step, which
+    refuses it."""
     cursor.execute(ALTER_ANY_LOGIN)
     row = cursor.fetchone()
     if not (row and row[0]):
         return [
             "the run-as login: no ALTER ANY LOGIN, which a login's policy flags need (UC-4 §7.5)"
         ]
+    name, sid = login
     flags = _flags(cursor, sid)
-    if flags is not None and flags.may_be_pending:
+    if flags is None:
+        return []
+    if flags.may_be_pending:
         return [
             f"login {account}: whether MUST_CHANGE is pending could not be read, so its "
             "policy flags cannot be set (UC-4 §7.5)"
         ]
+    if (
+        desired is not None
+        and not flags.check_expiration
+        and expires_at_once(cursor, name, sid, desired)
+    ):
+        return [f"login {account}: {EXPIRES_AT_ONCE}; {EXPIRES_HINT}"]
     return []
 
 
@@ -738,6 +810,8 @@ def _flags_step(cursor: Cursor, login: str, sid: bytes, desired: Desired | None)
             f"login {login}: MUST_CHANGE is pending, so its policy flags are kept",
             hint=MUST_CHANGE_KEPT,
         )
+    if not flags.check_expiration and expires_at_once(cursor, login, sid, desired):
+        raise ChangedSinceReadError(f"login {login}: {EXPIRES_AT_ONCE}", hint=EXPIRES_HINT)
     return Step(
         None,
         alter_flags(

@@ -874,6 +874,15 @@ memberships there, as the run-as login, never as the tool login
   ANY LOGIN`, and so does a login with `VIEW ANY DEFINITION`
   (`19_login_flags_probe.py`, FL1 to FL6, #1794, on the same three
   releases).
+- **Expiration turned on, on Windows.** A password older than the Windows
+  policy's maximum age is expired the moment `CHECK_EXPIRATION` is on, and
+  its login is refused, `18487`. So a plan that turns it on first tries the
+  `ALTER LOGIN` inside a transaction, reads `IsExpired`, and rolls it back,
+  with the same `ALTER ANY LOGIN`. The server accepts `ALTER LOGIN` inside a
+  user transaction, and the rollback restores the flag
+  (`20_password_age_probe.py`, PA3, on 17.0.1165.4 Express, #1814). That
+  `IsExpired` reads 1 inside the transaction for an aged password is the
+  probe's PA5, not run yet.
 - **The database user.** The run-as login needs a user in each database, and
   `ALTER ANY USER` there: `CREATE USER [acme_app] FOR LOGIN [acme_app]`.
   Without a user in the database, `USE` is refused, `916`; with a user and no

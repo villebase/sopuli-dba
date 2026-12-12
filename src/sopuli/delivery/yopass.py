@@ -35,6 +35,7 @@ imports it with both blocked.
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from collections.abc import Callable, Mapping
@@ -173,11 +174,43 @@ def ttl_seconds(ttl: str) -> int:
     return int(ttl[:-1]) * UNITS[ttl[-1]]
 
 
-def refusal(policy: ServerPolicy, *, ttl: str) -> str | None:
+#: A plain address: a scheme, ``//``, a host name or a bracketed IPv6
+#: address, an optional port, then a path, a query, a fragment or nothing.
+#: No user information, ``@``, ``\`` or whitespace.
+_PLAIN_ADDRESS = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://(?P<host>[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?(?:[/?#]|$)"
+)
+
+
+def url_host(url: str) -> str | None:
+    """The host of ``url``, in lower case, or ``None`` where ``url`` is not a
+    plain address.
+
+    ``urlsplit`` and a browser disagree on some addresses: a browser reads
+    ``\\`` as ``/`` in an ``https`` address, so it opens ``evil.example.net``
+    from ``https://evil.example.net\\@yopass.example.com/``, where
+    ``urlsplit`` finds ``yopass.example.com``. Only an address both read the
+    same way is given a host: no ``\\``, no ``@`` before the path, and no
+    whitespace or control character anywhere (#1852)."""
+    if "\\" in url or any(ord(c) <= 0x20 or c == "\x7f" for c in url):
+        return None
+    found = _PLAIN_ADDRESS.match(url)
+    return found["host"].lower() if found else None
+
+
+def refusal(
+    policy: ServerPolicy, *, ttl: str, base_url: str = "", public_host: str | None = None
+) -> str | None:
     """Why this server cannot take the delivery, or ``None`` if it can.
 
     Pure. Each answer names the server setting that refuses, so the operator
     knows what to ask the server's admin for.
+
+    A `PUBLIC_URL` is the address the link is built on, and the link carries
+    the key, so one whose host is neither ``base_url``'s nor ``public_host``
+    is refused: a misconfigured or compromised server would otherwise send
+    the key to a host the config never named (#1852). Hosts compare without
+    ASCII case.
     """
     if policy.read_only:
         return "the server reports READ_ONLY, so it creates no secrets"
@@ -195,6 +228,22 @@ def refusal(policy: ServerPolicy, *, ttl: str) -> str | None:
             return (
                 f"the server's PUBLIC_URL uses {scheme}, and the person's browser would load "
                 f"the page that reads the key from it"
+            )
+        host = url_host(policy.public_url)
+        if host is None:
+            return (
+                "the server's PUBLIC_URL is not a plain address, scheme://host[:port] and a "
+                "path, so the host a browser would open from it cannot be told; the link it "
+                "builds carries the key"
+            )
+        allowed = {url_host(base_url)}
+        if public_host is not None:
+            allowed.add(public_host.lower())
+        if host not in allowed:
+            return (
+                f"the server's PUBLIC_URL names the host {host or '(none)'}, which is not "
+                f"`base_url`'s, and the link it builds carries the key. If that host is the "
+                f"server's public name, write it as `delivery.one_time_link.public_host`"
             )
     return None
 
@@ -233,6 +282,8 @@ class Yopass:
     base_url: str
     ttl: str
     split_key: bool = False
+    #: `delivery.one_time_link.public_host`: see :func:`refusal`.
+    public_host: str | None = None
     client_factory: ClientFactory = _client
     _policy: ServerPolicy | None = field(default=None, init=False, repr=False)
 
@@ -308,7 +359,9 @@ class Yopass:
                     hint="check that `delivery.one_time_link.base_url` is the Yopass server",
                 )
             policy = ServerPolicy.from_config(body)
-            reason = refusal(policy, ttl=self.ttl)
+            reason = refusal(
+                policy, ttl=self.ttl, base_url=self.base_url, public_host=self.public_host
+            )
             if reason is not None:
                 raise YopassRefusedError(
                     f"`delivery.method: {METHOD}` cannot use the Yopass server at "

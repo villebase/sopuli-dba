@@ -4443,7 +4443,10 @@ def _delivery_backends(
 
         settings = delivery.one_time_link
         link = yopass.Yopass(
-            base_url=settings.base_url, ttl=settings.ttl, split_key=settings.split_key
+            base_url=settings.base_url,
+            ttl=settings.ttl,
+            split_key=settings.split_key,
+            public_host=settings.public_host,
         )
         link.preflight(account=account, target=reached[0].name if reached else "")
         if run.dry_run:

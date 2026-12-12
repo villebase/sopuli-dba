@@ -168,6 +168,57 @@ def test_the_public_url_is_the_link_base_when_the_server_reports_one() -> None:
     assert link_base(ServerPolicy.from_config(DEFAULT_CONFIG), base_url=BASE) == BASE
 
 
+def _public(url: str) -> ServerPolicy:
+    return ServerPolicy.from_config({**DEFAULT_CONFIG, "PUBLIC_URL": url})
+
+
+def test_a_public_url_on_another_host_is_refused() -> None:
+    """The link carries the key, so a server that names a host the config
+    never named does not get it (#1852)."""
+    message = refusal(_public("https://read.example.com/"), ttl="1h", base_url=BASE)
+    assert message is not None
+    assert "read.example.com" in message
+    assert "public_host" in message
+
+
+@pytest.mark.parametrize(
+    ("url", "public_host"),
+    [
+        ("https://yopass.example.com/", None),
+        ("https://YOPASS.example.com:8443/", None),
+        ("https://read.example.com/", "read.example.com"),
+        ("https://Read.Example.com/", "read.example.com"),
+    ],
+    ids=["base-url-host", "case-and-port", "public-host", "public-host-case"],
+)
+def test_a_public_url_on_a_named_host_passes(url: str, public_host: str | None) -> None:
+    assert refusal(_public(url), ttl="1h", base_url=BASE, public_host=public_host) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example.net\\@yopass.example.com/",
+        "https://evil.example.net@yopass.example.com/",
+        "https://user:pw@yopass.example.com/",
+        "https://[yopass.example.com/",
+        "https://yopass.example.com\t/",
+        "https://yopass.example .com/",
+    ],
+    ids=["backslash-at", "userinfo-evil", "userinfo", "unmatched-bracket", "tab", "space"],
+)
+def test_a_public_url_that_is_not_a_plain_address_is_refused(url: str) -> None:
+    """A browser and urlsplit read these differently, or not at all, so the
+    host the link would open cannot be told (#1852 review)."""
+    message = refusal(_public(url), ttl="1h", base_url=BASE, public_host="read.example.com")
+    assert message is not None
+    assert "PUBLIC_URL" in message
+
+
+def test_no_public_url_needs_no_host() -> None:
+    assert refusal(ServerPolicy.from_config(DEFAULT_CONFIG), ttl="1h", base_url=BASE) is None
+
+
 @pytest.mark.parametrize(
     ("config", "split_key", "expected"),
     [

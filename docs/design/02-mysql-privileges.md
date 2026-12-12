@@ -532,7 +532,9 @@ account reads. It agrees with the hash the server computes for the same
 password, salt and rounds, and a password set this way logs in
 (`02_client_hash_probe.py`, CH1, CH2 and CH5). The stored hash writes the
 rounds in thousands, so a server whose rounds are not a multiple of 1,000 is
-refused before anything is sent.
+refused before anything is sent. So is a server set above 100,000 rounds: the
+server takes up to 4,095,000, and the client computes each hash, which took
+0.25 s at 100,000 and 1.7 s at 1,000,000 on a laptop (#1852).
 
 The account is named as `mysql.user` spells it, each part between backquotes:
 `ALTER USER` takes no bind parameters. A backquoted name escapes only a doubled

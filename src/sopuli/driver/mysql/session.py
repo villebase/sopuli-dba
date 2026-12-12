@@ -659,6 +659,17 @@ class MysqlSession(StatementRunning, ClosesConnection):
                     "know what the server would store; set the variable to a multiple of 1000"
                 ),
             )
+        if rounds > password_module.MAX_DIGEST_ROUNDS:
+            raise DriverError(
+                f"caching_sha2_password_digest_rounds is {rounds} on target "
+                f'"{self.target.name}", above the {password_module.MAX_DIGEST_ROUNDS} '
+                "the tool hashes",
+                hint=(
+                    "the tool computes each hash on the client, and its time grows with "
+                    "the rounds, to seconds of CPU a password near the server's maximum; set "
+                    f"the variable to {password_module.MAX_DIGEST_ROUNDS} or fewer (#1852)"
+                ),
+            )
         return password_module.caching_sha2_hash(secret, rounds)
 
     def suspend_account(self, account: str) -> AccountChange:

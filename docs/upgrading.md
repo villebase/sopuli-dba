@@ -41,8 +41,8 @@ If that role is the one you mean, write it in the config with that spelling.
   server sits behind a proxy with a public name, write that host as
   `delivery.one_time_link.public_host`.
 - **MySQL:** a server whose `caching_sha2_password_digest_rounds` is above
-  100,000 is refused when a password is set. Lower the variable, or ask for a
-  higher bound.
+  100,000 is refused at plan time, exit 5, by a command that sets a
+  password. Lower the variable, or ask for a higher bound.
 - **SQL Server seen reset:** a policy whose `allow:` set holds a character
   that looks like `'`, such as `’`, is refused, as `'` already was. Remove it
   from the set.

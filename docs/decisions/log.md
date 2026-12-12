@@ -7496,3 +7496,24 @@ the register.
   the case #1850 refuses.
 - **Rejected:** keeping `upper()` on the read paths and documenting the
   difference (option B).
+
+## #1861
+
+- **Decided:** 2026-12-12, #1861
+- **Question:** #1852 refused a MySQL server whose
+  `caching_sha2_password_digest_rounds` is above 100,000, but only when the
+  driver built the hash, after earlier targets in the run may have changed.
+  Should the refusal move to plan time, or be accepted as a fourth exception
+  to invariant 4?
+- **Decision:** The maintainer's, as recommended (option A). The MySQL
+  session reports `password_value` where the rounds, read with the scope,
+  are a multiple of 1,000 and at most 100,000. `creds apply`, `creds
+  rotate`, `account reset-password`, and `user apply` for an account it
+  would create, refuse a MySQL target without it at plan time, exit 5, as
+  they refuse a MariaDB one (#1310). `creds finish-rollover` checks
+  `password_value` only where its close sends a password, which on MySQL it
+  does not. The driver's refusal before it sends stays.
+- **Why:** the session already read the rounds with its scope, so the check
+  costs no query, and it keeps invariant 4 without an exception.
+- **Rejected:** keeping the refusal at hash time and recording it as an
+  exception to invariant 4 (option B).

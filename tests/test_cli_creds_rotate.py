@@ -55,6 +55,7 @@ from sopuli.driver.protocol import (
     FAIL,
     PASS,
     PASSWORD_ROLLOVER,
+    PASSWORD_VALUE,
     UNAVAILABLE,
     ChangeResult,
     Credential,
@@ -2106,7 +2107,7 @@ def test_finish_rollover_closes_only_a_window_the_rotation_opened(
     harness = estate(
         documents={"apps/acme/mysql-alpha": {"DB_CREDENTIALS": {"acme_web_user": LIVE}}},
         users={"ACME_WEB_USER@%": user("acme_web_user@%")},
-        capabilities=frozenset({PASSWORD_ROLLOVER}),
+        capabilities=frozenset({PASSWORD_ROLLOVER, PASSWORD_VALUE}),
     )
     result = run(runner, write_config(MYSQL_CONFIG), *strategy, "--finish-rollover")
 

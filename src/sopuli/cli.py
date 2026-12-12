@@ -246,6 +246,7 @@ from sopuli.driver.grants import PrivilegeSurvey, PrivilegeViewState
 from sopuli.driver.mariadb.admin import RUN_AS_GRANT_HINT as MARIADB_RUN_AS_GRANT_HINT
 from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
 from sopuli.driver.mysql.admin import RUN_AS_GRANT_HINT as MYSQL_RUN_AS_GRANT_HINT
+from sopuli.driver.mysql.password import VALUE_HINT as MYSQL_VALUE_HINT
 from sopuli.driver.mysql_family.errors import COLUMN_ACCESS_DENIED, TABLE_ACCESS_DENIED
 from sopuli.driver.oracle.wallet import survey as wallet_survey
 from sopuli.driver.protocol import (
@@ -14181,8 +14182,10 @@ def _require_encryption(
 
 
 #: The products whose driver reports whether the server takes the password
-#: value it computes (:data:`~sopuli.driver.protocol.PASSWORD_VALUE`, #1310).
-PASSWORD_VALUE_TYPES = frozenset({MARIADB})
+#: value it computes (:data:`~sopuli.driver.protocol.PASSWORD_VALUE`): MariaDB
+#: where no validation plugin refuses it (#1310), and MySQL where the tool
+#: hashes with the server's rounds (#1861).
+PASSWORD_VALUE_TYPES = frozenset({MARIADB, MYSQL})
 
 #: The products whose session asks the server, before a change, which version
 #: of the password value it takes (``hash_version``, #1564).
@@ -14301,27 +14304,34 @@ def _require_password_value(
     config: Config,
     *,
     scopes: dict[str, Scope | None],
+    types: frozenset[str] | None = None,
 ) -> None:
-    """Refuse, at plan time, a MariaDB target whose password validation plugin
-    refuses every value the driver sends (#1310).
+    """Refuse, at plan time, a target that would refuse every password value
+    the driver sends, or one the driver does not compute: a MariaDB target
+    whose password validation plugin refuses it (#1310), and a MySQL target
+    whose ``caching_sha2_password_digest_rounds`` the tool does not hash with
+    (#1861).
 
     Invariant 4: while a plugin such as ``simple_password_check`` is active and
-    ``strict_password_validation`` is on, the server answers every change with
-    a plain ``1396`` (``12_password_check_probe.py``). Exit 5, naming
-    ``password_value``, the target and the setting, before any password is
-    drawn; the driver's own refusal, when it sends, names the plugins. One
-    connection per MariaDB target, shared through ``scopes``, and none for
-    another product. A target whose scope this cannot read is left
-    to the run, and the driver asks again before it sends.
+    ``strict_password_validation`` is on, MariaDB answers every change with
+    a plain ``1396`` (``12_password_check_probe.py``). On MySQL the driver
+    would refuse the target only when it builds the hash, after earlier
+    targets may have changed. Exit 5, naming ``password_value``, the target
+    and the setting, before any password is drawn; the driver's own refusal,
+    when it sends, names the plugins or the rounds. One connection per target
+    of ``types``, :data:`PASSWORD_VALUE_TYPES` unless given, shared through
+    ``scopes``, and none for another product. A
+    target whose scope this cannot read is left to the run, and the driver
+    asks again before it sends.
     """
+    checked = PASSWORD_VALUE_TYPES if types is None else types
     for expanded in targets:
-        if expanded.target.type not in PASSWORD_VALUE_TYPES:
+        if expanded.target.type not in checked:
             continue
         scope = _plan_scope(expanded, run, config, scopes)
         if scope is not None:
-            require_capability(
-                scope, PASSWORD_VALUE, target=expanded.name, hint=password_value_hint()
-            )
+            hint = MYSQL_VALUE_HINT if expanded.target.type == MYSQL else password_value_hint()
+            require_capability(scope, PASSWORD_VALUE, target=expanded.name, hint=hint)
 
 
 def _require_seen_expiry(
@@ -16515,7 +16525,9 @@ def creds_finish_rollover(
     documents = _read_documents(keys, stores, run=run)
     # MariaDB ends a window by sending the current value, which a password
     # validation plugin refuses (#1310): said before the question.
-    _require_password_value(_targets_of(config, bindings), run, config, scopes={})
+    _require_password_value(
+        _targets_of(config, bindings), run, config, scopes={}, types=CLOSE_SETS_PASSWORD_TYPES
+    )
     if demand is not None:
         _ask_environments(plan, run, demand, action=action, noun="window")
         # Read again after the answer, as `creds generate` does: it can take

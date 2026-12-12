@@ -140,7 +140,13 @@ are undeclared. Then:
   setting that differs from the rule; a declared account missing from a target
   it is declared for. A missing account is named as the config spells it, and
   in upper case on Oracle, which keeps an unquoted name that way
-  ([#1465](https://github.com/villebase/sopuli-dba/issues/1465));
+  ([#1465](https://github.com/villebase/sopuli-dba/issues/1465)). On
+  PostgreSQL, where a role name is case-sensitive, a declared name matches
+  the role spelled as the config spells it, or as an unquoted name folds,
+  `A` to `Z` in lower case, as the verbs take it. A role spelled another
+  way, such as a quoted `"ACME_APP"` for a declared `acme_app`, is listed as
+  undeclared, and the declared name as missing. A rule's `*` pattern
+  matches a role the same way ([#1855](../decisions/log.md#1855));
 - **then the accounts not checked, with no rule, and undeclared.** An
   undeclared account is information and never sets exit 3;
 - **then a count of the accounts that passed everything.** `--all` lists them.

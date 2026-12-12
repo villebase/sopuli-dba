@@ -70,6 +70,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol, TypeVar, runtime_checkable
@@ -150,6 +151,7 @@ from sopuli.config.products import (
     account_matcher,
     fold_mysql_host,
     mysql_account,
+    postgres_role_key,
     product_name,
     quoted_or_padded,
     tls_setting,
@@ -160,7 +162,14 @@ from sopuli.config.secret_refs import SecretRef
 from sopuli.config.selection import LeftOut, narrow, narrow_to_pairs
 from sopuli.config.selection import select as select_targets
 from sopuli.config.sharing import native_layouts, pinned_versions, unsure_layouts
-from sopuli.config.targets import MARIADB, MSSQL, MSSQL_STRICT, MYSQL, USER_AT_HOST_TYPES
+from sopuli.config.targets import (
+    MARIADB,
+    MSSQL,
+    MSSQL_STRICT,
+    MYSQL,
+    POSTGRESQL,
+    USER_AT_HOST_TYPES,
+)
 from sopuli.config.vault_env import ADDR_FLAG, DEFAULT_STORE_VARIABLE
 from sopuli.constraints import AccountConstraints, Constraints, reuse_restricted
 from sopuli.delivery import DeliveryBackend, Handover, Receipt
@@ -4887,7 +4896,11 @@ def _declared_names(
     carrying the profile are one person, and must be one row. A listing that
     shows one account twice is worse than one that omits it: it misreports the
     size of the whitelist an operator is reviewing. On MySQL ``jdoe@%`` and
-    ``JDOE@%`` are two accounts, and two rows (#1225).
+    ``JDOE@%`` are two accounts, and two rows (#1225). On PostgreSQL a role
+    name is case-sensitive, so ``acme_dev_alice`` enumerated and a predicate's
+    quoted ``"ACME_DEV_ALICE"`` are two roles, and two rows; ``ACME_DEV_ALICE``
+    enumerated and a predicate's ``acme_dev_alice`` are one, as the verbs take
+    them (:func:`~sopuli.config.products.postgres_role_key`, #1855).
 
     First occurrence wins, so file order leads and predicates fill in behind it,
     which keeps a reviewer's listing aligned with the file they are reading it
@@ -4896,10 +4909,18 @@ def _declared_names(
     ``--account`` filters here, after resolution, by the same comparison. UC-2
     2's rule for the flag: it narrows the resolved set and never extends it.
     """
-    key = account_key(target.target.type)
+    resolved = [
+        (rule, _resolve_rule(session, rule, target))
+        for rule in account_list.rules_on(config, target.name)
+    ]
+    key: Callable[[str], object] = account_key(target.target.type)
+    if target.target.type == POSTGRESQL:
+        # A predicate's names are the server's spelling.
+        roles = {name for rule, names in resolved if not rule.accounts for name in names}
+        key = partial(postgres_role_key, roles=roles)
     seen: dict[object, tuple[str, PersonalAccountRule]] = {}
-    for rule in account_list.rules_on(config, target.name):
-        for name in _resolve_rule(session, rule, target):
+    for rule, names in resolved:
+        for name in names:
             seen.setdefault(key(name), (name, rule))
 
     named = list(seen.values())

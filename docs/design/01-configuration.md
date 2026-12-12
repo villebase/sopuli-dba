@@ -4402,7 +4402,10 @@ applications. The file then grows by hand, from its comments and `examples/`.
 
 1. The product, once. Every target in the file is that product.
 2. Each target: name, `environment`, `dsn`, and the `admin:` login, as a user
-   name and a source: `env`, `prompt`, `keyring`, or on Oracle `external`. On
+   name and a source: `env`, `prompt`, `keyring`, or on Oracle `external`. For
+   `env` it asks for the variable, `SOPULI_DB_ADMIN_PASSWORD` unless the DBA
+   names another, so targets whose admins have different passwords can be
+   reached in one run. A `sql run` login may not reuse an admin's variable. On
    Oracle it also asks for the `oracle:` scope and container, which are
    assertions (§3a), so it asks for them and never reads them from the server.
 3. Whether to manage application passwords, and whether to set up `sql run`.
@@ -4425,11 +4428,14 @@ preview names the targets that share one:
 
 | Store | Oracle, PostgreSQL, SQL Server | MySQL, MariaDB |
 |---|---|---|
-| HashiCorp, `file` | `<store>:<app>/{env}/db#{account}` | `<store>:<app>/{env}/{host}#{user}` |
-| OCI | `<store>:<app>-{env}-db#{account}` | `<store>:<app>-{env}-{host}#{user}` |
+| HashiCorp, `file` | `<store>:<app>/{env}/db#passwords/{account}` | `<store>:<app>/{env}/{host}#passwords/{user}` |
+| OCI | `<store>:<app>-{env}-db#passwords/{account}` | `<store>:<app>-{env}-{host}#passwords/{user}` |
 
-An OCI secret is one name with no `/` (§7), so the parts are joined with `-`
-there. On MySQL and MariaDB `{host}` keeps one user's accounts at different
+An application's accounts share one document, each under a pointer of its own,
+`passwords/{account}`: a bare `#{account}` would put every account's `pending`
+at the document root, which the stage collision rule (§7) refuses. An OCI
+secret is one name with no `/` (§7), so the parts of its name are joined with
+`-` there. On MySQL and MariaDB `{host}` keeps one user's accounts at different
 hosts apart.
 
 **How it checks.** Each answer is checked as it is given, by this loader's

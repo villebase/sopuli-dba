@@ -26,6 +26,7 @@ TARGETS_ONLY = "\n".join(
         "db.example.com:5432",  # dsn
         "env",  # admin password source
         "sopuli_svc",  # admin user
+        "",  # admin password variable: the default
         "n",  # another target?
         "n",  # application passwords?
         "n",  # sql run?

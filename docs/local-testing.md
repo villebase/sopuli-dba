@@ -341,6 +341,7 @@ Environment (`prod` marks production) [dev]:
 Connection (host:port, such as db.example.com:5432): 127.0.0.1:5432
 Where the admin login's password comes from (env, prompt, keyring) [env]:
 The admin login's user name: sopuli_admin
+Environment variable that holds its password [SOPULI_DB_ADMIN_PASSWORD]:
 Add another target? [y/N]:
 Manage application passwords? [Y/n]:
 Run statements with `sopuli sql run`? [y/N]:
@@ -354,21 +355,22 @@ How the tool logs in to the vault (token, oidc) [token]:
 Application name, such as acme: acme
 Its accounts, separated by commas: acme_app_user
 Each password would live here:
-  pg-dev, acme_app_user: vault-dev:acme/dev/db#acme_app_user
-Use vault-dev:acme/{env}/db#{account}? [Y/n]:
+  pg-dev, acme_app_user: vault-dev:acme/dev/db#passwords/acme_app_user
+Use vault-dev:acme/{env}/db#passwords/{account}? [Y/n]:
 Add another application? [y/N]:
-Wrote C:\source\sopuli-dba.work1\try\sopuli.yaml.
+Wrote ...\sopuli.yaml.
 
 Before the first run:
   set SOPULI_DB_ADMIN_PASSWORD to the password of pg-dev's admin login
 
 Check the file:
-  sopuli --config C:\source\sopuli-dba.work1\try\sopuli.yaml config validate
+  sopuli --config ...\sopuli.yaml config validate
 See whether every target can be reached:
-  sopuli --config C:\source\sopuli-dba.work1\try\sopuli.yaml doctor
+  sopuli --config ...\sopuli.yaml doctor
 Run doctor with the new file now? [Y/n]: n
 ```
 
+The `...` stands for the folder you ran it in: compose prints the full path.
 The file explains each section in comments. Compose leaves TLS at the default,
 `sslmode: verify-full`, and the stack's PostgreSQL has no TLS, so `doctor`
 reports `server does not support SSL, but SSL was required`. Add

@@ -150,7 +150,7 @@ def _ask_target(asker: Asker, product: str, *, used: set[str]) -> TargetAnswer:
         # (#1865). Neither Easy Connect nor a TNS alias holds an `@`, so
         # compose refuses one, and never repeats what was typed.
         asker.say(ORACLE_DSN_WITH_LOGIN)
-    admin = _ask_credential(asker, product, who="admin login", run_as=False)
+    admin = _ask_credential(asker, product, who="admin login", taken=None)
     scope: str | None = None
     container: str | None = None
     if product == "oracle":
@@ -163,7 +163,16 @@ def _ask_target(asker: Asker, product: str, *, used: set[str]) -> TargetAnswer:
     return TargetAnswer(name, environment, dsn, admin, scope, container)
 
 
-def _ask_credential(asker: Asker, product: str, *, who: str, run_as: bool) -> Credential:
+def _ask_credential(
+    asker: Asker, product: str, *, who: str, taken: frozenset[str] | None
+) -> Credential:
+    """A login's user name and where its password comes from.
+
+    ``taken`` is ``None`` for an admin login, whose variable defaults to
+    SOPULI_DB_ADMIN_PASSWORD and may be shared with other admins. For the
+    `sql run` login it holds the variables the admins use, which it may not
+    reuse.
+    """
     methods = ("env", "prompt", "keyring", *((EXTERNAL,) if product == "oracle" else ()))
     method = asker.choice(f"Where the {who}'s password comes from", methods, default="env")
     if method == EXTERNAL:
@@ -171,21 +180,31 @@ def _ask_credential(asker: Asker, product: str, *, who: str, run_as: bool) -> Cr
     username = asker.text(f"The {who}'s user name")
     if method == "keyring":
         return Credential(method, username, entry=asker.text("Keyring entry name"))
-    if method == "env" and run_as:
-        return Credential(method, username, password_env=_ask_run_as_env(asker))
-    return Credential(method, username)
+    if method != "env":
+        return Credential(method, username)
+    if taken is None:
+        # Each admin names its variable, so targets whose admins have
+        # different passwords can be reached in one run. The default is
+        # written as no `password_env`, which the loader reads as it.
+        variable = asker.text(
+            "Environment variable that holds its password", default=ADMIN_PASSWORD_ENV
+        )
+        return Credential(
+            method, username, password_env=None if variable == ADMIN_PASSWORD_ENV else variable
+        )
+    return Credential(method, username, password_env=_ask_run_as_env(asker, taken))
 
 
-def _ask_run_as_env(asker: Asker) -> str:
+def _ask_run_as_env(asker: Asker, taken: frozenset[str]) -> str:
     while True:
         name = asker.text(
             "Environment variable that holds its password", default=RUN_AS_PASSWORD_ENV
         )
-        if name != ADMIN_PASSWORD_ENV:
+        if name not in taken:
             return name
         asker.say(
-            f"{ADMIN_PASSWORD_ENV} holds the admin login's password. A statement would "
-            "run as one account with another's password. Name another variable."
+            f"{name} holds an admin login's password. A statement would run as one "
+            "account with another's password. Name another variable."
         )
 
 
@@ -361,7 +380,12 @@ def _with_application(answers: Answers, application: ApplicationAnswer) -> Answe
 
 def _ask_run_as(asker: Asker, answers: Answers) -> Credential:
     while True:
-        credential = _ask_credential(asker, answers.product, who="`sql run` login", run_as=True)
+        taken = frozenset(
+            target.admin.password_env or ADMIN_PASSWORD_ENV
+            for target in answers.targets
+            if target.admin.method == "env"
+        ) | {ADMIN_PASSWORD_ENV}
+        credential = _ask_credential(asker, answers.product, who="`sql run` login", taken=taken)
         try:
             validate_text(render(replace(answers, run_as=credential)))
         except ConfigError as error:

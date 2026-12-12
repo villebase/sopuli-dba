@@ -8,11 +8,12 @@ was asked, what was said, and the answers that came out.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import PurePosixPath
 
 import pytest
 
 from sopuli.compose_flow import ask_answers
-from sopuli.config.compose import FileStore, HashicorpStore, OciStore
+from sopuli.config.compose import FileStore, HashicorpStore, OciStore, next_steps
 
 
 class ScriptedAsker:
@@ -52,12 +53,13 @@ Script = list[str | bool]
 def target(
     name: str = "dev-alpha", environment: str = "dev", dsn: str = "db.example.com:5432"
 ) -> Script:
-    """A PostgreSQL target's answers, with `env` for the admin password."""
-    return [name, environment, dsn, "env", "sopuli_svc"]
+    """A PostgreSQL target's answers, with `env` and its default variable for
+    the admin password."""
+    return [name, environment, dsn, "env", "sopuli_svc", ""]
 
 
 def oracle_target(name: str = "dev-alpha", environment: str = "dev") -> Script:
-    return [name, environment, "db.example.com:1521/ALPHA", "env", "sopuli_svc", "none"]
+    return [name, environment, "db.example.com:1521/ALPHA", "env", "sopuli_svc", "", "none"]
 
 
 HASHICORP: Script = [
@@ -96,8 +98,8 @@ def test_application_with_a_hashicorp_store() -> None:
     answers = ask_answers(asker)
 
     assert isinstance(answers.store, HashicorpStore)
-    assert answers.applications[0].secret_template == "vault-main:acme/{env}/db#{account}"
-    assert any("vault-main:acme/dev/db#acme_app_user" in line for line in asker.said)
+    assert answers.applications[0].secret_template == "vault-main:acme/{env}/db#passwords/{account}"
+    assert any("vault-main:acme/dev/db#passwords/acme_app_user" in line for line in asker.said)
 
 
 def test_oci_store_has_its_own_template() -> None:
@@ -119,7 +121,7 @@ def test_oci_store_has_its_own_template() -> None:
 
     assert isinstance(answers.store, OciStore)
     assert answers.store.region is None
-    assert answers.applications[0].secret_template == "vault-oci:acme-{env}-db#{account}"
+    assert answers.applications[0].secret_template == "vault-oci:acme-{env}-db#passwords/{account}"
 
 
 def test_a_typed_template_is_checked() -> None:
@@ -298,7 +300,7 @@ def test_an_account_typed_twice_is_reasked() -> None:
 
 def test_a_mysql_account_without_a_host_is_reasked() -> None:
     # Review Focus 3.
-    mysql_target: Script = ["dev-alpha", "dev", "db.example.com:3306", "env", "sopuli_svc"]
+    mysql_target: Script = ["dev-alpha", "dev", "db.example.com:3306", "env", "sopuli_svc", ""]
     asker = ScriptedAsker(
         [
             "mysql", *mysql_target, False, True, False, *HASHICORP,
@@ -309,14 +311,16 @@ def test_a_mysql_account_without_a_host_is_reasked() -> None:
     answers = ask_answers(asker)
 
     assert answers.applications[0].accounts == ("acme_app_user@%",)
-    assert answers.applications[0].secret_template == "vault-main:acme/{env}/{host}#{user}"
+    assert (
+        answers.applications[0].secret_template == "vault-main:acme/{env}/{host}#passwords/{user}"
+    )
     assert any("acme_app@%" in line for line in asker.said)
 
 
 def test_oracle_asks_scope_and_container() -> None:
     asker = ScriptedAsker(
         [
-            "oracle", "dev-alpha", "dev", "db.example.com:1521/ALPHA", "env", "sopuli_svc",
+            "oracle", "dev-alpha", "dev", "db.example.com:1521/ALPHA", "env", "sopuli_svc", "",
             "pdb", "ALPHA", False, False, False,
         ]
     )  # fmt: skip
@@ -358,6 +362,45 @@ def test_run_as_env_refuses_the_admin_variable() -> None:
     assert answers.run_as is not None
     assert answers.run_as.password_env == "SOPULI_RUN_AS_PASSWORD"
     assert any("SOPULI_DB_ADMIN_PASSWORD" in line for line in asker.said)
+
+
+def test_each_admin_login_names_its_own_variable() -> None:
+    # From the review of #1868: two targets whose admins have different
+    # passwords cannot share one variable, or one of them cannot log in.
+    asker = ScriptedAsker(
+        [
+            "postgresql",
+            "dev-alpha", "dev", "db.example.com:5432", "env", "sopuli_svc", "", True,
+            "prod-alpha", "prod", "db.example.com:5433", "env", "sopuli_svc",
+            "SOPULI_PROD_ADMIN_PASSWORD", False,
+            False, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.targets[0].admin.password_env is None
+    assert answers.targets[1].admin.password_env == "SOPULI_PROD_ADMIN_PASSWORD"
+    steps = "\n".join(next_steps(answers, PurePosixPath("/x/sopuli.yaml")))
+    assert "SOPULI_DB_ADMIN_PASSWORD to the password of dev-alpha's admin login" in steps
+    assert "SOPULI_PROD_ADMIN_PASSWORD to the password of prod-alpha's admin login" in steps
+
+
+def test_run_as_env_refuses_a_variable_an_admin_names() -> None:
+    asker = ScriptedAsker(
+        [
+            "postgresql",
+            "dev-alpha", "dev", "db.example.com:5432", "env", "sopuli_svc", "SOPULI_DEV_ADMIN",
+            False, False, True,
+            "env", "dba_alpha", "SOPULI_DEV_ADMIN", "",
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.run_as is not None
+    assert answers.run_as.password_env == "SOPULI_RUN_AS_PASSWORD"
+    assert any("SOPULI_DEV_ADMIN" in line for line in asker.said)
 
 
 def test_oracle_target_lines_are_complete() -> None:
@@ -431,7 +474,7 @@ def test_an_oracle_dsn_with_a_login_is_reasked_and_not_echoed() -> None:
         [
             "oracle",
             "dev-alpha", "dev", "scott/hunter2@db.example.com:1521/ALPHA",
-            "db.example.com:1521/ALPHA", "env", "sopuli_svc", "none",
+            "db.example.com:1521/ALPHA", "env", "sopuli_svc", "", "none",
             False, False, False,
         ]
     )  # fmt: skip

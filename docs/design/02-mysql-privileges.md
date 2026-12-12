@@ -684,6 +684,11 @@ account.
   `APPLICABLE_ROLES` (`13_statement_run_probe.py`, #1714). For a write it reads
   `INFORMATION_SCHEMA.TABLES` and `ENGINES`, which list the tables it has a
   privilege on, to refuse a write to one without transactions (UC-3 §4).
+- **The account a `sql run --write` connects as holds no write on the
+  `mysql` schema.** `sql run` refuses DDL, but an `UPDATE` of `mysql.user`
+  is an ordinary write, and it changes an account
+  ([#1851](../decisions/log.md#1851)). So it holds no `INSERT`, `UPDATE` or
+  `DELETE` on `mysql.*` or on `*.*`, and no `CREATE USER` or `GRANT OPTION`.
 
 ## 9. UC-4 adds no grant to the tool account
 

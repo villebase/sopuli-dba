@@ -626,8 +626,17 @@ these, and a read where every target is one exits `5`.
 
 ## 6. Invariants, read for UC-3
 
-**Invariant 5: the config is the whitelist for changes.** UC-3 changes data,
-never accounts: DDL is refused, so a write cannot change an account. For UC-3,
+**Invariant 5: the config is the whitelist for changes.** UC-3 is for data,
+not accounts, and DDL is refused. A write is still bounded only by the run-as
+account's grants, and a write can change an account where those grants allow
+it: on MySQL and MariaDB an `UPDATE` of `mysql.global_priv`, on PostgreSQL a
+superuser's `UPDATE` of `pg_authid`, on SQL Server an `INSERT … EXEC` whose
+`EXEC` grants, and on Oracle a function with an autonomous transaction that
+runs DDL. Refusing such writes by name would leave the others, so the tool
+does not try. The control is the run-as login's grants: give the login a
+`sql run --write` connects as no right to change accounts, as each product's
+`02-*-privileges.md` lists them ([#1851](../decisions/log.md#1851)). The tool
+does not check those grants. For UC-3,
 the config is the whitelist of the targets it may connect to, not of the rows it
 may touch. Selectors filter the declared targets and cannot extend them.
 

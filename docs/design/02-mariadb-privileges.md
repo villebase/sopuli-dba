@@ -744,3 +744,10 @@ account.
 - An account's own `SHOW GRANTS` holds its stored password value. `sql run`
   refuses `SHOW`, so a statement cannot print it that way; a `SELECT` on
   `mysql.global_priv` can, where the run-as account may read it.
+- **The account a `sql run --write` connects as holds no write on the
+  `mysql` schema.** `sql run` refuses DDL, but an `UPDATE` of
+  `mysql.global_priv` is an ordinary write, and it changes an account
+  ([#1851](../decisions/log.md#1851)). So it holds no `INSERT`, `UPDATE` or
+  `DELETE` on `mysql.*` or on `*.*`, and no `CREATE USER` or `GRANT OPTION`.
+  `user apply`'s run-as account needs `UPDATE` on the `mysql` schema to set
+  a default role (UC-4 §7.4), so it is not the account for `sql run`.

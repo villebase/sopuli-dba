@@ -6828,6 +6828,11 @@ the register.
      a statement can list undeclared accounts. The tool lists nothing on its
      own, and the operator's statement and the account's own grants decide.
      DDL is refused, so a write cannot change an account.
+     [#1851](#1851) later decided it: a write can still change an account
+     where the run-as account's grants allow it, such as an `UPDATE` of
+     MySQL's `mysql.global_priv`, so the documents say that a write is
+     bounded by those grants, and the login holds no right to change
+     accounts.
   Both exceptions are added to CLAUDE.md and to `00-principles.md`.
 - **Why:**
   1. Oracle reports the rows a statement matched, not the rows it changed. A
@@ -7441,3 +7446,26 @@ the register.
   otherwise guess.
 - **Rejected:** matching only the lower-cased name (option A): a quoted
   mixed-case role could then never be declared.
+
+## #1851
+
+- **Decided:** 2026-12-11, #1851
+- **Question:** invariant 5, UC-3 §6 and [#1658](#1658) said that `sql
+  run` refuses DDL, "so a write cannot change an account". A write can:
+  `UPDATE mysql.global_priv` on MySQL and MariaDB, a superuser's `UPDATE
+  pg_authid` on PostgreSQL, `INSERT … EXEC('GRANT …')` on SQL Server, and on
+  Oracle a function with an autonomous transaction that runs DDL. The first
+  three were classified as ordinary writes. Should the wording be
+  corrected, or should such writes also be refused?
+- **Decision:** The maintainer's, as recommended (option A). Correct the
+  wording: DDL is refused, and what a write can change is bounded by the
+  run-as account's grants. Each product's `02-*-privileges.md` says that the
+  login a `sql run --write` connects as holds no right to change accounts,
+  and on MariaDB that `user apply`'s run-as account, which needs `UPDATE ON
+  mysql.*`, is not reused for `sql run`.
+- **Why:** a function, a procedure, a trigger or an autonomous transaction
+  reaches anything the account can reach, so refusing the writes that name
+  a grant table would make the claim look true when it is not. The account's
+  grants are the real control, as #1658 already says for reads.
+- **Rejected:** also refusing writes that name the grant tables, and `EXEC`
+  inside a statement (option B): a partial guard gives false assurance.

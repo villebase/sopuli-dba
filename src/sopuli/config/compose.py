@@ -156,17 +156,21 @@ def default_template(product: str, store: Store, application: str) -> str:
 
     One password per account and environment: no ``{target}``, so every
     target of one environment shares it, which is the usual pattern (the
-    spec, §5.3). On MySQL and MariaDB ``{host}`` keeps accounts of one user
-    at different hosts apart. An OCI secret is one name with no ``/``
-    (01-configuration.md §7), so the parts are joined with ``-`` there.
+    spec, §5.3). An application's accounts share one document, each under a
+    pointer of its own, ``#passwords/{account}``: a bare ``#{account}`` would
+    put every account's ``pending`` at the document root, which the loader
+    refuses (01-configuration.md, the stage collision rule). On MySQL and
+    MariaDB ``{host}`` keeps accounts of one user at different hosts apart.
+    An OCI secret is one name with no ``/`` (01-configuration.md §7), so the
+    parts of its name are joined with ``-`` there.
     """
     if isinstance(store, OciStore):
         if product in MYSQL_FAMILY:
-            return f"{store.name}:{application}-{{env}}-{{host}}#{{user}}"
-        return f"{store.name}:{application}-{{env}}-db#{{account}}"
+            return f"{store.name}:{application}-{{env}}-{{host}}#passwords/{{user}}"
+        return f"{store.name}:{application}-{{env}}-db#passwords/{{account}}"
     if product in MYSQL_FAMILY:
-        return f"{store.name}:{application}/{{env}}/{{host}}#{{user}}"
-    return f"{store.name}:{application}/{{env}}/db#{{account}}"
+        return f"{store.name}:{application}/{{env}}/{{host}}#passwords/{{user}}"
+    return f"{store.name}:{application}/{{env}}/db#passwords/{{account}}"
 
 
 def preview(answers: Answers, application: str) -> tuple[str, ...]:
@@ -504,11 +508,17 @@ def _oracle_flow(target: TargetAnswer) -> str:
 
 
 def _address(secret: SecretRef | None, vault: str | None) -> str:
-    """A binding's secret as one line: ``store:path#field``."""
+    """A binding's secret as one line, the whole ref with its store in front.
+
+    The whole ref, pointer included: two accounts in one document differ only
+    by their pointers, so an address without them would say they share a
+    password. As ``sopuli.config.bindings`` writes it.
+    """
     if secret is None:
         return "(no secret)"
-    address = f"{secret.vault or vault}:{secret.path}"
-    return f"{address}#{secret.field}" if secret.field is not None else address
+    if secret.vault is not None or vault is None:
+        return str(secret)
+    return f"{vault}:{secret}"
 
 
 def _listed(names: list[str]) -> str:

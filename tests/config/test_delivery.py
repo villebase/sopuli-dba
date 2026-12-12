@@ -594,6 +594,30 @@ def test_split_key_is_read() -> None:
     assert section.one_time_link.split_key is True
 
 
+def test_public_host_is_read() -> None:
+    section = built(
+        method="one_time_link", one_time_link=link_block(public_host=" read.example.com ")
+    )
+
+    assert section.one_time_link is not None
+    assert section.one_time_link.public_host == "read.example.com"
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "https://read.example.com",
+        "read.example.com:443",
+        "read.example.com/x",
+        "u@read.example.com",
+        "",
+    ],
+)
+def test_a_public_host_that_is_not_a_host_alone_is_refused(host: str) -> None:
+    with pytest.raises(ConfigError, match="delivery.one_time_link.public_host"):
+        build_delivery(document(method="one_time_link", one_time_link=link_block(public_host=host)))
+
+
 def test_split_key_must_be_a_boolean() -> None:
     with pytest.raises(ConfigError, match="delivery.one_time_link.split_key"):
         build_delivery(document(method="one_time_link", one_time_link=link_block(split_key="yes")))

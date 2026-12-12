@@ -17,7 +17,8 @@ are built, with a `role:` rule naming a server role and its members followed
 through nested server roles. `account expire-password` is refused with exit
 5, because `MUST_CHANGE` is taken only with a new password. A seen reset
 there whose policy can draw `'` is refused with exit 5, because a server audit keeps part of such a password in clear
-(#1601).
+(#1601), and so is one whose policy can draw a character that looks like `'`,
+such as `’`, which is not measured (#1852).
 
 **These commands are experimental.** They are not part of the beta, so the
 beta's promises in the README's *Status* do not cover them. They are the newest
@@ -1849,7 +1850,11 @@ naming the server and the setting:
   `FORCE_EXPIRATION` when it reports one. It accepts any value from
   `MIN_EXPIRATION` to `MAX_EXPIRATION` when `ALLOW_CUSTOM_EXPIRATION` is true.
   Otherwise it accepts an hour, a day or a week, written `1h`, `24h` or `168h`;
-- a `PUBLIC_URL` that is plain `http` on a host that is not loopback.
+- a `PUBLIC_URL` that is plain `http` on a host that is not loopback;
+- a `PUBLIC_URL` whose host is neither `base_url`'s nor the configured
+  `public_host` (`../design/01-configuration.md`). The link carries the
+  key, so a misconfigured or compromised server would otherwise send it to a
+  host the config never named (#1852).
 
 **A link scanner can use up the view.** Chat link previews and mail scanners
 open links. In Yopass 16.0.1's page, a link without its key fetches nothing

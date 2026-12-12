@@ -670,7 +670,9 @@ parses. The server then keeps it with the password left out or masked
 one character of the password's end for each `'` in it. So **the tool
 refuses, at plan time, a seen reset on SQL Server whose policy's alphabet
 holds `'`**, with exit 5, naming the target and the policy
-([#1601](../decisions/log.md#1601)). The refusal needs no connection, and the
+([#1601](../decisions/log.md#1601)). An alphabet that holds a character
+that looks like `'`, such as `’` (U+2019) or `ʼ` (U+02BC), is refused too:
+what an audit keeps for one is not measured (#1852). The refusal needs no connection, and the
 capability it names is `seen_reset_quote`. A reset draws from the one
 policy the rules that admit the account name, and from `defaults.policy`
 only where none names one ([#1605](../decisions/log.md#1605)). Only the

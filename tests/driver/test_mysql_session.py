@@ -798,6 +798,23 @@ def test_rounds_the_stored_hash_cannot_write_are_refused_before_sending() -> Non
     assert not any(q.startswith("ALTER USER") for q in session.connection.queries)
 
 
+@pytest.mark.parametrize(("rounds", "refused"), [(100_000, False), (101_000, True)])
+def test_rounds_above_the_bound_are_refused_before_sending(rounds: int, refused: bool) -> None:
+    """Each hash above the bound costs seconds of CPU on the client (#1852)."""
+    session = _session()
+    session.connection.accounts = [_account_row("10.%")]
+    session.connection.rounds = rounds
+
+    if not refused:
+        session.set_password("acme_app@10.%", Secret("Acme-App-pw1"))
+        return
+    with pytest.raises(DriverError, match="above the 100000") as caught:
+        session.set_password("acme_app@10.%", Secret("Acme-App-pw1"))
+
+    assert caught.value.password_sent is False
+    assert not any(q.startswith("ALTER USER") for q in session.connection.queries)
+
+
 def test_describe_user_reads_the_account() -> None:
     session = _session()
     session.connection.accounts = [_account_row("10.%")]

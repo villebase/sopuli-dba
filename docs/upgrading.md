@@ -33,3 +33,16 @@ Role names are case-sensitive on PostgreSQL. A declared `acme_app` or
 `"ACME_APP"` or `"Acme_App"`, is now refused unless the config spells it
 exactly as the server does (#1850). The message gives the server's spelling.
 If that role is the one you mean, write it in the config with that spelling.
+
+**Three new refusals (#1852).** Each stops a run before anything changes:
+
+- **`one_time_link`:** a Yopass server whose `PUBLIC_URL` names another host
+  than `base_url`'s is refused, because the link carries the key. If the
+  server sits behind a proxy with a public name, write that host as
+  `delivery.one_time_link.public_host`.
+- **MySQL:** a server whose `caching_sha2_password_digest_rounds` is above
+  100,000 is refused when a password is set. Lower the variable, or ask for a
+  higher bound.
+- **SQL Server seen reset:** a policy whose `allow:` set holds a character
+  that looks like `'`, such as `’`, is refused, as `'` already was. Remove it
+  from the set.

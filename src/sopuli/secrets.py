@@ -11,6 +11,7 @@ The JSON side of the same guarantee lives in :mod:`sopuli.output.emit`.
 
 from __future__ import annotations
 
+import hmac
 from typing import NoReturn
 
 REDACTED = "***"
@@ -47,8 +48,15 @@ class Secret:
         return format(REDACTED, format_spec)
 
     def __eq__(self, other: object) -> bool:
+        # In constant time, as os_keyring.compare compares: a comparison
+        # that stops at the first difference tells a caller who can time it
+        # how much of the value matched (#1852). `surrogatepass` encodes any
+        # str, as `==` compares any str.
         if isinstance(other, Secret):
-            return self._value == other._value
+            return hmac.compare_digest(
+                self._value.encode("utf-8", "surrogatepass"),
+                other._value.encode("utf-8", "surrogatepass"),
+            )
         return NotImplemented
 
     def __hash__(self) -> int:

@@ -320,6 +320,7 @@ delivery:
     base_url: https://yopass.example.com
     ttl: 1h
     split_key: false    # optional
+    public_host: read.example.com    # optional
 ```
 
 `base_url` is **required**: the Yopass server's address. It must be `https://`,
@@ -342,6 +343,12 @@ refuse, with exit 5. A server without custom expiry accepts `1h`, `24h` and
 prints the link without the key and the key as two values, for two channels. It
 also splits, whatever this says, when the server reports
 `DISABLE_ONE_CLICK_LINK`, or reports `PREFETCH_SECRET` false (UC-2 §6.6).
+
+`public_host` is **optional**: a host name alone, with no scheme, port or
+path. The link is built on the `PUBLIC_URL` the server reports, and it carries
+the key, so a `PUBLIC_URL` whose host is neither `base_url`'s nor this one is
+refused at plan time, with exit 5 (#1852). Write it where the tool reaches
+the server by one name and people open links by another.
 
 There is no key for one-time. The tool always asks the server for a one-time
 secret.
@@ -2875,7 +2882,15 @@ file search reads `XDG_CONFIG_HOME`, and on Windows `APPDATA` and
 `PROGRAMDATA` (P1); an OCI store reads `OCI_CONFIG_FILE` for its config file;
 and `doctor` reads `TNS_ADMIN` to report the wallets and the client. Libraries
 read some themselves: the Oracle client reads
-`TNS_ADMIN` and `NLS_LANG`, and `httpx` reads `HTTPS_PROXY` and `NO_PROXY`.
+`TNS_ADMIN` and `NLS_LANG`, and `httpx` reads `HTTPS_PROXY`, `HTTP_PROXY`,
+`ALL_PROXY` and `NO_PROXY` for the HashiCorp store, a webhook and Yopass.
+Where a store's `tls:` names no CA, and always for a webhook and Yopass,
+`httpx` also takes the CAs it trusts from `SSL_CERT_FILE` or `SSL_CERT_DIR`.
+So whoever sets the tool's environment can send its requests through a proxy
+of their own, and have it trust another certificate. They can usually set
+`SOPULI_VAULT_ADDR` too, so this gives them little more, but it is why a
+store's `tls.ca_file` is the place to name its CA: a CA the config names
+outranks the environment's (#1852).
 
 **`VAULT_SKIP_VERIFY` is the one exception.** It is read and **refused** with a
 config error rather than honoured or silently ignored (ADR-005): it names the

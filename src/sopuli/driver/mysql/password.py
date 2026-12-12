@@ -139,6 +139,14 @@ def draw_salt() -> bytes:
     return "".join(csprng.choice(B64) for _ in range(SALT_LENGTH)).encode("ascii")
 
 
+#: The most ``caching_sha2_password_digest_rounds`` the tool hashes with. The
+#: server takes up to 4,095,000, and the hash is computed on the client: on a
+#: laptop of 2026 it took 0.009 s at the default 5,000, 0.25 s at 100,000 and
+#: 1.7 s at 1,000,000 a password. A server set above this is refused before
+#: anything is sent (#1852).
+MAX_DIGEST_ROUNDS = 100_000
+
+
 def caching_sha2_hash(secret: Secret, rounds: int, *, salt: bytes | None = None) -> bytes:
     """The value MySQL stores for ``secret``, with ``rounds`` and a new salt.
 

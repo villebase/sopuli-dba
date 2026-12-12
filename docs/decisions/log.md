@@ -7472,3 +7472,27 @@ the register.
   grants are the real control, as #1658 already says for reads.
 - **Rejected:** also refusing writes that name the grant tables, and `EXEC`
   inside a statement (option B): a partial guard gives false assurance.
+
+## #1855
+
+- **Decided:** 2026-12-12, #1855
+- **Question:** after #1850 the verbs take a declared PostgreSQL name as the
+  role spelled as the config spells it, or as an unquoted name folds, while
+  `report accounts` and `account list` still matched names by `upper()`. So
+  a report counted a quoted `"ACME_APP"` as the declared `acme_app`, which
+  every verb refuses. Should the read paths follow #1850, or keep `upper()`
+  and document the difference?
+- **Decision:** The maintainer's, as recommended (option A). On PostgreSQL
+  a name keys as itself where the server has a role spelled so, and
+  otherwise as it folds. A server role then keys as itself, and a declared
+  name as the role the verbs would take, so one key serves both sides. A
+  role spelled another way is listed as undeclared, and the declared name
+  as missing. A report rule's `*` pattern reaches a role spelled as the
+  pattern is, or as it folds. Names the config compares with each other,
+  or with `--account`, are still compared by `upper()`, as invariant 5
+  compares them.
+- **Why:** a report exists to show where the config and the server
+  disagree, and this is such a disagreement. Keeping `upper()` would hide
+  the case #1850 refuses.
+- **Rejected:** keeping `upper()` on the read paths and documenting the
+  difference (option B).

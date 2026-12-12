@@ -28,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from sopuli.driver.postgres.roles import ascii_lower
+from sopuli.config.products import ascii_lower
 from sopuli.driver.protocol import Cursor, PrivilegeAudit
 
 CREATEROLE = "CREATEROLE"

@@ -65,6 +65,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from sopuli.config.products import ascii_lower
 from sopuli.driver.protocol import Cursor, DriverError, UserState
 from sopuli.exit_codes import ExitCode
 
@@ -412,12 +413,6 @@ def _quoted(text: str, at: int) -> tuple[str | None, int]:
             start = close + 2
             continue
         return "".join(parts), close + 1
-
-
-def ascii_lower(name: str) -> str:
-    """``name`` with ``A`` to ``Z`` in lower case, and nothing else, as the
-    server folds an unquoted identifier in a multibyte encoding such as UTF-8."""
-    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
 
 
 def _truncate(name: str) -> str:

@@ -133,9 +133,13 @@ detail.
    declared one needs it, such as a MySQL user name at a second host, which
    its message then names. `sql run` (UC-3) reads whatever the connecting
    account may read, so a statement can list undeclared accounts. The tool
-   lists nothing on its own, the operator's statement and the account's own
-   grants decide, and DDL is refused, so a write cannot change an account
-   ([#1658](docs/decisions/log.md#1658)). A personal account may be declared
+   lists nothing on its own, and the operator's statement and the account's
+   own grants decide ([#1658](docs/decisions/log.md#1658)). DDL is refused,
+   but a statement is bounded only by the run-as account's grants: an
+   `UPDATE` of MySQL's `mysql.user`, or a read that calls a routine running
+   DDL, changes an account. So the login any `sql run` connects as holds no
+   right to change accounts, and none to run a routine that has one
+   ([#1851](docs/decisions/log.md#1851)). A personal account may be declared
    by a predicate over a profile or role; a mutating verb then still requires
    the account named on the command line. `user apply` (UC-4) creates only an
    account that an entry names in `accounts:`, never one a predicate would

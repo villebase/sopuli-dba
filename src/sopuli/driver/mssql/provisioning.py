@@ -314,7 +314,9 @@ def expires_at_once(cursor: Cursor, login: str, sid: bytes, desired: Desired) ->
     no catalog view shows, so the flags are tried instead: ``ALTER LOGIN``
     in a transaction, a read of ``IsExpired``, and a rollback (#1814). The
     server accepts ``ALTER LOGIN`` in a user transaction, and the rollback
-    restores the flags (``20_password_age_probe.py``, PA5). Without the
+    restores the flags; that ``IsExpired`` reads 1 inside the transaction
+    for an aged password is ``20_password_age_probe.py``'s PA5, not run
+    yet. Without the
     trial, a password older than that age is expired at once and the login
     is refused, ``18487``, with no error at the ``ALTER LOGIN`` (PA3). The
     trial needs ``ALTER ANY LOGIN``, as the step does, and a server audit

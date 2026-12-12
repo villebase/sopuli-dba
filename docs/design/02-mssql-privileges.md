@@ -880,7 +880,9 @@ memberships there, as the run-as login, never as the tool login
   `ALTER LOGIN` inside a transaction, reads `IsExpired`, and rolls it back,
   with the same `ALTER ANY LOGIN`. The server accepts `ALTER LOGIN` inside a
   user transaction, and the rollback restores the flag
-  (`20_password_age_probe.py`, PA3 and PA5, on 17.0.1165.4 Express, #1814).
+  (`20_password_age_probe.py`, PA3, on 17.0.1165.4 Express, #1814). That
+  `IsExpired` reads 1 inside the transaction for an aged password is the
+  probe's PA5, not run yet.
 - **The database user.** The run-as login needs a user in each database, and
   `ALTER ANY USER` there: `CREATE USER [acme_app] FOR LOGIN [acme_app]`.
   Without a user in the database, `USE` is refused, `916`; with a user and no

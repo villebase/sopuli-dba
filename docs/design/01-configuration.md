@@ -4391,6 +4391,82 @@ notices until a rotation.
 
 ---
 
+## 9c. Composing a first config (`config compose`)
+
+`sopuli config compose PATH` writes a first config from a DBA's answers
+(#1863). It is for a first file: one product, a few targets, one or two
+applications. The file then grows by hand, from its comments and `examples/`.
+`docs/local-testing.md` §5 shows a run.
+
+**What it asks**, in this order:
+
+1. The product, once. Every target in the file is that product.
+2. Each target: name, `environment`, `dsn`, and the `admin:` login, as a user
+   name and a source: `env`, `prompt`, `keyring`, or on Oracle `external`. On
+   Oracle it also asks for the `oracle:` scope and container, which are
+   assertions (§3a), so it asks for them and never reads them from the server.
+3. Whether to manage application passwords, and whether to set up `sql run`.
+   Looking around with `doctor` and the `report` commands needs nothing more.
+4. For application passwords, the store: a HashiCorp Vault with a KV version 2
+   mount and `token` or `oidc` login, an OCI Vault, or, with no vault, a local
+   `file` store.
+5. Each application, at most two: its name and accounts, then the secret
+   template, which it proposes and shows expanded for the DBA's own targets.
+6. For `sql run`, the `run_as:` login under `defaults:`.
+
+**What it writes.** One owner-only file at PATH, with a comment on each section
+that names the section of this document that explains it, and a closing list of
+what it did not set up: personal accounts, `user apply`, target sets and safety
+settings. Every value the DBA typed is written as a double-quoted scalar, so no
+answer can become YAML syntax. The policy is `standard`: length 24,
+`alnum_safe`, `first_char: alpha`, one of each class. The proposed template has
+no `{target}`, so the targets of one environment share one password, and the
+preview names the targets that share one:
+
+| Store | Oracle, PostgreSQL, SQL Server | MySQL, MariaDB |
+|---|---|---|
+| HashiCorp, `file` | `<store>:<app>/{env}/db#{account}` | `<store>:<app>/{env}/{host}#{user}` |
+| OCI | `<store>:<app>-{env}-db#{account}` | `<store>:<app>-{env}-{host}#{user}` |
+
+An OCI secret is one name with no `/` (§7), so the parts are joined with `-`
+there. On MySQL and MariaDB `{host}` keeps one user's accounts at different
+hosts apart.
+
+**How it checks.** Each answer is checked as it is given, by this loader's
+validation of everything answered so far, and an answer the loader refuses is
+asked again with the loader's message. A DSN that can carry a password is
+refused this way, and the message does not repeat it. The finished file is
+validated once more before it is written.
+
+**What it refuses or never writes.**
+
+- PATH that exists: the command never overwrites a file. A PATH whose folder
+  does not exist. Both exit 2 before the first question.
+- A secret value. No question asks for one (invariant 1).
+- KV version 1. It has no compare-and-set, so a changing command would need
+  `locking: advisory-only`, and compose never writes a weakened safety setting.
+- A `file` store beside a `prod` target. The store is written with
+  `non_production: true` (§10), so the loader would refuse the pair. With a
+  `prod` target and no vault, the file has no applications.
+- The age identity. For a `file` store compose prints the steps that make it,
+  and names its path in the file. Making it would write a secret key, which no
+  part of the tool does (invariant 2).
+- A connection. Compose opens no socket. At the end it offers to run `doctor`
+  with the new file, in a process of its own, and exits with `doctor`'s exit
+  code if accepted.
+- Settings it does not ask about, such as TLS: a PostgreSQL, MySQL, MariaDB or
+  SQL Server target keeps the product's default, which verifies the server.
+
+**It is not a run.** It asks questions, so it has no `--output json` form and
+emits no run document, like `about` (`03-json-output.md`). It reads no config
+and refuses the global options written before it, except `--color`. Its
+`--dry-run` is its own option: it prints the file and writes nothing. The
+safety ratchet on `dry_run` from the environment or a profile does not reach
+it, because that guards changes to accounts and stores, and compose makes
+neither.
+
+---
+
 ## 10. Validation rules worth enforcing early
 
 - unknown keys → error, not warning

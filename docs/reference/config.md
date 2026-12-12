@@ -4,6 +4,45 @@
 
 Inspect and validate configuration.
 
+## sopuli config compose
+
+```
+sopuli config compose [OPTIONS] PATH
+```
+
+Write a first config by answering questions.
+
+The command asks about one database product: its targets and how the
+tool logs in to each, then whether the file should manage application
+passwords and whether `sql run` should be set up. For application
+passwords it asks where they live: a HashiCorp or OCI vault, or, with no
+vault and no `prod` target, a local file store. Each answer is checked
+as you give it, and one the tool would refuse is asked again.
+
+No password is asked for. A login names where its password comes from:
+an environment variable, the OS keyring, a prompt at each run, or an
+Oracle wallet. The command opens no connection.
+
+The file is written to PATH, readable only by you, with comments that
+explain each section. PATH must not exist: the command never overwrites
+a file. At the end it offers to run `doctor` with the new file, and exits
+with doctor's exit code if you accept. `--dry-run` prints the file and
+writes nothing.
+
+The command needs a terminal. It is not a run: it has no JSON output and
+reads no configuration, so it refuses the global options written before
+it, `--output` among them, except `--color`. `SOPULI_DRY_RUN` and a
+profile's dry run do not apply to it: they guard changes to accounts and
+stores, and this command only creates a new file of its own.
+
+Arguments:
+
+- `PATH`
+
+Options:
+
+- `--dry-run`: Print the file and write nothing.
+
 ## sopuli config show
 
 ```

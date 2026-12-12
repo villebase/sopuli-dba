@@ -233,15 +233,22 @@ def next_steps(answers: Answers, path: PurePath) -> tuple[str, ...]:
     """What to do after the file is written: what each login needs before the
     first run, then the commands that check the file and reach the targets."""
     lines = [f"Wrote {path}.", ""]
-    needs: list[str] = []
+    # One line per variable or keyring entry: logins that name the same one
+    # share its password, so the line names them all.
+    needs: dict[str, list[str]] = {}
     for who, credential in _credentials(answers):
         if credential.method == "env":
             variable = credential.password_env or ADMIN_PASSWORD_ENV
-            needs.append(f"  set {variable} to the {who}'s password")
+            needs.setdefault(f"  set {variable} to the password of", []).append(who)
         elif credential.method == "keyring":
-            needs.append(f"  store the {who}'s password: sopuli keyring set {credential.entry}")
+            entry = f"sopuli keyring set {credential.entry}"
+            needs.setdefault(f"  store with `{entry}` the password of", []).append(who)
     if needs:
-        lines += ["Before the first run:", *dict.fromkeys(needs), ""]
+        lines += [
+            "Before the first run:",
+            *(f"{need} {_listed(whom)}" for need, whom in needs.items()),
+            "",
+        ]
     lines += [
         "Check the file:",
         f"  sopuli --config {path} config validate",
@@ -252,9 +259,9 @@ def next_steps(answers: Answers, path: PurePath) -> tuple[str, ...]:
 
 
 def _credentials(answers: Answers) -> list[tuple[str, Credential]]:
-    found = [(f"admin login of {target.name}", target.admin) for target in answers.targets]
+    found = [(f"{target.name}'s admin login", target.admin) for target in answers.targets]
     if answers.run_as is not None:
-        found.append(("`sql run` login", answers.run_as))
+        found.append(("the `sql run` login", answers.run_as))
     return found
 
 

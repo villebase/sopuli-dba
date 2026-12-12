@@ -42,7 +42,7 @@ sopuli lock status          sopuli creds status           sopuli doctor
 sopuli lock break           sopuli creds finish-rollover  sopuli about
 sopuli vault orphans        sopuli report accounts        sopuli report privileges
 sopuli report history       sopuli keyring set            sopuli keyring delete
-sopuli sql run              sopuli user apply
+sopuli sql run              sopuli user apply             sopuli config compose
 ```
 
 The `creds` commands manage application credentials (UC-1). The `account`
@@ -324,6 +324,57 @@ policy: standard    length 24, alnum_safe, first_char alpha, require digit 1, lo
 
 3 samples, all compliant. Not stored anywhere; pass --reveal to print them.
 ```
+
+### Writing a config with `config compose`
+
+`config compose` writes a first config from your answers. It asks about one
+product's targets, then about application passwords and `sql run`. It asks for
+no password: a login names where its password comes from. It needs a terminal,
+and it never overwrites a file. Press Enter to take the default in brackets.
+For the stack's PostgreSQL and Vault:
+
+```
+$ sopuli config compose sopuli.yaml
+Database product (oracle, postgresql, mysql, mariadb, mssql): postgresql
+Target name, such as dev-alpha: pg-dev
+Environment (`prod` marks production) [dev]:
+Connection (host:port, such as db.example.com:5432): 127.0.0.1:5432
+Where the admin login's password comes from (env, prompt, keyring) [env]:
+The admin login's user name: sopuli_admin
+Add another target? [y/N]:
+Manage application passwords? [Y/n]:
+Run statements with `sopuli sql run`? [y/N]:
+Do you have a vault you can write to? [Y/n]:
+Vault type (hashicorp, oci) [hashicorp]:
+A name for the store in this file [vault-main]: vault-dev
+Vault address, such as https://vault.example.com:8200: http://127.0.0.1:8200
+KV mount [kv]:
+KV version (2, 1) [2]:
+How the tool logs in to the vault (token, oidc) [token]:
+Application name, such as acme: acme
+Its accounts, separated by commas: acme_app_user
+Each password would live here:
+  pg-dev, acme_app_user: vault-dev:acme/dev/db#acme_app_user
+Use vault-dev:acme/{env}/db#{account}? [Y/n]:
+Add another application? [y/N]:
+Wrote C:\source\sopuli-dba.work1\try\sopuli.yaml.
+
+Before the first run:
+  set SOPULI_DB_ADMIN_PASSWORD to the password of pg-dev's admin login
+
+Check the file:
+  sopuli --config C:\source\sopuli-dba.work1\try\sopuli.yaml config validate
+See whether every target can be reached:
+  sopuli --config C:\source\sopuli-dba.work1\try\sopuli.yaml doctor
+Run doctor with the new file now? [Y/n]: n
+```
+
+The file explains each section in comments. Compose leaves TLS at the default,
+`sslmode: verify-full`, and the stack's PostgreSQL has no TLS, so `doctor`
+reports `server does not support SSL, but SSL was required`. Add
+`postgres: { sslmode: disable }` to the target, as in §7, and `doctor` reaches
+it. With no vault, compose offers a local file store instead, unless a target
+is `prod`. `--dry-run` prints the file and writes nothing.
 
 ---
 

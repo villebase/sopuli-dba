@@ -54,7 +54,9 @@ def test_writes_an_owner_only_config_that_loads(tmp_path: Path, runner: CliRunne
     config = load_config(path)  # checks the permissions as every run does
     assert [target.name for target in config.targets] == ["dev-alpha"]
     assert f"sopuli --config {path} doctor" in result.output
-    assert "SOPULI_DB_ADMIN_PASSWORD" in result.output
+    assert "set SOPULI_DB_ADMIN_PASSWORD to the password of dev-alpha's admin login" in (
+        result.output
+    )
 
 
 def test_existing_path_is_refused_before_any_question(tmp_path: Path, runner: CliRunner) -> None:

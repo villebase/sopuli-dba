@@ -158,7 +158,7 @@ capability set, and commands degrade or refuse explicitly rather than silently.
 | `account_creation` | The session may create an account, which UC-4's `user apply` needs for a missing one | `CREATE USER` in `SESSION_PRIVS`, held directly or through a role. The run-as account's, never the service account's (`02-oracle-privileges.md` §10). PostgreSQL: `CREATEROLE` on `current_user` (UC-4 §7.2). MySQL: `CREATE USER` in `SHOW GRANTS`, held directly or through an active role (`02-mysql-privileges.md` §9) |
 | `role_admin` | The session may grant and revoke any role. Without it, `user apply` needs `ADMIN OPTION` on each role it grants or revokes, read per role at plan time (UC-4 §7.1) | `GRANT ANY ROLE` in `SESSION_PRIVS`. MySQL: `ROLE_ADMIN` in `SHOW GRANTS` |
 | `account_alteration` | The session may change another account, which UC-4's `user apply` needs for an existing account's default roles and attributes | `ALTER USER` in `SESSION_PRIVS`, held directly or through a role. The run-as account's (`02-oracle-privileges.md` §10). MySQL: `CREATE USER` in `SHOW GRANTS`, which `SET DEFAULT ROLE` on another account needs (UC-4 §7.3) |
-| `password_value` | The server takes the password value the driver computes on the client (invariant 15) | not reported. MariaDB only: reported unless a password validation plugin is active and `strict_password_validation` is `ON`, which refuses every value (#1310) |
+| `password_value` | The server takes the password value the driver computes on the client (invariant 15) | not reported. MariaDB: reported unless a password validation plugin is active and `strict_password_validation` is `ON`, which refuses every value (#1310). MySQL: reported where `caching_sha2_password_digest_rounds` is a multiple of 1,000 and at most 100,000, the rounds the driver hashes with (#1861) |
 
 A PostgreSQL session reports `role_lookup`, and `account_creation` where
 `current_user` has `CREATEROLE`, and none of the others. It never reports
@@ -166,6 +166,7 @@ A PostgreSQL session reports `role_lookup`, and `account_creation` where
 revokes, on every release (UC-4 §7.2). A MySQL
 session reports `role_lookup`; `password_rollover`, `expire_password` and
 `expire_on_reset` where the server has `caching_sha2_password_digest_rounds`;
+`password_value` where the driver hashes with that variable's value;
 `account_creation` and `account_alteration` where the session holds `CREATE
 USER`, as the tool account does; `role_admin` where it holds `ROLE_ADMIN`;
 and none of the others. On MySQL the tool opens the window itself, with
@@ -177,7 +178,10 @@ window by sending the new and the old value joined by `OR`, and ends it by
 sending the current value alone (#1271). `creds apply`, `creds rotate`,
 `creds finish-rollover` and `account reset-password` refuse a MariaDB target
 without `password_value` at plan time, exit 5, and the driver refuses before
-it sends.
+it sends. `creds apply`, `creds rotate` and `account reset-password` refuse a
+MySQL target without it the same way, and so does `user apply` for an
+account it would create. MySQL's `creds finish-rollover` sends no password,
+so it needs none.
 
 A SQL Server session reports `expire_on_reset` and none of the others:
 `MUST_CHANGE` comes only with a new password, so a login can be given a

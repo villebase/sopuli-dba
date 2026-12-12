@@ -777,7 +777,7 @@ client
   odbc_driver       ODBC Driver 18 for SQL Server
 
 TARGET     REACHABLE  SCOPE   CONTAINER  OPEN MODE   CAPABILITIES  ENCRYPTION
-mysql-dev  yes        server  -          READ WRITE  4             tls
+mysql-dev  yes        server  -          READ WRITE  5             tls
 
 1 note:
   mysql-dev: the admin credential came from the environment variable SOPULI_DB_ADMIN_PASSWORD, which P2 supports and flags as low assurance

@@ -29,6 +29,7 @@ from sopuli.driver.protocol import (
     PASSWORD_EXPIRE,
     PASSWORD_ROLLOVER,
     PASSWORD_SET,
+    PASSWORD_VALUE,
     ROLE_ADMIN,
     ROLE_LOOKUP,
     ROLLOVER_FINISH,
@@ -813,6 +814,51 @@ def test_rounds_above_the_bound_are_refused_before_sending(rounds: int, refused:
 
     assert caught.value.password_sent is False
     assert not any(q.startswith("ALTER USER") for q in session.connection.queries)
+
+
+@pytest.mark.parametrize(
+    ("rounds", "takes"), [(5000, True), (100_000, True), (101_000, False), (5500, False)]
+)
+def test_password_value_is_reported_where_the_tool_hashes_with_the_rounds(
+    rounds: int, takes: bool
+) -> None:
+    """#1861: the rounds are read with the scope, so a command refuses a
+    target the hash would refuse at plan time, before any target changes."""
+    session = _session()
+    session.connection.rounds = rounds
+
+    assert session.scope().supports(PASSWORD_VALUE) is takes
+    # The other rights that come with the variable do not depend on its value.
+    assert session.scope().supports(PASSWORD_ROLLOVER)
+
+
+@pytest.mark.parametrize(("create", "refused"), [("acme_app@10.%", True), (None, False)])
+def test_user_apply_refuses_to_create_where_the_tool_cannot_hash(
+    create: str | None, refused: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#1861: `user apply` creates an account with a hash, so its plan names
+    the missing `password_value`. Granting to an existing account sets no
+    password, so it is not refused."""
+    session = _session()
+    session.connection.rounds = 101_000
+    monkeypatch.setattr(session, "_read_grants", lambda read, *, hint: ())
+
+    problems = session.check_provisionable(
+        frozenset(), profile=None, tablespaces=frozenset(), create=create
+    )
+
+    assert any("password_value" in problem for problem in problems) is refused
+    if refused:
+        assert "caching_sha2_password_digest_rounds" in problems[0]
+
+
+def test_a_server_without_the_rounds_variable_has_no_password_value() -> None:
+    session = _session()
+    session.connection.fail_rounds = session_module.pymysql.err.OperationalError(
+        1193, "Unknown system variable 'caching_sha2_password_digest_rounds'"
+    )
+
+    assert not session.scope().supports(PASSWORD_VALUE)
 
 
 def test_describe_user_reads_the_account() -> None:

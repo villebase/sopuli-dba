@@ -1,0 +1,368 @@
+"""``config compose``'s questions, driven by a scripted asker.
+
+Tier 0: no terminal and no file. :class:`ScriptedAsker` gives the answers in
+order and records every prompt and every message, so a test can check what
+was asked, what was said, and the answers that came out.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import pytest
+
+from sopuli.compose_flow import ask_answers
+from sopuli.config.compose import FileStore, HashicorpStore, OciStore
+
+
+class ScriptedAsker:
+    def __init__(self, answers: Sequence[str | bool]) -> None:
+        self.answers = list(answers)
+        self.prompts: list[str] = []
+        self.said: list[str] = []
+
+    def _next(self, prompt: str) -> str | bool:
+        self.prompts.append(prompt)
+        if not self.answers:
+            raise AssertionError(f"no scripted answer for {prompt!r}")
+        return self.answers.pop(0)
+
+    def text(self, prompt: str, *, default: str | None = None) -> str:
+        answer = self._next(prompt)
+        assert isinstance(answer, str), prompt
+        return answer if answer != "" or default is None else default
+
+    def choice(self, prompt: str, options: tuple[str, ...], *, default: str | None = None) -> str:
+        answer = self.text(prompt, default=default)
+        assert answer in options, (prompt, answer, options)
+        return answer
+
+    def confirm(self, prompt: str, *, default: bool) -> bool:
+        answer = self._next(prompt)
+        assert isinstance(answer, bool), prompt
+        return answer
+
+    def say(self, message: str) -> None:
+        self.said.append(message)
+
+
+Script = list[str | bool]
+
+
+def target(
+    name: str = "dev-alpha", environment: str = "dev", dsn: str = "db.example.com:5432"
+) -> Script:
+    """A PostgreSQL target's answers, with `env` for the admin password."""
+    return [name, environment, dsn, "env", "sopuli_svc"]
+
+
+def oracle_target(name: str = "dev-alpha", environment: str = "dev") -> Script:
+    return [name, environment, "db.example.com:1521/ALPHA", "env", "sopuli_svc", "none"]
+
+
+HASHICORP: Script = [
+    True, "hashicorp", "vault-main", "https://vault.example.com:8200", "kv", "2", "token",
+]  # fmt: skip
+
+
+def test_targets_only_path() -> None:
+    asker = ScriptedAsker(["postgresql", *target(), False, False, False])
+
+    answers = ask_answers(asker)
+
+    assert answers.product == "postgresql"
+    assert [t.name for t in answers.targets] == ["dev-alpha"]
+    assert answers.store is None
+    assert answers.applications == ()
+    assert answers.run_as is None
+
+
+def test_application_with_a_hashicorp_store() -> None:
+    asker = ScriptedAsker(
+        [
+            "postgresql",
+            *target(),
+            False,
+            True,
+            False,
+            *HASHICORP,
+            "acme",
+            "acme_app_user",
+            True,
+            False,
+        ]
+    )
+
+    answers = ask_answers(asker)
+
+    assert isinstance(answers.store, HashicorpStore)
+    assert answers.applications[0].secret_template == "vault-main:acme/{env}/db#{account}"
+    assert any("vault-main:acme/dev/db#acme_app_user" in line for line in asker.said)
+
+
+def test_oci_store_has_its_own_template() -> None:
+    oci: Script = [
+        True,
+        "oci",
+        "vault-oci",
+        "ocid1.vault.oc1.eu-frankfurt-1.exampleuniqueid",
+        "ocid1.compartment.oc1..exampleuniqueid",
+        "ocid1.key.oc1.eu-frankfurt-1.exampleuniqueid",
+        "",
+        "config_file",
+    ]
+    asker = ScriptedAsker(
+        ["postgresql", *target(), False, True, False, *oci, "acme", "acme_app_user", True, False]
+    )
+
+    answers = ask_answers(asker)
+
+    assert isinstance(answers.store, OciStore)
+    assert answers.store.region is None
+    assert answers.applications[0].secret_template == "vault-oci:acme-{env}-db#{account}"
+
+
+def test_a_typed_template_is_checked() -> None:
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False, *HASHICORP,
+            "acme", "acme_app_user", False,
+            "vault-main:acme/{env}/db?#{account}",  # `?` is refused in a path
+            "vault-main:acme/{env}/{target}#{account}",
+            False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.applications[0].secret_template == "vault-main:acme/{env}/{target}#{account}"
+    assert any("`?`" in line for line in asker.said)
+
+
+def test_second_application_is_offered_once() -> None:
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False, *HASHICORP,
+            "acme", "acme_app_user", True, True,
+            "acme_batch", "acme_batch_user", True,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert [a.name for a in answers.applications] == ["acme", "acme_batch"]
+    assert asker.answers == []
+
+
+def test_prod_target_never_offers_file_store() -> None:
+    asker = ScriptedAsker(["postgresql", *target("prod-alpha", "prod"), False, True, False, False])
+
+    answers = ask_answers(asker)
+
+    assert answers.store is None
+    assert answers.applications == ()
+    assert any("need a vault" in line for line in asker.said)
+
+
+def test_file_store_says_the_age_keygen_steps() -> None:
+    identity = "~/sopuli-file/identity.txt"
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False,
+            False, "vault-file", "~/sopuli-file/store.age", identity,
+            "acme", "acme_app_user", True, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert isinstance(answers.store, FileStore)
+    assert any(f"age-keygen -o {identity}" in line for line in asker.said)
+    assert any("not for production" in line for line in asker.said)
+
+
+def test_file_store_paths_must_be_absolute_or_home() -> None:
+    # Review Focus 5.
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False,
+            False, "vault-file", "store.age", "~/sopuli-file/store.age",
+            "identity.txt", "~/sopuli-file/identity.txt",
+            "acme", "acme_app_user", True, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert isinstance(answers.store, FileStore)
+    assert answers.store.addr == "~/sopuli-file/store.age"
+    assert sum("absolute" in line for line in asker.said) == 2
+
+
+def test_kv_v1_is_refused_and_reasked() -> None:
+    hashicorp_v1: Script = [
+        True,
+        "hashicorp",
+        "vault-main",
+        "https://vault.example.com:8200",
+        "kv",
+        "1",
+        "2",
+        "token",
+    ]
+    asker = ScriptedAsker(
+        [
+            "postgresql",
+            *target(),
+            False,
+            True,
+            False,
+            *hashicorp_v1,
+            "acme",
+            "acme_app_user",
+            True,
+            False,
+        ]
+    )
+
+    answers = ask_answers(asker)
+
+    assert isinstance(answers.store, HashicorpStore)
+    assert any("version 1" in line for line in asker.said)
+
+
+def test_plain_http_vault_off_loopback_is_reasked() -> None:
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False,
+            True, "hashicorp", "vault-main", "http://vault.example.com:8200", "kv", "2", "token",
+            "hashicorp", "vault-main", "https://vault.example.com:8200", "kv", "2", "token",
+            "acme", "acme_app_user", True, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert isinstance(answers.store, HashicorpStore)
+    assert answers.store.addr == "https://vault.example.com:8200"
+
+
+def test_dsn_with_password_is_reasked_and_not_echoed() -> None:
+    # Review Focus 1.
+    asker = ScriptedAsker(
+        [
+            "postgresql",
+            *target(dsn="postgresql://u:hunter2@db.example.com/acme"),
+            *target(),
+            False, False, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.targets[0].dsn == "db.example.com:5432"
+    assert any("connection URI" in line for line in asker.said)
+    assert all("hunter2" not in line for line in asker.said)
+
+
+def test_a_target_name_used_twice_is_reasked_at_once() -> None:
+    # Review Focus 2.
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target("dev-alpha"), True,
+            "dev-alpha", *target("dev-beta"), False,
+            False, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert [t.name for t in answers.targets] == ["dev-alpha", "dev-beta"]
+    assert any("already" in line for line in asker.said)
+
+
+def test_an_account_typed_twice_is_reasked() -> None:
+    # Review Focus 2.
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, True, False, *HASHICORP,
+            "acme", "acme_app_user, acme_app_user", "acme_app_user", True, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.applications[0].accounts == ("acme_app_user",)
+    assert any("twice" in line for line in asker.said)
+
+
+def test_a_mysql_account_without_a_host_is_reasked() -> None:
+    # Review Focus 3.
+    mysql_target: Script = ["dev-alpha", "dev", "db.example.com:3306", "env", "sopuli_svc"]
+    asker = ScriptedAsker(
+        [
+            "mysql", *mysql_target, False, True, False, *HASHICORP,
+            "acme", "acme_app_user", "acme_app_user@%", True, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.applications[0].accounts == ("acme_app_user@%",)
+    assert answers.applications[0].secret_template == "vault-main:acme/{env}/{host}#{user}"
+    assert any("acme_app@%" in line for line in asker.said)
+
+
+def test_oracle_asks_scope_and_container() -> None:
+    asker = ScriptedAsker(
+        [
+            "oracle", "dev-alpha", "dev", "db.example.com:1521/ALPHA", "env", "sopuli_svc",
+            "pdb", "ALPHA", False, False, False,
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.targets[0].oracle_scope == "pdb"
+    assert answers.targets[0].oracle_container == "ALPHA"
+
+
+def test_oracle_wallet_asks_no_username() -> None:
+    asker = ScriptedAsker(
+        ["oracle", "dev-alpha", "dev", "ALPHA_DEV", "external", "none", False, False, False]
+    )
+
+    answers = ask_answers(asker)
+
+    assert answers.targets[0].admin.method == "external"
+    assert answers.targets[0].admin.username is None
+
+
+def test_wallet_is_not_offered_off_oracle() -> None:
+    asker = ScriptedAsker(["postgresql", "dev-alpha", "dev", "db.example.com:5432", "external"])
+
+    with pytest.raises(AssertionError, match="external"):
+        ask_answers(asker)
+
+
+def test_run_as_env_refuses_the_admin_variable() -> None:
+    asker = ScriptedAsker(
+        [
+            "postgresql", *target(), False, False, True,
+            "env", "dba_alpha", "SOPULI_DB_ADMIN_PASSWORD", "SOPULI_RUN_AS_PASSWORD",
+        ]
+    )  # fmt: skip
+
+    answers = ask_answers(asker)
+
+    assert answers.run_as is not None
+    assert answers.run_as.password_env == "SOPULI_RUN_AS_PASSWORD"
+    assert any("SOPULI_DB_ADMIN_PASSWORD" in line for line in asker.said)
+
+
+def test_oracle_target_lines_are_complete() -> None:
+    asker = ScriptedAsker(["oracle", *oracle_target(), False, False, False])
+
+    answers = ask_answers(asker)
+
+    assert answers.targets[0].oracle_scope is None

@@ -1,0 +1,306 @@
+"""``config compose``'s questions (#1863).
+
+The questions come in the order of the design (§5.1): the product, the
+targets, the jobs, the store, the applications, the ``sql run`` login. Each
+answer is checked as soon as it is given, by the loader's own validation on
+everything answered so far, and a refused answer is asked again with the
+loader's message. The DBA learns about a bad DSN at the DSN, not at the end.
+
+The asking is an :class:`Asker`, so the CLI wraps click's prompts and a test
+scripts the answers. Nothing here reads a terminal or writes a file.
+
+**No secret is asked for.** A login's password is always a *source*: an
+environment variable's name, a keyring entry, a prompt at each run, or a
+wallet (invariant 1). A loader message never repeats a refused DSN, so a
+password typed into one by mistake is not shown back.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import PurePosixPath, PureWindowsPath
+from typing import Protocol
+
+from sopuli.config.compose import (
+    MYSQL_FAMILY,
+    Answers,
+    ApplicationAnswer,
+    Credential,
+    FileStore,
+    HashicorpStore,
+    OciStore,
+    Store,
+    TargetAnswer,
+    default_template,
+    preview,
+    render,
+    validate_text,
+)
+from sopuli.config.errors import ConfigError
+from sopuli.config.references import PRODUCTION
+from sopuli.config.secret_refs import parse_secret_ref
+from sopuli.config.targets import ADMIN_PASSWORD_ENV, EXTERNAL, ORACLE_SCOPES
+
+__all__ = ["PRODUCTS", "Asker", "ask_answers"]
+
+PRODUCTS = ("oracle", "postgresql", "mysql", "mariadb", "mssql")
+
+DSN_EXAMPLES = {
+    "oracle": "host:port/service, such as db.example.com:1521/ORCLPDB1, or a TNS alias",
+    "postgresql": "host:port, such as db.example.com:5432",
+    "mysql": "host:port, such as db.example.com:3306",
+    "mariadb": "host:port, such as db.example.com:3306",
+    "mssql": "host:port, such as db.example.com:1433",
+}
+
+NO_SCOPE = "none"
+HASHICORP_LOGINS = ("token", "oidc")
+OCI_LOGINS = ("config_file", "instance_principal", "resource_principal", "session_token")
+RUN_AS_PASSWORD_ENV = "SOPULI_RUN_AS_PASSWORD"
+
+KV_V1_REFUSED = (
+    "KV version 1 has no compare-and-set, so a changing command would need "
+    "`locking: advisory-only`, which turns off a safety check. compose does "
+    "not write that for you. Use a KV version 2 mount, or edit the file "
+    "yourself after reading the reference's section 3a, `locking:`."
+)
+
+FILE_STORE_CAVEAT = (
+    "A file store keeps the passwords in one encrypted file on this machine. "
+    "It is for trying the tool out: not for production, not for people's own "
+    "passwords, and no application on another machine can read it."
+)
+
+NO_VAULT_FOR_PROD = (
+    "Application passwords on a `prod` target need a vault: a local file store "
+    "never holds a `prod` password. The file will have no applications. "
+    "doctor, report and sql run still work, and you can add a vault later."
+)
+
+
+class Asker(Protocol):
+    """How compose asks. The CLI wraps click; a test scripts the answers."""
+
+    def text(self, prompt: str, *, default: str | None = None) -> str: ...
+
+    def choice(
+        self, prompt: str, options: tuple[str, ...], *, default: str | None = None
+    ) -> str: ...
+
+    def confirm(self, prompt: str, *, default: bool) -> bool: ...
+
+    def say(self, message: str) -> None: ...
+
+
+def ask_answers(asker: Asker) -> Answers:
+    """Ask every question, and return answers that validate together."""
+    product = asker.choice("Database product", PRODUCTS)
+    answers = Answers(product=product, targets=_ask_targets(asker, product))
+
+    wants_applications = asker.confirm("Manage application passwords?", default=True)
+    wants_sql_run = asker.confirm("Run statements with `sopuli sql run`?", default=False)
+
+    if wants_applications:
+        store = _ask_store(asker, answers)
+        if store is not None:
+            answers = replace(answers, store=store)
+            answers = _ask_applications(asker, answers)
+    if wants_sql_run:
+        answers = replace(answers, run_as=_ask_run_as(asker, answers))
+    return answers
+
+
+def _ask_targets(asker: Asker, product: str) -> tuple[TargetAnswer, ...]:
+    targets: list[TargetAnswer] = []
+    while True:
+        target = _ask_target(asker, product, used={t.name for t in targets})
+        try:
+            validate_text(render(Answers(product, (*targets, target))))
+        except ConfigError as error:
+            asker.say(str(error))
+            continue
+        targets.append(target)
+        if not asker.confirm("Add another target?", default=False):
+            return tuple(targets)
+
+
+def _ask_target(asker: Asker, product: str, *, used: set[str]) -> TargetAnswer:
+    while True:
+        name = asker.text("Target name, such as dev-alpha")
+        if name not in used:
+            break
+        asker.say(f"A target named {name!r} is already in this file. Give another name.")
+    environment = asker.text("Environment (`prod` marks production)", default="dev")
+    dsn = asker.text(f"Connection ({DSN_EXAMPLES[product]})")
+    admin = _ask_credential(asker, product, who="admin login", run_as=False)
+    scope: str | None = None
+    container: str | None = None
+    if product == "oracle":
+        answer = asker.choice(
+            "Oracle container the DSN must reach", (NO_SCOPE, *ORACLE_SCOPES), default=NO_SCOPE
+        )
+        if answer != NO_SCOPE:
+            scope = answer
+            container = asker.text("Container name (blank for none)", default="") or None
+    return TargetAnswer(name, environment, dsn, admin, scope, container)
+
+
+def _ask_credential(asker: Asker, product: str, *, who: str, run_as: bool) -> Credential:
+    methods = ("env", "prompt", "keyring", *((EXTERNAL,) if product == "oracle" else ()))
+    method = asker.choice(f"Where the {who}'s password comes from", methods, default="env")
+    if method == EXTERNAL:
+        return Credential(EXTERNAL)
+    username = asker.text(f"The {who}'s user name")
+    if method == "keyring":
+        return Credential(method, username, entry=asker.text("Keyring entry name"))
+    if method == "env" and run_as:
+        return Credential(method, username, password_env=_ask_run_as_env(asker))
+    return Credential(method, username)
+
+
+def _ask_run_as_env(asker: Asker) -> str:
+    while True:
+        name = asker.text(
+            "Environment variable that holds its password", default=RUN_AS_PASSWORD_ENV
+        )
+        if name != ADMIN_PASSWORD_ENV:
+            return name
+        asker.say(
+            f"{ADMIN_PASSWORD_ENV} holds the admin login's password. A statement would "
+            "run as one account with another's password. Name another variable."
+        )
+
+
+def _ask_store(asker: Asker, answers: Answers) -> Store | None:
+    if asker.confirm("Do you have a vault you can write to?", default=True):
+        return _ask_vault(asker, answers)
+    if any(target.environment == PRODUCTION for target in answers.targets):
+        asker.say(NO_VAULT_FOR_PROD)
+        return None
+    return _ask_file_store(asker)
+
+
+def _ask_vault(asker: Asker, answers: Answers) -> Store:
+    while True:
+        kind = asker.choice("Vault type", ("hashicorp", "oci"), default="hashicorp")
+        store: Store = _ask_hashicorp(asker) if kind == "hashicorp" else _ask_oci(asker)
+        try:
+            validate_text(render(replace(answers, store=store)))
+        except ConfigError as error:
+            asker.say(str(error))
+            continue
+        return store
+
+
+def _ask_hashicorp(asker: Asker) -> HashicorpStore:
+    name = asker.text("A name for the store in this file", default="vault-main")
+    addr = asker.text("Vault address, such as https://vault.example.com:8200")
+    mount = asker.text("KV mount", default="kv")
+    while asker.choice("KV version", ("2", "1"), default="2") != "2":
+        asker.say(KV_V1_REFUSED)
+    login = asker.choice("How the tool logs in to the vault", HASHICORP_LOGINS, default="token")
+    return HashicorpStore(name, addr, mount, login)
+
+
+def _ask_oci(asker: Asker) -> OciStore:
+    name = asker.text("A name for the store in this file", default="vault-oci")
+    vault_id = asker.text("Vault OCID")
+    compartment_id = asker.text("Compartment OCID for new secrets")
+    key_id = asker.text("Key OCID that encrypts them")
+    region = asker.text("Region (blank for the login's own)", default="") or None
+    login = asker.choice("How the tool logs in to OCI", OCI_LOGINS, default="config_file")
+    return OciStore(name, vault_id, compartment_id, key_id, region, login)
+
+
+def _ask_file_store(asker: Asker) -> FileStore:
+    asker.say(FILE_STORE_CAVEAT)
+    name = asker.text("A name for the store in this file", default="vault-file")
+    addr = _ask_path(asker, "The store's file", default="~/sopuli-file/store.age")
+    identity = _ask_path(asker, "The age key that opens it", default="~/sopuli-file/identity.txt")
+    directory = identity.rsplit("/", 1)[0] if "/" in identity else "."
+    asker.say(
+        "compose does not make the key. Make it once, before the first run, and keep "
+        f"it readable only by you:\n    mkdir {directory}\n    age-keygen -o {identity}\n"
+        'The file store needs the file extra:  pip install "sopuli-dba[file]"'
+    )
+    return FileStore(name, addr, identity)
+
+
+def _ask_path(asker: Asker, prompt: str, *, default: str) -> str:
+    while True:
+        path = asker.text(prompt, default=default)
+        if path.startswith("~") or _is_absolute(path):
+            return path
+        asker.say(
+            f"{path!r} is relative, so it would name a different file from each "
+            "folder you run the tool in. Give an absolute path, or one that starts with ~."
+        )
+
+
+def _is_absolute(path: str) -> bool:
+    return PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute()
+
+
+def _ask_applications(asker: Asker, answers: Answers) -> Answers:
+    answers = _ask_application(asker, answers)
+    if asker.confirm("Add another application?", default=False):
+        answers = _ask_application(asker, answers)
+    return answers
+
+
+def _ask_application(asker: Asker, answers: Answers) -> Answers:
+    assert answers.store is not None
+    name = asker.text("Application name, such as acme")
+    template = default_template(answers.product, answers.store, name)
+    while True:
+        accounts = _ask_accounts(asker, answers.product)
+        trial = _with_application(answers, ApplicationAnswer(name, accounts, template))
+        try:
+            lines = preview(trial, name)
+        except ConfigError as error:
+            asker.say(str(error))
+            continue
+        break
+    asker.say("Each password would live here:\n  " + "\n  ".join(lines))
+    if asker.confirm(f"Use {template}?", default=True):
+        return trial
+    while True:
+        template = asker.text("Secret template")
+        try:
+            parse_secret_ref(template)
+            trial = _with_application(answers, ApplicationAnswer(name, accounts, template))
+            lines = preview(trial, name)
+        except ConfigError as error:
+            asker.say(str(error))
+            continue
+        asker.say("Each password would live here:\n  " + "\n  ".join(lines))
+        return trial
+
+
+def _ask_accounts(asker: Asker, product: str) -> tuple[str, ...]:
+    hint = ", each as user@host, such as acme_app_user@%" if product in MYSQL_FAMILY else ""
+    while True:
+        typed = asker.text(f"Its accounts, separated by commas{hint}")
+        accounts = tuple(account.strip() for account in typed.split(",") if account.strip())
+        twice = sorted({a for a in accounts if accounts.count(a) > 1})
+        if accounts and not twice:
+            return accounts
+        if twice:
+            asker.say(f"{', '.join(twice)} is typed twice. Give each account once.")
+        else:
+            asker.say("Give at least one account.")
+
+
+def _with_application(answers: Answers, application: ApplicationAnswer) -> Answers:
+    return replace(answers, applications=(*answers.applications, application))
+
+
+def _ask_run_as(asker: Asker, answers: Answers) -> Credential:
+    while True:
+        credential = _ask_credential(asker, answers.product, who="`sql run` login", run_as=True)
+        try:
+            validate_text(render(replace(answers, run_as=credential)))
+        except ConfigError as error:
+            asker.say(str(error))
+            continue
+        return credential

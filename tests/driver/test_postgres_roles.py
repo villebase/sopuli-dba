@@ -29,6 +29,7 @@ from sopuli.driver.postgres.roles import (
     ROLE_NAME_QUERY,
     ROLE_QUERY,
     AmbiguousRoleError,
+    RoleSpellingError,
     describe,
     members_of,
     reserved_names,
@@ -305,16 +306,61 @@ def test_two_roles_that_differ_only_in_case_are_refused_as_config() -> None:
     assert refused.value.exit_code == ExitCode.CONFIG_INVALID
 
 
-def test_a_non_ascii_name_is_matched_by_python_s_upper() -> None:
+def test_a_non_ascii_name_is_found_by_python_s_upper() -> None:
     """The server's upper() follows LC_CTYPE, so under `C` it leaves `ä` alone.
-    The query returns non-ASCII names whatever their case, and the match is
-    made with the comparison the config uses."""
-    cursor = _Cursor([_row("ACME_Ä_USER"), _row("acme_ö_user")])
+    The query returns non-ASCII names whatever their case, and the candidates
+    are found with the comparison the config uses. ``ACME_Ä_USER`` declared
+    folds as an unquoted name does, ``A`` to ``Z`` only."""
+    cursor = _Cursor([_row("acme_Ä_user"), _row("acme_ö_user")])
 
-    found = describe(cursor, "acme_ä_user", target="pg-dev")
+    found = describe(cursor, "ACME_Ä_USER", target="pg-dev")
 
     assert found is not None
-    assert found.name == "ACME_Ä_USER"
+    assert found.name == "acme_Ä_user"
+
+
+@pytest.mark.parametrize(
+    ("declared", "server"),
+    [
+        ("acme_web_user", "ACME_WEB_USER"),
+        ("acme_web_user", "Acme_Web_User"),
+        ("Acme_Web_User", "ACME_WEB_USER"),
+        ("acme_ä_user", "ACME_Ä_USER"),
+        ("ACME_Ä_USER", "acme_ä_user"),
+        ("acme_straße_user", "ACME_STRASSE_USER"),
+    ],
+)
+def test_the_one_match_spelled_another_way_is_another_role(declared: str, server: str) -> None:
+    """PostgreSQL role names are case-sensitive (#1850). ``upper()`` finds the
+    candidates; the role is the declared one only as the config spells it, or
+    as an unquoted name folds."""
+    with pytest.raises(RoleSpellingError) as refused:
+        describe(_Cursor([_row(server)]), declared, target="pg-dev")
+
+    assert f'"{declared}" matches only the role "{server}"' in refused.value.message
+    assert 'target "pg-dev"' in refused.value.message
+    assert f'"{server}"' in str(refused.value.hint)
+    assert refused.value.category == "config"
+    assert refused.value.exit_code == ExitCode.CONFIG_INVALID
+
+
+@pytest.mark.parametrize(
+    ("declared", "server"),
+    [
+        ("acme_web_user", "acme_web_user"),
+        ("ACME_WEB_USER", "acme_web_user"),
+        ("Acme_Web_User", "acme_web_user"),
+        ("Acme_Web_User", "Acme_Web_User"),
+        ("ACME_WEB_USER", "ACME_WEB_USER"),
+    ],
+)
+def test_the_declared_spelling_or_its_unquoted_folding_is_the_role(
+    declared: str, server: str
+) -> None:
+    found = describe(_Cursor([_row(server)]), declared, target="pg-dev")
+
+    assert found is not None
+    assert found.name == server
 
 
 def test_a_candidate_that_does_not_match_is_not_the_role() -> None:
@@ -339,6 +385,12 @@ def test_a_role_is_resolved_to_the_spelling_pg_roles_gives() -> None:
     ((query, params),) = cursor.executed
     assert query == ROLE_NAME_QUERY
     assert params == ("ACME_DEV_TEAM",)
+
+
+def test_a_predicate_role_spelled_another_way_is_refused() -> None:
+    """A `role:` predicate names a role as an account is named (#1850)."""
+    with pytest.raises(RoleSpellingError, match='matches only the role "ACME_DEV_TEAM"'):
+        resolve_role(_Cursor([("ACME_DEV_TEAM",)]), "acme_dev_team", target="pg-dev")
 
 
 def test_a_role_that_does_not_exist_resolves_to_none() -> None:

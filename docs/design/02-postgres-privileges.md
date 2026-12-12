@@ -403,9 +403,16 @@ Two more facts come from the same read:
   any password until somebody moves the date, so a new password does not fix
   it.
 
-A name is matched by `upper()`, as the config compares names (invariant 5). The
-role keeps the spelling `pg_roles` gives back. Two roles whose names differ only
-in case are refused, because the config cannot tell them apart.
+A name finds its candidates by `upper()`, as the config compares names
+(invariant 5). Two roles whose names differ only in case are refused, because
+the config cannot tell them apart. Role names are case-sensitive, so the one
+role found is the declared role only when `pg_roles` spells it as the config
+does, or as an unquoted name folds: `A` to `Z` in lower case. `acme_app` and
+`ACME_APP` in the config both name the role `acme_app`. A quoted
+`"ACME_APP"` is another role, and a declared `acme_app` that finds only it
+is refused, exit 9, with the role's spelling in the message
+([#1850](../decisions/log.md#1850)). The role keeps the spelling `pg_roles`
+gives back.
 
 A `role:` predicate in `personal_accounts:` is resolved from the same two
 catalogs, so it needs no grant either. The role is matched as an account name

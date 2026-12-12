@@ -86,12 +86,26 @@ def test_a_direct_grant_and_a_path_through_another_role_get_both_remedies() -> N
     assert path.startswith(f"the tool account also reaches {WEB} through another role")
 
 
-def test_a_name_matches_by_upper_and_findings_use_the_clusters_spelling() -> None:
-    """The config compares account names by upper(), as invariant 5 says."""
+def test_a_name_matches_as_an_unquoted_name_folds_and_findings_use_the_clusters_spelling() -> None:
+    """``ACME_WEB_USER`` declared names the role an unquoted name folds to."""
     found = _classify(accounts=("ACME_WEB_USER",), managed=(ManagedRole(WEB, False, True, False),))
 
     assert found.missing == (f"ADMIN OPTION ON {WEB}",)
     assert found.over_granted == (f"INHERIT TRUE ON {WEB}",)
+
+
+def test_a_role_spelled_another_way_is_named_and_asked_nothing_of() -> None:
+    """A quoted ``"ACME_WEB_USER"`` is not the declared ``acme_web_user``
+    (#1850), so the audit asks for no ``ADMIN OPTION`` on it."""
+    other = ManagedRole("ACME_WEB_USER", False, True, False)
+    found = _classify(accounts=(WEB,), managed=(other,), memberships={"ACME_WEB_USER": False})
+
+    assert found.missing == ()
+    assert found.over_granted == ()
+    assert found.remedies == (
+        f'{WEB} matches only the role "ACME_WEB_USER", which is another role: '
+        "declare it as the server spells it, or remove it from the config",
+    )
 
 
 def test_a_remedy_quotes_the_names_it_puts_in_a_statement() -> None:

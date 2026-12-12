@@ -45,6 +45,7 @@ from sopuli.driver.postgres.roles import (
     ROLE_NAME_QUERY,
     _one_match,
     ascii_lower,
+    spelled_as_declared,
 )
 from sopuli.driver.protocol import Cursor, DriverError
 from sopuli.exit_codes import ExitCode
@@ -177,14 +178,23 @@ def has_inherit_option(cursor: Cursor) -> bool:
 
 
 def account_spelling(cursor: Cursor, account: str) -> tuple[str | None, str | None]:
-    """The account's spelling in ``pg_roles``, and the spellings where more
-    than one role matches ``account`` by ``upper()``. ``(None, None)`` for no
-    role."""
+    """The account's spelling in ``pg_roles``, or why there is none to use.
+
+    ``(spelling, None)`` for the declared role, ``(None, None)`` for no role,
+    and ``(None, problem)`` when more than one role matches ``account`` by
+    ``upper()``, or the one that does is not :func:`spelled_as_declared`
+    (#1850). ``problem`` follows the account's name in a message.
+    """
     cursor.execute(ROLE_NAME_QUERY, (account,))
     rows = _matches(cursor.fetchall(), account)
     if len(rows) > 1:
-        return None, _spellings(rows)
-    return (str(rows[0][0]), None) if rows else (None, None)
+        return None, f"matches more than one role: {_spellings(rows)}"
+    if not rows:
+        return None, None
+    spelling = str(rows[0][0])
+    if not spelled_as_declared(spelling, account):
+        return None, f'matches only the role "{spelling}", which is another role'
+    return spelling, None
 
 
 def observe(cursor: Cursor, account: str, *, target: str) -> Observed:
@@ -245,8 +255,15 @@ def missing(
     createrole: bool,
     account: str | None = None,
     create: str | None = None,
+    declared_roles: Iterable[str] = (),
 ) -> tuple[str, ...]:
     """What the cluster lacks for the run, one name each, in a fixed order.
+
+    ``declared_roles`` are every role the config declares for the account,
+    granted by this run or not. One that matches only a role spelled another
+    way is named (#1850): the planner compares held roles by ``upper()``, so
+    without this an account that holds ``"ACME_ROLE"`` would count as holding
+    a declared ``acme_role``, and no grant would be planned to check.
 
     ``roles`` are the roles the run would grant, as the config declares them,
     matched by ``upper()``. ``revokes`` are the roles it would revoke, in the
@@ -282,12 +299,22 @@ def missing(
             found.append(f"account {create}: {error.message}")
     if account is not None:
         found += _group_problems(cursor, account)
-    grants = sorted({r.upper() for r in roles})
+    # The config's spelling, which decides whether a role is the declared one
+    # (#1850). Two spellings of one key are one role, named by the first in
+    # sorted order, as the planner names it.
+    named: dict[str, str] = {}
+    for role in sorted(roles):
+        named.setdefault(role.upper(), role)
+    grants = sorted(named.values())
     revoked = sorted(set(revokes))
     if (create is not None or grants or revoked) and not createrole:
         found.append("the run-as role: no CREATEROLE (UC-4 §7.2)")
     for role in grants:
         problem = _declared_problem(cursor, role)
+        if problem is not None:
+            found.append(problem)
+    for role in _not_granted(declared_roles, named):
+        problem = _spelling_problem(cursor, role)
         if problem is not None:
             found.append(problem)
     for role in revoked:
@@ -303,9 +330,9 @@ def missing(
 
 
 def _group_problems(cursor: Cursor, account: str) -> list[str]:
-    spelling, ambiguous = account_spelling(cursor, account)
-    if ambiguous is not None:
-        return [f"account {account}: matches more than one role: {ambiguous}"]
+    spelling, problem = account_spelling(cursor, account)
+    if problem is not None:
+        return [f"account {account}: {problem}"]
     if spelling is None:
         return []
     cursor.execute(MEMBERS_QUERY, (spelling,))
@@ -318,6 +345,35 @@ def _group_problems(cursor: Cursor, account: str) -> list[str]:
     ]
 
 
+def _not_granted(declared_roles: Iterable[str], granted: dict[str, str]) -> list[str]:
+    """The declared roles this run does not grant, one spelling each, as
+    :func:`missing` names its grants."""
+    named: dict[str, str] = {}
+    for role in sorted(declared_roles):
+        if role.upper() not in granted:
+            named.setdefault(role.upper(), role)
+    return sorted(named.values())
+
+
+def _spelling_problem(cursor: Cursor, role: str) -> str | None:
+    """Why a declared ``role`` the run does not grant is not the role the
+    account holds, or ``None``. Only its spelling is read: a role the run
+    does not grant needs no ``ADMIN OPTION``. Two roles that match are named
+    as the grant check names them: the planner names them only where the
+    account holds both, and an account that holds only ``"ACME_ROLE"`` beside
+    an ``acme_role`` would otherwise count as holding the declared role."""
+    cursor.execute(ROLE_NAME_QUERY, (role,))
+    rows = _matches(cursor.fetchall(), role)
+    if not rows:
+        return None
+    if len(rows) > 1:
+        return f"role {role}: matches more than one role: {_spellings(rows)}"
+    name = str(rows[0][0])
+    if spelled_as_declared(name, role):
+        return None
+    return f'role {role}: matches only the role "{name}", which is another role'
+
+
 def _declared_problem(cursor: Cursor, role: str) -> str | None:
     """Why the declared ``role`` cannot be granted, or ``None``."""
     cursor.execute(DECLARED_ROLE_QUERY, (sorted(GUARDED_ROLES), role))
@@ -327,6 +383,8 @@ def _declared_problem(cursor: Cursor, role: str) -> str | None:
     if len(rows) > 1:
         return f"role {role}: matches more than one role: {_spellings(rows)}"
     name, superuser, *attributes, held, admin = rows[0]
+    if not spelled_as_declared(str(name), role):
+        return f'role {role}: matches only the role "{name}", which is another role'
     if superuser:
         return f'role "{name}": a superuser, which guardrail check 6 refuses'
     guarded = [word for word, has in zip(_GUARDED_ATTRIBUTES, attributes, strict=True) if has]

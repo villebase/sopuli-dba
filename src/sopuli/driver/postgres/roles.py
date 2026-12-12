@@ -197,6 +197,42 @@ class AmbiguousRoleError(DriverError):
     exit_code = ExitCode.CONFIG_INVALID
 
 
+class RoleSpellingError(DriverError):
+    """The one role that answers to a declared name is spelled another way.
+
+    PostgreSQL role names are case-sensitive. A declared ``acme_app`` names
+    the role ``acme_app``, and ``ACME_APP`` names it too, as an unquoted
+    ``CREATE ROLE ACME_APP`` folds to it. A quoted ``"ACME_APP"`` is a
+    different role, which the config does not declare (#1850). ``config`` and
+    exit 9, as :class:`AmbiguousRoleError`.
+    """
+
+    category = "config"
+    exit_code = ExitCode.CONFIG_INVALID
+
+
+def spelled_as_declared(role: str, name: str) -> bool:
+    """Whether the server's ``role`` is the role the declared ``name`` names.
+
+    It is when the server spells it as the config does, or as PostgreSQL folds
+    an unquoted ``name``: :func:`ascii_lower`. Any other spelling that matches
+    only by ``upper()`` is another role (#1850).
+    """
+    return role in (name, ascii_lower(name))
+
+
+def spelling_refusal(role: str, name: str, *, target: str) -> RoleSpellingError:
+    """The refusal for a declared ``name`` whose only match is ``role``."""
+    return RoleSpellingError(
+        f'target "{target}": "{name}" matches only the role "{role}", which is '
+        "another role: PostgreSQL role names are case-sensitive",
+        hint=(
+            f'if it is the account you mean, name it as the server spells it, "{role}", '
+            "in the config or on the command line; otherwise leave it out of the config"
+        ),
+    )
+
+
 def describe(cursor: Cursor, account: str, *, target: str) -> UserState | None:
     """The role ``account`` names on ``target``, or ``None`` if there is none.
 
@@ -212,9 +248,9 @@ def resolve_role(cursor: Cursor, role: str, *, target: str) -> str | None:
     """The role ``role`` names on ``target``, as ``pg_roles`` spells it, or
     ``None`` if there is none.
 
-    Matched as :func:`describe` matches an account, by Python's ``str.upper()``,
-    so a `role:` predicate names a role the way the config names an account.
-    Two roles that match are refused, as they are there.
+    Matched as :func:`describe` matches an account, so a `role:` predicate
+    names a role the way the config names an account. Two roles that match
+    are refused, and so is one spelled another way, as they are there.
     """
     cursor.execute(ROLE_NAME_QUERY, (role,))
     row = _one_match(cursor.fetchall(), role, target=target)
@@ -238,7 +274,12 @@ def members_of(cursor: Cursor, role: str) -> tuple[str, ...]:
 
 def _one_match(rows: Any, name: str, *, target: str) -> tuple[Any, ...] | None:
     """The one row whose first column matches ``name`` by ``str.upper()``,
-    ``None`` for none, and :class:`AmbiguousRoleError` for more than one."""
+    ``None`` for none, and :class:`AmbiguousRoleError` for more than one.
+
+    The one row must also be :func:`spelled_as_declared`, or
+    :class:`RoleSpellingError` is raised: ``upper()`` finds the candidates,
+    and PostgreSQL's own folding decides whether one is the declared role.
+    """
     folded = name.upper()
     matches = [row for row in rows if str(row[0]).upper() == folded]
     if not matches:
@@ -252,6 +293,9 @@ def _one_match(rows: Any, name: str, *, target: str) -> tuple[Any, ...] | None:
                 "apart; rename one of the roles, or leave both out of the config"
             ),
         )
+    role = str(matches[0][0])
+    if not spelled_as_declared(role, name):
+        raise spelling_refusal(role, name, target=target)
     return tuple(matches[0])
 
 

@@ -33,9 +33,19 @@ It MEASURES and decides nothing. It does not change the Windows policy: the
 person running it sets the maximum age before `--measure`, and sets it back
 after.
 
-STATUS: not run yet.
+STATUS: run 2026-12-10 (`--create`) and 2026-12-12 (`--measure`, `--drop`)
+on 17.0.1165.4, Express Edition (64-bit), Windows 10.0, with the maximum
+password age set to 1 day for `--measure` and 42 days before and after.
 
-RESULTS -- none recorded yet.
+RESULTS -- 17.0.1165.4 Express on Windows, the password about 40 hours old:
+  PA2  CHECK_EXPIRATION off: IsExpired 0, DaysUntilExpiration None; the
+       password logs in
+  PA3  ALTER LOGIN ... WITH CHECK_EXPIRATION = ON: ok, no error or warning.
+       At once IsExpired 1, DaysUntilExpiration 0, and the password's login
+       is refused with 18487 (the password has expired)
+  PA4  CHECK_EXPIRATION = OFF again: ok. IsExpired 0, DaysUntilExpiration
+       None, and the password logs in once more, with no password change
+  PasswordLastSetTime stays as `--create` set it throughout.
 
 HOW TO RUN, on a Windows host with SQL Server Express and SQL Server
 authentication on:

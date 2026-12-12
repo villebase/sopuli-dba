@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.97.1](https://github.com/villebase/sopuli-dba/compare/v0.97.0...v0.97.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* match PostgreSQL names in reports and account list as the verbs do ([#1855](https://github.com/villebase/sopuli-dba/issues/1855)) ([#1858](https://github.com/villebase/sopuli-dba/issues/1858)) ([ae5935b](https://github.com/villebase/sopuli-dba/commit/ae5935b9b5041b5e5ec340cdba20eb58b56a2fde))
+* **mssql:** refuse role: public by name before reading the role catalog ([#1818](https://github.com/villebase/sopuli-dba/issues/1818)) ([#1822](https://github.com/villebase/sopuli-dba/issues/1822)) ([bcaf8ad](https://github.com/villebase/sopuli-dba/commit/bcaf8ad1b420f0ecd2b9f47ed13340463a560bf8))
+* refuse a PostgreSQL role spelled another way than declared ([#1850](https://github.com/villebase/sopuli-dba/issues/1850)) ([#1854](https://github.com/villebase/sopuli-dba/issues/1854)) ([2165521](https://github.com/villebase/sopuli-dba/commit/2165521d59cb057be17d992dca41d41eac735544))
+* refuse a Windows config file owned by another user ([#1849](https://github.com/villebase/sopuli-dba/issues/1849)) ([#1853](https://github.com/villebase/sopuli-dba/issues/1853)) ([23ed52e](https://github.com/villebase/sopuli-dba/commit/23ed52ed5f2926737523424a44ee61f0d75688aa))
+* security hardening from the 2026-12-11 review ([#1852](https://github.com/villebase/sopuli-dba/issues/1852)) ([#1860](https://github.com/villebase/sopuli-dba/issues/1860)) ([c7c7612](https://github.com/villebase/sopuli-dba/commit/c7c76122f0d2046dc68225fdcd589f4acffe3e4c))
+* **user:** name a declared role as the config spells it ([#1784](https://github.com/villebase/sopuli-dba/issues/1784)) ([#1824](https://github.com/villebase/sopuli-dba/issues/1824)) ([59a3e24](https://github.com/villebase/sopuli-dba/commit/59a3e244e2819df79dfae4880cb877186245a3c3))
+
 ## [0.97.0](https://github.com/villebase/sopuli-dba/compare/v0.96.0...v0.97.0) (2026-12-10)
 
 

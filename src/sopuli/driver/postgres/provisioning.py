@@ -38,13 +38,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from sopuli.config.products import ascii_lower
 from sopuli.driver.postgres.password import PREFIX
 from sopuli.driver.postgres.roles import (
     FIRST_NORMAL_OID,
     GUARDED_ROLES,
     ROLE_NAME_QUERY,
     _one_match,
-    ascii_lower,
     spelled_as_declared,
 )
 from sopuli.driver.protocol import Cursor, DriverError

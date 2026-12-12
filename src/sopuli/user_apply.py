@@ -40,7 +40,7 @@ from sopuli.config.model import (
     PersonalAccountRule,
     declared_roles,
 )
-from sopuli.config.products import account_matcher, fold_mysql_host, mysql_account
+from sopuli.config.products import account_matcher, ascii_lower, fold_mysql_host, mysql_account
 from sopuli.config.selection import select
 from sopuli.config.targets import MSSQL
 from sopuli.delivery import Receipt
@@ -48,7 +48,6 @@ from sopuli.driver import guardrails
 from sopuli.driver.mssql.errors import ALREADY_EXISTS, SESSION_KILLED
 from sopuli.driver.mysql_family.errors import CANNOT_USER
 from sopuli.driver.postgres.errors import DUPLICATE_OBJECT
-from sopuli.driver.postgres.roles import ascii_lower
 from sopuli.driver.protocol import ACCOUNT_ALTERATION, ACCOUNT_CREATION, DriverError
 from sopuli.driver.registry import DRIVERS
 from sopuli.exit_codes import ExitCode

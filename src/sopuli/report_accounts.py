@@ -37,7 +37,13 @@ from sopuli.config.model import (
     Settings,
     ValidUntilRule,
 )
-from sopuli.config.products import account_key, mysql_account, same_mysql_host
+from sopuli.config.products import (
+    account_key,
+    ascii_lower,
+    mysql_account,
+    postgres_role_key,
+    same_mysql_host,
+)
 from sopuli.config.reports import (
     LOGIN_REFUSED,
     UNLIMITED,
@@ -45,7 +51,7 @@ from sopuli.config.reports import (
     is_pattern,
 )
 from sopuli.config.selection import select
-from sopuli.config.targets import ORACLE, USER_AT_HOST_TYPES
+from sopuli.config.targets import ORACLE, POSTGRESQL, USER_AT_HOST_TYPES
 from sopuli.driver.registry import DRIVERS
 from sopuli.driver.survey import SurveyedAccount
 from sopuli.personal import rules_for
@@ -198,7 +204,7 @@ def evaluate(
     role does not bring back an account that is left out: a role that ``SYS``
     holds would bring in ``SYS``.
     """
-    naming = _naming(config, target)
+    naming = _naming(config, target, {surveyed.name for surveyed in survey} | set(role_members))
     rules = _rules_on(config, target)
     applications = _application_profiles(config, target, naming)
     personal_names, personal_profiles = _personal_on(config, target, naming)
@@ -361,10 +367,13 @@ def _rules_on(config: Config, target: str) -> tuple[ReportAccountRule, ...]:
 
 @dataclass(frozen=True)
 class _Naming:
-    """How names compare on one target: by ``upper()``, or as ``user@host``.
+    """How names compare on one target: by ``upper()``, as ``user@host``, or
+    on PostgreSQL as the role a name stands for.
 
     On MySQL and MariaDB the user part compares exactly and the host without
-    ASCII case, as UC-1 compares them (#1202, decision 3). ``key`` is equal for
+    ASCII case, as UC-1 compares them (#1202, decision 3). On PostgreSQL a
+    declared name is the role spelled as the file spells it, or as an
+    unquoted name folds, as the verbs take it (#1850, #1855). ``key`` is equal for
     two names that are one account, and ``shown`` is how a name the file
     declares is spelled in a row, such as a missing account's: upper case on
     Oracle, which keeps an unquoted name in upper case, and as the file writes
@@ -378,6 +387,9 @@ class _Naming:
 
     #: The target's `type:`, or ``""`` for a target the config lacks.
     product: str
+    #: On PostgreSQL, every role name the report read on the target, as the
+    #: server spells it: :meth:`key` needs them (#1855).
+    roles: frozenset[str] = frozenset()
 
     @property
     def user_at_host(self) -> bool:
@@ -388,9 +400,16 @@ class _Naming:
         return not self.user_at_host or mysql_account(name) is not None
 
     def key(self, name: str) -> object:
-        """UC-1's own key (:func:`~sopuli.config.products.account_key`), so the
-        report and the verbs cannot compare names two ways. A name without a
-        host keys as itself and is equal to no account's."""
+        """A key equal for two names that are one account, as the verbs take
+        them, so the report and the verbs cannot compare names two ways. That
+        is UC-1's own key (:func:`~sopuli.config.products.account_key`), but
+        on PostgreSQL, where a role name is case-sensitive, the role a name
+        stands for among :attr:`roles`
+        (:func:`~sopuli.config.products.postgres_role_key`): a role spelled
+        another way than a declared name is not that name's (#1850, #1855).
+        A name without a host keys as itself and is equal to no account's."""
+        if self.product == POSTGRESQL:
+            return postgres_role_key(name, self.roles)
         return account_key(self.product)(name)
 
     def shown(self, name: str) -> str:
@@ -398,7 +417,11 @@ class _Naming:
         return name.upper() if self.product in (ORACLE, "") else name
 
     def matches(self, pattern: str, name: str) -> bool:
-        """Whether a rule's ``*`` pattern reaches the account ``name``."""
+        """Whether a rule's ``*`` pattern reaches the account ``name``. On
+        PostgreSQL a pattern reaches a role spelled as the pattern is, or as
+        it folds, as a declared name does (#1855)."""
+        if self.product == POSTGRESQL:
+            return fnmatchcase(name, pattern) or fnmatchcase(name, ascii_lower(pattern))
         if not self.user_at_host:
             return fnmatchcase(name.upper(), pattern.upper())
         wanted, actual = mysql_account(pattern), mysql_account(name)
@@ -407,10 +430,11 @@ class _Naming:
         return fnmatchcase(actual[0], wanted[0]) and same_mysql_host(actual[1], wanted[1])
 
 
-def _naming(config: Config, target: str) -> _Naming:
+def _naming(config: Config, target: str, roles: Collection[str] = ()) -> _Naming:
+    """``roles`` are the server's names the report read on the target."""
     for expanded in config.expanded_targets:
         if expanded.name == target:
-            return _Naming(expanded.target.type)
+            return _Naming(expanded.target.type, frozenset(roles))
     return _Naming("")
 
 

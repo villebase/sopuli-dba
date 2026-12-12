@@ -1018,9 +1018,18 @@ needs `ALTER ANY LOGIN`; without it the target is refused at plan time, exit
 compared with the defaults, so a login a DBA gave `CHECK_EXPIRATION = ON` by
 hand is turned back to off unless the config declares it on. Where the config
 declares `CHECK_EXPIRATION` on, the run turns it on for an existing login, and
-the password's age then counts: on a host with a maximum password age, a
-login whose password is older than that may be expired at once. On Linux no
-such expiry was measured (`18_user_apply_probe.py`, CT5).
+the password's age then counts. On Windows the server takes the maximum
+password age from the host's or the domain's policy, and a login whose
+password is older than that is expired the moment the flag is on: the
+server takes the `ALTER LOGIN` with no error, and the login is then refused,
+`18487` (`20_password_age_probe.py`, PA3). No catalog view shows that age,
+so the plan tries the step: `BEGIN TRANSACTION`, the `ALTER LOGIN`, a read
+of `LOGINPROPERTY(…, 'IsExpired')`, and `ROLLBACK`. A login whose password
+it would expire is refused at plan time, exit 5, with a hint to rotate the
+password first ([#1814](../decisions/log.md#1814)). The step tries again
+before it is sent. The trial is a write that is rolled back: a server audit
+may record its `ALTER LOGIN`, also on `--dry-run`. On Linux no such expiry
+was measured (`18_user_apply_probe.py`, CT5).
 
 A personal entry that names its accounts in `accounts:` declares the flags as
 an application entry does, and they are compared the same way. An entry

@@ -484,6 +484,7 @@ headers against the table below in the same way.
 | `16.0.4325.4` | SQL Server 2022, Developer edition, the `2022-latest` image, the same profile, as pulled on 2026-11-15 |
 | `17.0.5065.9` | SQL Server 2025, Developer edition, the `2025-latest` image, the same profile, as pulled on 2026-11-15 |
 | `16.0.1000.6` | SQL Server 2022, Express edition, on Windows Server 2025 Datacenter: the `windows-latest` GitHub Actions runner of `.github/workflows/mssql-windows-probe.yml`, installed by Chocolatey's `sql-server-express` on 2026-11-16, under a local account policy the job sets |
+| `17.0.1165.4` | SQL Server 2025, Express edition, on a maintainer's Windows 11 laptop, under its local account policy, with the maximum password age set by hand for the run |
 
 Not measured: every other release, SQL Server on Windows under a domain's
 policy, Azure SQL Database and Azure SQL Managed Instance.
@@ -549,3 +550,4 @@ policy, Azure SQL Database and Azure SQL Managed Instance.
 | `19_login_flags_probe.py` | `15.0.4510.2` | 2026-12-09 | #1794 | How `user apply` sets an existing login's policy flags. A login with only `ALTER ANY LOGIN` sets **both `CHECK_POLICY` and `CHECK_EXPIRATION` in one `ALTER LOGIN`**, from either state and in either order, and the password still logs in. **With `MUST_CHANGE` pending, turning expiration off is refused, `15128`, as is turning both off**; both on, which changes nothing, is taken. A login with `VIEW ANY DEFINITION` reads `IsMustChange`; one with neither right reads no row |
 | `19_login_flags_probe.py` | `16.0.4325.4` | 2026-12-09 | #1794 | As on 15.0.4510.2 |
 | `19_login_flags_probe.py` | `17.0.5065.9` | 2026-12-09 | #1794 | As on 15.0.4510.2 |
+| `20_password_age_probe.py` | `17.0.1165.4` | 2026-12-12 | #1814 | Express on Windows, with the maximum password age at 1 day and a password about 40 hours old. **`ALTER LOGIN … WITH CHECK_EXPIRATION = ON` is taken with no error, and the password is expired at once**: `IsExpired` 1, `DaysUntilExpiration` 0, and its login is refused, `18487`. Turning the flag off again restores the login with no password change. `PasswordLastSetTime` does not change |

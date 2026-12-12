@@ -20,6 +20,11 @@ it, in two runs a day or more apart, for a login with CHECK_POLICY = ON:
        and what the password's login answers
   PA4  ALTER LOGIN ... WITH CHECK_EXPIRATION = OFF again: the reads, and
        whether the password logs in once more
+  PA5  (`--measure`, run after PA2 and before PA3) the trial `user apply`
+       makes at plan time: in one session, BEGIN TRANSACTION, ALTER LOGIN
+       ... WITH CHECK_EXPIRATION = ON, the reads inside the transaction,
+       ROLLBACK, then the reads and a login after it. Added after the first
+       `--measure` (#1814, decided 2026-12-12)
 
 The administrator's steps run as sa, whose password is read from the file
 SOPULI_SQLEXPRESS_SA_FILE names (default ~/.sopuli-sqlexpress-sa) and never
@@ -36,6 +41,7 @@ after.
 STATUS: run 2026-12-10 (`--create`) and 2026-12-12 (`--measure`, `--drop`)
 on 17.0.1165.4, Express Edition (64-bit), Windows 10.0, with the maximum
 password age set to 1 day for `--measure` and 42 days before and after.
+PA5 not run yet: it was added after that run.
 
 RESULTS -- 17.0.1165.4 Express on Windows, the password about 40 hours old:
   PA2  CHECK_EXPIRATION off: IsExpired 0, DaysUntilExpiration None; the
@@ -141,8 +147,7 @@ def login(password: str) -> str:
         return number(exc)
 
 
-def reads() -> str:
-    """The login's LOGINPROPERTY values and flags, as sa reads them."""
+def _reads_query() -> str:
     # LOGINPROPERTY returns sql_variant, which pyodbc cannot fetch.
     columns = ", ".join(
         f"CONVERT(nvarchar(30), CAST(LOGINPROPERTY(N'{ACCOUNT}', '{name}') AS datetime), 126)"
@@ -150,14 +155,42 @@ def reads() -> str:
         else f"CAST(LOGINPROPERTY(N'{ACCOUNT}', '{name}') AS nvarchar(64))"
         for name in PROPERTIES
     )
-    rows = sa(
+    return (
         f"SELECT {columns}, is_policy_checked, is_expiration_checked "
         f"FROM sys.sql_logins WHERE name = N'{ACCOUNT}'"
     )
+
+
+def _shown(rows: list[tuple[object, ...]]) -> str:
     if not rows:
         return "no row"
     names = (*PROPERTIES, "is_policy_checked", "is_expiration_checked")
     return ", ".join(f"{name} {value}" for name, value in zip(names, rows[0], strict=True))
+
+
+def reads() -> str:
+    """The login's LOGINPROPERTY values and flags, as sa reads them."""
+    return _shown(sa(_reads_query()))
+
+
+def trial() -> str:
+    """PA5: the flag turned on inside a transaction that is rolled back, as
+    `user apply` tries it, and the reads inside the transaction."""
+    conn = _connect(f"Uid=sa;Pwd={braced(SA_FILE.read_text(encoding='utf-8').strip())};")
+    try:
+        cursor = conn.cursor()  # type: ignore[attr-defined]
+        cursor.execute("BEGIN TRANSACTION")
+        try:
+            cursor.execute(f"ALTER LOGIN [{ACCOUNT}] WITH CHECK_EXPIRATION = ON")
+            cursor.execute(_reads_query())
+            inside = _shown([tuple(row) for row in cursor.fetchall()])
+        except Exception as exc:  # noqa: BLE001 - the result is the failure
+            inside = f"refused, {number(exc)}"
+        finally:
+            cursor.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+        return inside
+    finally:
+        conn.close()  # type: ignore[attr-defined]
 
 
 def conditions() -> None:
@@ -203,6 +236,9 @@ def measure() -> None:
     conditions()
     print(f"     created by --create at {state['created']}")
     print(f"PA2  {reads()}")
+    print(f"     login: {login(password)}")
+    print(f"PA5  inside the transaction: {trial()}")
+    print(f"     after ROLLBACK: {reads()}")
     print(f"     login: {login(password)}")
     for step, flag in (("PA3", "ON"), ("PA4", "OFF")):
         answer = statement(f"ALTER LOGIN [{ACCOUNT}] WITH CHECK_EXPIRATION = {flag}")

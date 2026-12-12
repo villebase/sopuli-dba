@@ -7420,3 +7420,34 @@ the register.
   `roles` line would reset hand-set flags across a role's logins. Comparing
   them only where the entry writes them: an unwritten flag would then mean
   the default on a named entry and nothing on a predicate one.
+
+## #1814
+
+- **Decided:** 2026-12-12, #1814
+- **Question:** on SQL Server, `user apply` turns `CHECK_EXPIRATION` on for
+  an existing login where the config declares it. On a Windows host, is a
+  password older than the policy's maximum age then expired at once? If so,
+  should the run warn, refuse, or do nothing?
+- **Decision:** The maintainer's, as recommended. Refuse at plan time,
+  exit 5, with a hint to rotate the password first. The plan finds out by
+  trying it: `BEGIN TRANSACTION`, the step's `ALTER LOGIN`, a read of
+  `LOGINPROPERTY(…, 'IsExpired')`, and `ROLLBACK`. The step tries again
+  before it is sent, as it rechecks its other plan-time refusals.
+- **Why:** measured on 17.0.1165.4 Express on Windows, with the maximum age
+  at 1 day and a password about 40 hours old (`20_password_age_probe.py`):
+  `ALTER LOGIN … WITH CHECK_EXPIRATION = ON` is taken with no error, the
+  password is expired at once, and its login is refused, `18487`. Turning
+  the flag off again restores the login with no password change. A warning
+  would let a run lock an application out and still report success. No
+  catalog view shows the Windows maximum age, so `PasswordLastSetTime`
+  cannot be compared with it in T-SQL. The server accepts `ALTER LOGIN`
+  inside a user transaction, and a rollback restores the flag, so the trial
+  answers exactly what the step would do. Its cost: it is a write that is
+  rolled back. It needs `ALTER ANY LOGIN`, which the step needs anyway, and
+  a server audit may record it, also on `--dry-run`. A session found
+  read-only does not try it: the plan refuses that target anyway.
+- **Rejected:** refusing every turn of `CHECK_EXPIRATION` on an existing
+  login: `check_expiration: true` would then never converge one. Turning it
+  on during the run, reading `IsExpired`, and turning it off again: the
+  login is expired for a moment, and the refusal comes during the run, not
+  at plan time (invariant 4). A warning, or nothing.

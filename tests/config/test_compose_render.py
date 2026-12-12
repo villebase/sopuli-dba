@@ -176,9 +176,12 @@ def file_store() -> FileStore:
     )
 
 
-def app(product: str, store: Store, name: str) -> ApplicationAnswer:
-    account = ACCOUNTS[name] + ("@%" if product in MYSQL_FAMILY else "")
-    return ApplicationAnswer(name, (account,), default_template(product, store, name))
+def app(product: str, store: Store, name: str, *, accounts: int = 1) -> ApplicationAnswer:
+    host = "@%" if product in MYSQL_FAMILY else ""
+    names = (ACCOUNTS[name], ACCOUNTS[name].replace("_user", "_ro_user"))[:accounts]
+    return ApplicationAnswer(
+        name, tuple(n + host for n in names), default_template(product, store, name)
+    )
 
 
 STORES = (hashicorp(), oci(), file_store())
@@ -202,7 +205,9 @@ def test_every_combination_validates(
         targets,
         run_as=RUN_AS if with_run_as else None,
         store=store,
-        applications=tuple(app(product, store, name) for name in names),
+        # Two accounts each: they share one document, so each needs its own
+        # place to stage (01-configuration.md, the stage collision rule).
+        applications=tuple(app(product, store, name, accounts=2) for name in names),
     )
 
     config = validate_text(render(answers))
@@ -210,7 +215,7 @@ def test_every_combination_validates(
     # The config layer's own warnings. An install warning (W003, a backend
     # this machine cannot serve) is the CLI's, not build_config's.
     assert config.warnings == ()
-    assert len(config.bindings) == len(targets) * len(names)
+    assert len(config.bindings) == len(targets) * len(names) * 2
 
 
 def test_file_store_block() -> None:
@@ -245,13 +250,24 @@ def test_hashicorp_block_is_kv_version_2() -> None:
 
 
 def test_default_template_per_product_and_store() -> None:
-    assert default_template("oracle", hashicorp(), "acme") == "vault-main:acme/{env}/db#{account}"
     assert (
-        default_template("postgresql", file_store(), "acme") == "vault-file:acme/{env}/db#{account}"
+        default_template("oracle", hashicorp(), "acme")
+        == "vault-main:acme/{env}/db#passwords/{account}"
     )
-    assert default_template("mysql", hashicorp(), "acme") == "vault-main:acme/{env}/{host}#{user}"
-    assert default_template("oracle", oci(), "acme") == "vault-oci:acme-{env}-db#{account}"
-    assert default_template("mariadb", oci(), "acme") == "vault-oci:acme-{env}-{host}#{user}"
+    assert (
+        default_template("postgresql", file_store(), "acme")
+        == "vault-file:acme/{env}/db#passwords/{account}"
+    )
+    assert (
+        default_template("mysql", hashicorp(), "acme")
+        == "vault-main:acme/{env}/{host}#passwords/{user}"
+    )
+    assert (
+        default_template("oracle", oci(), "acme") == "vault-oci:acme-{env}-db#passwords/{account}"
+    )
+    assert (
+        default_template("mariadb", oci(), "acme") == "vault-oci:acme-{env}-{host}#passwords/{user}"
+    )
 
 
 def test_preview_names_shared_targets() -> None:
@@ -266,7 +282,24 @@ def test_preview_names_shared_targets() -> None:
     lines = preview(answers, "acme")
 
     assert "dev-alpha and dev-beta share this password" in lines
-    assert any("vault-main:acme/dev/db#acme_app_user" in line for line in lines)
+    assert any("vault-main:acme/dev/db#passwords/acme_app_user" in line for line in lines)
+
+
+def test_preview_keeps_each_accounts_password_apart() -> None:
+    # Two accounts share one document; each has its own password in it.
+    store = hashicorp()
+    answers = Answers(
+        "oracle",
+        (dev_target("oracle", "dev-alpha"), dev_target("oracle", "dev-beta")),
+        store=store,
+        applications=(app("oracle", store, "acme", accounts=2),),
+    )
+
+    lines = preview(answers, "acme")
+
+    assert any(line.endswith("vault-main:acme/dev/db#passwords/acme_app_user") for line in lines)
+    assert any(line.endswith("vault-main:acme/dev/db#passwords/acme_app_ro_user") for line in lines)
+    assert lines.count("dev-alpha and dev-beta share this password") == 2
 
 
 def test_preview_names_three_shared_targets_with_commas() -> None:

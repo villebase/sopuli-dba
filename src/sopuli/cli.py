@@ -65,6 +65,7 @@ import importlib
 import io
 import os
 import re
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -116,6 +117,7 @@ from sopuli.admin import resolve as admin_resolve
 from sopuli.admin import store_name as admin_store_name
 from sopuli.apply import SOURCES, Source
 from sopuli.clock import as_utc, to_rfc3339, utc_now
+from sopuli.compose_flow import ask_answers
 from sopuli.config import (
     ROOT,
     ArgumentError,
@@ -135,6 +137,9 @@ from sopuli.config import (
 )
 from sopuli.config import delivery as delivery_config
 from sopuli.config.bindings import check_oci_name, refuse_non_production_store
+from sopuli.config.compose import next_steps as compose_next_steps
+from sopuli.config.compose import render as render_compose
+from sopuli.config.compose import validate_text
 from sopuli.config.errors import KeyPath
 from sopuli.config.expansion import declared_at
 from sopuli.config.model import (
@@ -458,6 +463,7 @@ from sopuli.payload import (
 from sopuli.personal import declared_on, policy_for, policy_named, rules_for
 from sopuli.policy_flags import PolicyFlags
 from sopuli.preflight import Finding
+from sopuli.private_file import create_owner_only
 from sopuli.safety import (
     ENCRYPTED,
     ENCRYPTED_CONNECTION,
@@ -6278,6 +6284,111 @@ def config_validate(
         Summary(total=targets, ok=targets, changed=0, failed=0),
     )
     return render_validation(paths, config, warnings=len(document.warnings_text))
+
+
+@config_group.command("compose")
+@click.argument("path", type=click.Path(path_type=Path, dir_okay=False))
+@click.option(
+    "--dry-run",
+    "preview",
+    is_flag=True,
+    default=False,
+    help="Print the file and write nothing.",
+)
+@click.pass_obj
+def config_compose(options: GlobalOptions | None, path: Path, preview: bool) -> None:
+    """Write a first config by answering questions.
+
+    The command asks about one database product: its targets and how the
+    tool logs in to each, then whether the file should manage application
+    passwords and whether `sql run` should be set up. For application
+    passwords it asks where they live: a HashiCorp or OCI vault, or, with no
+    vault and no `prod` target, a local file store. Each answer is checked
+    as you give it, and one the tool would refuse is asked again.
+
+    No password is asked for. A login names where its password comes from:
+    an environment variable, the OS keyring, a prompt at each run, or an
+    Oracle wallet. The command opens no connection.
+
+    The file is written to PATH, readable only by you, with comments that
+    explain each section. PATH must not exist: the command never overwrites
+    a file. At the end it offers to run `doctor` with the new file, and exits
+    with doctor's exit code if you accept. `--dry-run` prints the file and
+    writes nothing.
+
+    The command needs a terminal. It is not a run: it has no JSON output and
+    reads no configuration, so it refuses the global options written before
+    it, `--output` among them, except `--color`. `SOPULI_DRY_RUN` and a
+    profile's dry run do not apply to it: they guard changes to accounts and
+    stores, and this command only creates a new file of its own.
+    """
+    # Not a run, as `about` is not (03-json-output.md, "outside the rule"): it
+    # asks questions, so it has no `--output json` form, and a `command` enum
+    # value that no document carries is a branch a consumer could never reach.
+    # So no `global_options` and no `Invocation`. `--dry-run` is the verb's
+    # own flag, bound to `preview` so it is not mistaken for the global one.
+    given = options or GlobalOptions()
+    check_vault_token(given, GlobalOptions())
+    if written := about_refusals(given):
+        raise click.UsageError(
+            f"{', '.join(written)} cannot be honoured by `config compose`, which is "
+            "not a run:\n"
+            "       it asks questions and writes one new file: no configuration, no "
+            "settings, no machine-readable form"
+        )
+    path = path.absolute()
+    if not (is_a_terminal(sys.stdin) and is_a_terminal(sys.stdout)):
+        raise click.UsageError("config compose asks questions, so it needs a terminal")
+    if path.exists():
+        raise click.UsageError(f"{path} exists, and config compose never overwrites a file")
+    if not path.parent.is_dir():
+        raise click.UsageError(f"{path.parent} is not a folder; make it first")
+
+    try:
+        answers = ask_answers(_ClickAsker())
+    except (click.Abort, KeyboardInterrupt) as exc:
+        # P5 puts an abort on 8, as every run's exit handler does; click alone
+        # would print "Aborted!" and exit 1. Nothing has been written.
+        click.echo("sopuli: aborted", err=True)
+        raise SystemExit(ExitCode.ABORTED) from exc
+    text = render_compose(answers)
+    # A failure here is a bug in the renderer: every answer was checked.
+    validate_text(text)
+
+    if preview:
+        click.echo(text, nl=False)
+        return
+
+    with create_owner_only(path) as handle:
+        handle.write(text.encode("utf-8"))
+    for line in compose_next_steps(answers, path):
+        click.echo(line)
+
+    if not click.confirm("Run doctor with the new file now?", default=True):
+        return
+    # A process of its own, so doctor reads the new file as any later run will,
+    # through discovery and every layer of the boundary.
+    finished = subprocess.run(  # noqa: S603 - our own interpreter and module
+        [sys.executable, "-m", "sopuli", "--config", str(path), "doctor"], check=False
+    )
+    if finished.returncode:
+        raise SystemExit(finished.returncode)
+
+
+class _ClickAsker:
+    """:class:`sopuli.compose_flow.Asker` on click's prompts."""
+
+    def text(self, prompt: str, *, default: str | None = None) -> str:
+        return str(click.prompt(prompt, default=default, show_default=bool(default)))
+
+    def choice(self, prompt: str, options: tuple[str, ...], *, default: str | None = None) -> str:
+        return str(click.prompt(prompt, type=click.Choice(options), default=default))
+
+    def confirm(self, prompt: str, *, default: bool) -> bool:
+        return click.confirm(prompt, default=default)
+
+    def say(self, message: str) -> None:
+        click.echo(message)
 
 
 def main() -> None:

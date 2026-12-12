@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import Any
 
 from sopuli.config.errors import ROOT
@@ -28,7 +29,7 @@ from sopuli.config.fields import reject_unknown_keys
 from sopuli.config.loading import TOP_LEVEL_KEYS, build_config
 from sopuli.config.model import Config
 from sopuli.config.secret_refs import SecretRef
-from sopuli.config.targets import EXTERNAL
+from sopuli.config.targets import ADMIN_PASSWORD_ENV, EXTERNAL
 from sopuli.config.yaml_loader import parse_yaml
 
 __all__ = [
@@ -41,6 +42,7 @@ __all__ = [
     "Store",
     "TargetAnswer",
     "default_template",
+    "next_steps",
     "preview",
     "render",
     "target_entry",
@@ -225,6 +227,35 @@ def target_entry(answer: TargetAnswer, product: str) -> dict[str, Any]:
     if oracle:
         entry["oracle"] = oracle
     return entry
+
+
+def next_steps(answers: Answers, path: PurePath) -> tuple[str, ...]:
+    """What to do after the file is written: what each login needs before the
+    first run, then the commands that check the file and reach the targets."""
+    lines = [f"Wrote {path}.", ""]
+    needs: list[str] = []
+    for who, credential in _credentials(answers):
+        if credential.method == "env":
+            variable = credential.password_env or ADMIN_PASSWORD_ENV
+            needs.append(f"  set {variable} to the {who}'s password")
+        elif credential.method == "keyring":
+            needs.append(f"  store the {who}'s password: sopuli keyring set {credential.entry}")
+    if needs:
+        lines += ["Before the first run:", *dict.fromkeys(needs), ""]
+    lines += [
+        "Check the file:",
+        f"  sopuli --config {path} config validate",
+        "See whether every target can be reached:",
+        f"  sopuli --config {path} doctor",
+    ]
+    return tuple(lines)
+
+
+def _credentials(answers: Answers) -> list[tuple[str, Credential]]:
+    found = [(f"admin login of {target.name}", target.admin) for target in answers.targets]
+    if answers.run_as is not None:
+        found.append(("`sql run` login", answers.run_as))
+    return found
 
 
 def render(answers: Answers) -> str:

@@ -1854,7 +1854,10 @@ naming the server and the setting:
 - a `PUBLIC_URL` whose host is neither `base_url`'s nor the configured
   `public_host` (`../design/01-configuration.md`). The link carries the
   key, so a misconfigured or compromised server would otherwise send it to a
-  host the config never named (#1852).
+  host the config never named (#1852). A `PUBLIC_URL` that is not a plain
+  `scheme://host[:port]` address, such as one with a `\`, an `@` or a space
+  before its path, is refused too, because a browser may open another host
+  from it than the one the check reads.
 
 **A link scanner can use up the view.** Chat link previews and mail scanners
 open links. In Yopass 16.0.1's page, a link without its key fetches nothing

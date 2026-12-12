@@ -195,6 +195,26 @@ def test_a_public_url_on_a_named_host_passes(url: str, public_host: str | None) 
     assert refusal(_public(url), ttl="1h", base_url=BASE, public_host=public_host) is None
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example.net\\@yopass.example.com/",
+        "https://evil.example.net@yopass.example.com/",
+        "https://user:pw@yopass.example.com/",
+        "https://[yopass.example.com/",
+        "https://yopass.example.com\t/",
+        "https://yopass.example .com/",
+    ],
+    ids=["backslash-at", "userinfo-evil", "userinfo", "unmatched-bracket", "tab", "space"],
+)
+def test_a_public_url_that_is_not_a_plain_address_is_refused(url: str) -> None:
+    """A browser and urlsplit read these differently, or not at all, so the
+    host the link would open cannot be told (#1852 review)."""
+    message = refusal(_public(url), ttl="1h", base_url=BASE, public_host="read.example.com")
+    assert message is not None
+    assert "PUBLIC_URL" in message
+
+
 def test_no_public_url_needs_no_host() -> None:
     assert refusal(ServerPolicy.from_config(DEFAULT_CONFIG), ttl="1h", base_url=BASE) is None
 

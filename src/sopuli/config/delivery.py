@@ -118,6 +118,12 @@ PATH_KEYS = ("ttl", "prefix", "vault")
 #: (decision #445).
 LINK_KEYS = ("base_url", "ttl", "split_key", "public_host")
 
+#: `public_host`: a host name alone, labels of letters, digits and ``-``
+#: joined by ``.``. No scheme, port, path, user or IP literal.
+_HOST_NAME = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*"
+)
+
 #: The keys `onepassword_share:` takes, all required. There is no key for
 #: view-once: the tool always asks for it (#446).
 ONEPASSWORD_KEYS = ("onepassword_vault", "ttl", "token")
@@ -446,7 +452,7 @@ def _build_link(raw: Any, *, at: KeyPath) -> LinkDelivery:
     public_host = optional_string(block, "public_host", at=at)
     if public_host is not None:
         public_host = public_host.strip()
-        if not public_host or urlsplit(f"//{public_host}").hostname != public_host.lower():
+        if not _HOST_NAME.fullmatch(public_host):
             raise ConfigError(
                 "`public_host` must be a host name alone",
                 at=at.key("public_host"),

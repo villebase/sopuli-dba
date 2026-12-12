@@ -35,6 +35,7 @@ imports it with both blocked.
 
 from __future__ import annotations
 
+import re
 import secrets
 import time
 from collections.abc import Callable, Mapping
@@ -42,7 +43,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
 
 from sopuli.config.errors import ROOT, ConfigError
 from sopuli.config.plain_http import plain_http_scheme
@@ -174,6 +174,30 @@ def ttl_seconds(ttl: str) -> int:
     return int(ttl[:-1]) * UNITS[ttl[-1]]
 
 
+#: A plain address: a scheme, ``//``, a host name or a bracketed IPv6
+#: address, an optional port, then a path, a query, a fragment or nothing.
+#: No user information, ``@``, ``\`` or whitespace.
+_PLAIN_ADDRESS = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://(?P<host>[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?(?:[/?#]|$)"
+)
+
+
+def url_host(url: str) -> str | None:
+    """The host of ``url``, in lower case, or ``None`` where ``url`` is not a
+    plain address.
+
+    ``urlsplit`` and a browser disagree on some addresses: a browser reads
+    ``\\`` as ``/`` in an ``https`` address, so it opens ``evil.example.net``
+    from ``https://evil.example.net\\@yopass.example.com/``, where
+    ``urlsplit`` finds ``yopass.example.com``. Only an address both read the
+    same way is given a host: no ``\\``, no ``@`` before the path, and no
+    whitespace or control character anywhere (#1852)."""
+    if "\\" in url or any(ord(c) <= 0x20 or c == "\x7f" for c in url):
+        return None
+    found = _PLAIN_ADDRESS.match(url)
+    return found["host"].lower() if found else None
+
+
 def refusal(
     policy: ServerPolicy, *, ttl: str, base_url: str = "", public_host: str | None = None
 ) -> str | None:
@@ -205,8 +229,14 @@ def refusal(
                 f"the server's PUBLIC_URL uses {scheme}, and the person's browser would load "
                 f"the page that reads the key from it"
             )
-        host = (urlsplit(policy.public_url).hostname or "").lower()
-        allowed = {(urlsplit(base_url).hostname or "").lower()}
+        host = url_host(policy.public_url)
+        if host is None:
+            return (
+                "the server's PUBLIC_URL is not a plain address, scheme://host[:port] and a "
+                "path, so the host a browser would open from it cannot be told; the link it "
+                "builds carries the key"
+            )
+        allowed = {url_host(base_url)}
         if public_host is not None:
             allowed.add(public_host.lower())
         if host not in allowed:

@@ -611,6 +611,9 @@ def test_public_host_is_read() -> None:
         "read.example.com/x",
         "u@read.example.com",
         "",
+        "[read.example.com",
+        "read.example.com\\x",
+        "read..example.com",
     ],
 )
 def test_a_public_host_that_is_not_a_host_alone_is_refused(host: str) -> None:

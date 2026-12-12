@@ -76,8 +76,11 @@ DRIVER_NOT_IMPLEMENTED = "SOPULI-20006"
 #: What an audit keeps for the others is not, so they are refused rather
 #: than guessed at (#1852): the left and right single quotation marks, the
 #: single high-reversed-9 quotation mark, the prime, the modifier letters
-#: apostrophe, prime and turned comma, and the fullwidth apostrophe.
-MSSQL_QUOTE_LIKE = "'‘’‛′ʼʹʻ＇"
+#: apostrophe, prime, turned comma and vertical line, the acute accent, the
+#: saltillo, the Hebrew geresh, and the fullwidth apostrophe. The backtick is
+#: not: it is ASCII, which the batch reads as itself, and no T-SQL string
+#: ends with it.
+MSSQL_QUOTE_LIKE = "'‘’‛′ʼʹʻˈ´ꞌ׳＇"
 
 #: Every command that connects to a target, by the run document's command name,
 #: and so every command :func:`require_command` gates. A driver that lists its

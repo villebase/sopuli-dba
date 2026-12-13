@@ -106,6 +106,7 @@ def test_doctor_reaches_the_server_and_reports_what_it_is(
         "expire_on_reset",
         "expire_password",
         "password_rollover",
+        "password_value",
         "role_lookup",
     ]
     assert scope["encryption"]["method"] == "tls"

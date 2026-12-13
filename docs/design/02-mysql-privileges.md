@@ -531,8 +531,15 @@ server's own rounds, from `caching_sha2_password_digest_rounds`, which any
 account reads. It agrees with the hash the server computes for the same
 password, salt and rounds, and a password set this way logs in
 (`02_client_hash_probe.py`, CH1, CH2 and CH5). The stored hash writes the
-rounds in thousands, so a server whose rounds are not a multiple of 1,000 is
-refused before anything is sent.
+rounds in thousands, so the tool does not set a password on a server whose
+rounds are not a multiple of 1,000. Nor on one set above 100,000 rounds: the
+server takes up to 4,095,000, and the client computes each hash, which took
+0.25 s at 100,000 and 1.7 s at 1,000,000 on a laptop (#1852). The rounds are
+read with the session's scope, which then lacks `password_value`. `creds
+apply`, `creds rotate`, `account reset-password`, and `user apply` for an
+account it would create, refuse such a target at plan time, exit 5, before
+any target changes (#1861). The driver refuses again before it sends, and
+names the value.
 
 The account is named as `mysql.user` spells it, each part between backquotes:
 `ALTER USER` takes no bind parameters. A backquoted name escapes only a doubled
@@ -684,6 +691,13 @@ account.
   `APPLICABLE_ROLES` (`13_statement_run_probe.py`, #1714). For a write it reads
   `INFORMATION_SCHEMA.TABLES` and `ENGINES`, which list the tables it has a
   privilege on, to refuse a write to one without transactions (UC-3 §4).
+- **The account `sql run` connects as holds no write on the `mysql`
+  schema.** `sql run` refuses DDL, but an `UPDATE` of `mysql.user` is an
+  ordinary write, and it changes an account; so does a statement that calls
+  a `SQL SECURITY DEFINER` routine whose definer may
+  ([#1851](../decisions/log.md#1851)). So it holds no `INSERT`, `UPDATE` or
+  `DELETE` on `mysql.*` or on `*.*`, no `CREATE USER` or `GRANT OPTION`, and
+  no `EXECUTE` on a definer routine whose definer holds one of them.
 
 ## 9. UC-4 adds no grant to the tool account
 

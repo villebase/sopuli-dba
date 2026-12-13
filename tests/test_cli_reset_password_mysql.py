@@ -24,6 +24,7 @@ from sopuli.driver.protocol import (
     EXPIRE_ON_RESET,
     EXPIRE_PASSWORD,
     KEEP_ROLLOVER,
+    PASSWORD_VALUE,
     ROLE_LOOKUP,
     Encryption,
     Scope,
@@ -67,7 +68,7 @@ class FakeSession:
         return Scope(
             type="server",
             read_write=True,
-            capabilities=frozenset({EXPIRE_PASSWORD, EXPIRE_ON_RESET, ROLE_LOOKUP}),
+            capabilities=frozenset({EXPIRE_PASSWORD, EXPIRE_ON_RESET, PASSWORD_VALUE, ROLE_LOOKUP}),
             encryption=Encryption(method=ENCRYPTION_TLS),
         )
 

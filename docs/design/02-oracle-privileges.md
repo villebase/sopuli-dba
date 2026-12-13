@@ -1870,6 +1870,16 @@ names in `run_as:`. The usual choice is the DBA's personal account.
   user, because the tool never opens a connection with `admin:` to learn one.
 - ADR-001 is unchanged. The service account still holds `ALTER USER` and
   nothing else, and §3 still lists what it must never hold.
+- **The account `sql run` connects as holds no right to change a user.**
+  `sql run` refuses DDL by the statement's first keyword, but a plain read,
+  `SELECT f() FROM dual`, where `f` runs DDL in an autonomous transaction,
+  gets past both the keyword check and `SET TRANSACTION READ ONLY`, as UC-3 says,
+  and changes what `f`'s owner may change
+  ([#1851](../decisions/log.md#1851)). So it holds no `ALTER USER`, `CREATE
+  USER`, `DROP USER`, `GRANT ANY PRIVILEGE`, `GRANT ANY ROLE` or `EXECUTE
+  ANY PROCEDURE`, no `DBA`, and no `EXECUTE` on a definer-rights procedure
+  whose owner holds one of them. `user apply`'s run-as account holds some of
+  these, so it is not the account for `sql run`.
 
 ---
 

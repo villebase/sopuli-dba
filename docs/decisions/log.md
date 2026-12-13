@@ -6828,6 +6828,11 @@ the register.
      a statement can list undeclared accounts. The tool lists nothing on its
      own, and the operator's statement and the account's own grants decide.
      DDL is refused, so a write cannot change an account.
+     [#1851](#1851) later decided it: a statement can still change an
+     account where the run-as account's grants allow it, such as an
+     `UPDATE` of MySQL's `mysql.user`, or a read that calls a routine
+     running DDL, so the documents say that a statement is bounded by those
+     grants, and the login holds no right to change accounts.
   Both exceptions are added to CLAUDE.md and to `00-principles.md`.
 - **Why:**
   1. Oracle reports the rows a statement matched, not the rows it changed. A
@@ -7453,3 +7458,95 @@ the register.
   on during the run, reading `IsExpired`, and turning it off again: the
   login is expired for a moment, and the refusal comes during the run, not
   at plan time (invariant 4). A warning, or nothing.
+
+## #1850
+
+- **Decided:** 2026-12-11, #1850
+- **Question:** PostgreSQL role names are case-sensitive, and the driver
+  matched a declared name by `upper()`. Where the one role found was spelled
+  another way, such as the quoted `"ACME_APP"` for a declared `acme_app`, the
+  tool changed it, though the config declares another role. How should a
+  declared name match a role?
+- **Decision:** The maintainer's, as recommended (option B). `upper()` still
+  finds the candidates, and two candidates are still refused. The one
+  candidate is the declared role only when it is spelled as the config spells
+  it, or as PostgreSQL folds an unquoted name, `A` to `Z` in lower case. Any
+  other spelling is refused, with the role's spelling in the message: exit 9
+  for an account or a `role:` predicate, and exit 5 at `user apply`'s plan
+  for a role it would grant or the account must hold.
+- **Why:** it closes the gap and keeps every config that names a role as
+  PostgreSQL folds it, or as the server spells it. It refuses where it would
+  otherwise guess.
+- **Rejected:** matching only the lower-cased name (option A): a quoted
+  mixed-case role could then never be declared.
+
+## #1851
+
+- **Decided:** 2026-12-11, #1851
+- **Question:** invariant 5, UC-3 §6 and [#1658](#1658) said that `sql
+  run` refuses DDL, "so a write cannot change an account". A write can:
+  `UPDATE mysql.user` on MySQL, `UPDATE mysql.global_priv` on MariaDB, a
+  superuser's `UPDATE pg_authid` on PostgreSQL, `INSERT … EXEC('GRANT …')`
+  on SQL Server, and on Oracle a function with an autonomous transaction that
+  runs DDL. The first four were classified as ordinary writes. Should the
+  wording be corrected, or should such writes also be refused?
+- **Decision:** The maintainer's, as recommended (option A). Correct the
+  wording: DDL is refused, and what a statement can change is bounded by the
+  run-as account's grants. Each product's `02-*-privileges.md` says that the
+  login `sql run` connects as holds no right to change accounts, and none to
+  run a routine that has one, and on MariaDB that `user apply`'s run-as
+  account, which needs `UPDATE ON mysql.*`, is not reused for `sql run`. The
+  review of the change found that a read can change an account too, through
+  an Oracle autonomous transaction or PostgreSQL's `dblink_exec` (UC-3 §3),
+  so the guidance covers every `sql run`, not only `--write`.
+- **Why:** a function, a procedure, a trigger or an autonomous transaction
+  reaches anything the account can reach, so refusing the writes that name
+  a grant table would make the claim look true when it is not. The account's
+  grants are the real control, as #1658 already says for reads.
+- **Rejected:** also refusing writes that name the grant tables, and `EXEC`
+  inside a statement (option B): a partial guard gives false assurance.
+
+## #1855
+
+- **Decided:** 2026-12-12, #1855
+- **Question:** after #1850 the verbs take a declared PostgreSQL name as the
+  role spelled as the config spells it, or as an unquoted name folds, while
+  `report accounts` and `account list` still matched names by `upper()`. So
+  a report counted a quoted `"ACME_APP"` as the declared `acme_app`, which
+  every verb refuses. Should the read paths follow #1850, or keep `upper()`
+  and document the difference?
+- **Decision:** The maintainer's, as recommended (option A). On PostgreSQL
+  a name keys as itself where the server has a role spelled so, and
+  otherwise as it folds. A server role then keys as itself, and a declared
+  name as the role the verbs would take, so one key serves both sides. A
+  role spelled another way is listed as undeclared, and the declared name
+  as missing. A report rule's `*` pattern reaches a role spelled as the
+  pattern is, or as it folds. Names the config compares with each other,
+  or with `--account`, are still compared by `upper()`, as invariant 5
+  compares them.
+- **Why:** a report exists to show where the config and the server
+  disagree, and this is such a disagreement. Keeping `upper()` would hide
+  the case #1850 refuses.
+- **Rejected:** keeping `upper()` on the read paths and documenting the
+  difference (option B).
+
+## #1861
+
+- **Decided:** 2026-12-12, #1861
+- **Question:** #1852 refused a MySQL server whose
+  `caching_sha2_password_digest_rounds` is above 100,000, but only when the
+  driver built the hash, after earlier targets in the run may have changed.
+  Should the refusal move to plan time, or be accepted as a fourth exception
+  to invariant 4?
+- **Decision:** The maintainer's, as recommended (option A). The MySQL
+  session reports `password_value` where the rounds, read with the scope,
+  are a multiple of 1,000 and at most 100,000. `creds apply`, `creds
+  rotate`, `account reset-password`, and `user apply` for an account it
+  would create, refuse a MySQL target without it at plan time, exit 5, as
+  they refuse a MariaDB one (#1310). `creds finish-rollover` checks
+  `password_value` only where its close sends a password, which on MySQL it
+  does not. The driver's refusal before it sends stays.
+- **Why:** the session already read the rounds with its scope, so the check
+  costs no query, and it keeps invariant 4 without an exception.
+- **Rejected:** keeping the refusal at hash time and recording it as an
+  exception to invariant 4 (option B).

@@ -35,6 +35,7 @@ from sopuli.config.fields import (
     choice,
     mapping,
     optional_bool,
+    optional_string,
     reject_unknown_keys,
     required_prefix,
     required_string,
@@ -112,9 +113,16 @@ WRAPPED_KEYS = ("ttl", "vault")
 PATH_KEYS = ("ttl", "prefix", "vault")
 
 #: The keys `one_time_link:` takes. `base_url` and `ttl` are required;
-#: `split_key` is optional and ``false`` by default. There is no key for
-#: one-time: the tool always asks for it (decision #445).
-LINK_KEYS = ("base_url", "ttl", "split_key")
+#: `split_key` is optional and ``false`` by default, and `public_host` is
+#: optional. There is no key for one-time: the tool always asks for it
+#: (decision #445).
+LINK_KEYS = ("base_url", "ttl", "split_key", "public_host")
+
+#: `public_host`: a host name alone, labels of letters, digits and ``-``
+#: joined by ``.``. No scheme, port, path, user or IP literal.
+_HOST_NAME = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*"
+)
 
 #: The keys `onepassword_share:` takes, all required. There is no key for
 #: view-once: the tool always asks for it (#446).
@@ -380,6 +388,9 @@ def _build_link(raw: Any, *, at: KeyPath) -> LinkDelivery:
     against the server's `/config` at plan time.
 
     `split_key` is **optional** and ``false`` by default.
+
+    `public_host` is **optional**: a host name alone, which the server's
+    `PUBLIC_URL` may name besides `base_url`'s host (#1852).
     """
     block = mapping(raw, at=at)
     reject_unknown_keys(block, allowed=LINK_KEYS, at=at)
@@ -438,10 +449,23 @@ def _build_link(raw: Any, *, at: KeyPath) -> LinkDelivery:
         ),
     )
     split_key = optional_bool(block, "split_key", at=at)
+    public_host = optional_string(block, "public_host", at=at)
+    if public_host is not None:
+        public_host = public_host.strip()
+        if not _HOST_NAME.fullmatch(public_host):
+            raise ConfigError(
+                "`public_host` must be a host name alone",
+                at=at.key("public_host"),
+                hint=(
+                    "write the host of the server's PUBLIC_URL, such as `yopass.example.com`, "
+                    "with no scheme, port, path or user"
+                ),
+            )
     return LinkDelivery(
         base_url=base_url.removesuffix("/"),
         ttl=ttl,
         split_key=split_key is True,
+        public_host=public_host,
     )
 
 

@@ -22,7 +22,7 @@ checked by :func:`check_personal_mysql_accounts`. A report rule's
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 
 from sopuli.config.codes import HOSTLESS_REPORT_NAME
@@ -800,6 +800,25 @@ def account_key(product: str) -> Callable[[str], object]:
         return name if split is None else (split[0], fold_mysql_host(split[1]))
 
     return mysql_key
+
+
+def ascii_lower(name: str) -> str:
+    """``name`` with ``A`` to ``Z`` in lower case, and nothing else, as the
+    server folds an unquoted identifier in a multibyte encoding such as UTF-8."""
+    return "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in name)
+
+
+def postgres_role_key(name: str, roles: Collection[str]) -> str:
+    """The PostgreSQL role ``name`` stands for, among the server's ``roles``.
+
+    A role name is case-sensitive, and a declared name names the role spelled
+    as the config spells it, or as an unquoted name folds (#1850). So a name
+    keys as itself where the server has a role spelled so, and otherwise as
+    :func:`ascii_lower` folds it. One key serves both sides: a server role
+    keys as itself, and a declared name as the role the verbs would take, so
+    a role spelled another way, such as a quoted ``"ACME_APP"`` for a declared
+    ``acme_app``, keys apart from it (#1855)."""
+    return name if name in roles else ascii_lower(name)
 
 
 def mysql_host_token(host: str) -> str:

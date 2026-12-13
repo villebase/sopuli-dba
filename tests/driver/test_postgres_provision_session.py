@@ -172,7 +172,7 @@ def _reads(
     def answer(query: Any, params: Any) -> list[tuple[Any, ...]]:
         if query == roles_module.ROLE_NAME_QUERY:
             return (
-                [("acme_app_user",)] if params[0].upper() == "ACME_APP_USER" else [("Acme_Role",)]
+                [("acme_app_user",)] if params[0].upper() == "ACME_APP_USER" else [("acme_role",)]
             )
         if query == provisioning.INHERIT_OPTION_ROW:
             return [(options,)]
@@ -190,7 +190,7 @@ def test_a_grant_names_the_role_as_pg_roles_spells_it() -> None:
     assert session.apply_action(
         "ACME_APP_USER", Action(ActionKind.GRANT, "ACME_ROLE", None), DESIRED
     )
-    assert session.connection.sent == ['GRANT "Acme_Role" TO "acme_app_user" WITH INHERIT TRUE']
+    assert session.connection.sent == ['GRANT "acme_role" TO "acme_app_user" WITH INHERIT TRUE']
 
 
 def test_a_grant_before_16_has_no_inherit_option() -> None:
@@ -198,7 +198,7 @@ def test_a_grant_before_16_has_no_inherit_option() -> None:
 
     session.apply_action("acme_app_user", Action(ActionKind.GRANT, "ACME_ROLE", None), DESIRED)
 
-    assert session.connection.sent == ['GRANT "Acme_Role" TO "acme_app_user"']
+    assert session.connection.sent == ['GRANT "acme_role" TO "acme_app_user"']
 
 
 def test_a_revoke_that_removed_the_membership_is_done() -> None:

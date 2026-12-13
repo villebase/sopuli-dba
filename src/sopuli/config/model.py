@@ -1377,11 +1377,17 @@ class LinkDelivery:
     ``split_key`` prints the link without the key, and the key, as two values
     for two channels. ``False`` by default, because the person then has to type
     the key.
+
+    ``public_host`` is the host the server's `PUBLIC_URL` may name besides
+    ``base_url``'s, such as a public name in front of a server the tool
+    reaches by an internal one. A `PUBLIC_URL` on any other host is refused,
+    because the link it builds carries the key (#1852).
     """
 
     base_url: str
     ttl: str
     split_key: bool = False
+    public_host: str | None = None
 
 
 @dataclass(frozen=True)

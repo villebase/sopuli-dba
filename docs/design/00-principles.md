@@ -158,7 +158,7 @@ capability set, and commands degrade or refuse explicitly rather than silently.
 | `account_creation` | The session may create an account, which UC-4's `user apply` needs for a missing one | `CREATE USER` in `SESSION_PRIVS`, held directly or through a role. The run-as account's, never the service account's (`02-oracle-privileges.md` §10). PostgreSQL: `CREATEROLE` on `current_user` (UC-4 §7.2). MySQL: `CREATE USER` in `SHOW GRANTS`, held directly or through an active role (`02-mysql-privileges.md` §9) |
 | `role_admin` | The session may grant and revoke any role. Without it, `user apply` needs `ADMIN OPTION` on each role it grants or revokes, read per role at plan time (UC-4 §7.1) | `GRANT ANY ROLE` in `SESSION_PRIVS`. MySQL: `ROLE_ADMIN` in `SHOW GRANTS` |
 | `account_alteration` | The session may change another account, which UC-4's `user apply` needs for an existing account's default roles and attributes | `ALTER USER` in `SESSION_PRIVS`, held directly or through a role. The run-as account's (`02-oracle-privileges.md` §10). MySQL: `CREATE USER` in `SHOW GRANTS`, which `SET DEFAULT ROLE` on another account needs (UC-4 §7.3) |
-| `password_value` | The server takes the password value the driver computes on the client (invariant 15) | not reported. MariaDB only: reported unless a password validation plugin is active and `strict_password_validation` is `ON`, which refuses every value (#1310) |
+| `password_value` | The server takes the password value the driver computes on the client (invariant 15) | not reported. MariaDB: reported unless a password validation plugin is active and `strict_password_validation` is `ON`, which refuses every value (#1310). MySQL: reported where `caching_sha2_password_digest_rounds` is a multiple of 1,000 and at most 100,000, the rounds the driver hashes with (#1861) |
 
 A PostgreSQL session reports `role_lookup`, and `account_creation` where
 `current_user` has `CREATEROLE`, and none of the others. It never reports
@@ -166,6 +166,7 @@ A PostgreSQL session reports `role_lookup`, and `account_creation` where
 revokes, on every release (UC-4 §7.2). A MySQL
 session reports `role_lookup`; `password_rollover`, `expire_password` and
 `expire_on_reset` where the server has `caching_sha2_password_digest_rounds`;
+`password_value` where the driver hashes with that variable's value;
 `account_creation` and `account_alteration` where the session holds `CREATE
 USER`, as the tool account does; `role_admin` where it holds `ROLE_ADMIN`;
 and none of the others. On MySQL the tool opens the window itself, with
@@ -177,7 +178,10 @@ window by sending the new and the old value joined by `OR`, and ends it by
 sending the current value alone (#1271). `creds apply`, `creds rotate`,
 `creds finish-rollover` and `account reset-password` refuse a MariaDB target
 without `password_value` at plan time, exit 5, and the driver refuses before
-it sends.
+it sends. `creds apply`, `creds rotate` and `account reset-password` refuse a
+MySQL target without it the same way, and so does `user apply` for an
+account it would create. MySQL's `creds finish-rollover` sends no password,
+so it needs none.
 
 A SQL Server session reports `expire_on_reset` and none of the others:
 `MUST_CHANGE` comes only with a new password, so a login can be given a
@@ -597,8 +601,9 @@ path, with fictional passwords, as `dumps` wrote them:
   the store reports no `cas`.
 - **Every read gets P4's check**, as the config file does: a store file that
   someone other than its owner can reach is refused before it is decrypted,
-  and on POSIX so is one owned by a user other than the tool's own or root,
-  as for the config file. Only a regular file is
+  and so is one owned by a user other than the tool's own or the
+  administrator (root; `Administrators` or `SYSTEM` on Windows), as for the
+  config file. Only a regular file is
   read: a pipe or a device at `addr` is refused before anything is read
   from it, without waiting for a writer.
 - **`data` is a JSON object of plain values.** A value JSON cannot hold as it
@@ -973,7 +978,7 @@ equivalent.
 | Concern | Linux/macOS | Windows |
 |---|---|---|
 | Config path | XDG / `/etc/sopuli` | `%APPDATA%` / `%PROGRAMDATA%` |
-| Config permission check | refuse on any `0o077` bit — group/world access of any kind, not only read — and on an owner other than the effective user or root | walk the DACL; refuse any ACE granting read *or write* to a SID outside {owner, `OWNER RIGHTS`, `CREATOR OWNER`, `SYSTEM`, `Administrators`} |
+| Config permission check | refuse on any `0o077` bit — group/world access of any kind, not only read — and on an owner other than the effective user or root | walk the DACL; refuse any ACE granting read *or write* to a SID outside {owner, `OWNER RIGHTS`, `CREATOR OWNER`, `SYSTEM`, `Administrators`}, and refuse an owner other than the process token's user, `Administrators` or `SYSTEM` |
 | Secret in memory | best-effort zeroing, documented as best-effort | same |
 | Path handling | never string-concatenate paths | same |
 | Line endings | write LF, read LF/CRLF | same |
@@ -1169,8 +1174,14 @@ first question is where their test database runs.
   list the accounts the config does not declare on their own.
   `sql run` (UC-3) reads whatever the connecting account may read, so a
   statement the operator writes can list undeclared accounts. The tool lists
-  nothing itself, and DDL is refused, so a write cannot change an account
-  ([#1376](../decisions/log.md#1376), [#1658](../decisions/log.md#1658)).
+  nothing itself ([#1376](../decisions/log.md#1376),
+  [#1658](../decisions/log.md#1658)). It refuses DDL, but what a statement
+  can change is bounded only by the run-as account's grants: a write to the
+  server's own grant tables can change an account, and so can a read or a
+  write that calls a function or a procedure. So the login any `sql run`
+  connects as holds no right to change accounts, and none to run a routine
+  that has one, as each product's `02-*-privileges.md` says
+  ([#1851](../decisions/log.md#1851)).
   On the writing side, `user apply` (UC-4) creates only an account that an
   entry names in `accounts:`, never one a predicate would admit
   ([#1742](../decisions/log.md#1742)).

@@ -17,6 +17,7 @@ import pytest
 
 from sopuli.config.model import ExpandedTarget, Target
 from sopuli.driver.postgres import password
+from sopuli.driver.postgres.roles import RoleSpellingError
 from sopuli.driver.protocol import DriverError, Scope, Timeouts, UnsupportedCapabilityError
 from sopuli.exit_codes import ExitCode
 from sopuli.secrets import Secret
@@ -129,14 +130,29 @@ def test_libpq_is_asked_for_scram_whatever_the_server_s_setting() -> None:
 
 
 def test_the_role_is_named_as_pg_roles_spells_it() -> None:
+    """``ACME_WEB_USER`` declared names the role an unquoted name folds to."""
+    session = _session()
+    session.connection.role_rows = [
+        ("acme_web_user", False, True, False, False, False, False, False, None, False, [], [], None)
+    ]
+
+    session.set_password("ACME_WEB_USER", Secret(PASSWORD))
+
+    assert "Identifier('acme_web_user')" in _text(session.connection.sent[0])
+
+
+def test_a_role_spelled_another_way_is_not_changed() -> None:
+    """``"Acme_Web_User"`` is another role than the declared ``acme_web_user``
+    (#1850): nothing is sent to it."""
     session = _session()
     session.connection.role_rows = [
         ("Acme_Web_User", False, True, False, False, False, False, False, None, False, [], [], None)
     ]
 
-    session.set_password(ROLE, Secret(PASSWORD))
+    with pytest.raises(RoleSpellingError, match='matches only the role "Acme_Web_User"'):
+        session.set_password(ROLE, Secret(PASSWORD))
 
-    assert "Acme_Web_User" in _text(session.connection.sent[0])
+    assert session.connection.sent == []
 
 
 def test_a_non_ascii_password_is_sent_to_libpq_as_utf8() -> None:

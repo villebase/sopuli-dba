@@ -313,11 +313,14 @@ def is_declared(account: str, declared: Collection[str]) -> bool:
     ASCII: ``'acme_ıt'.upper()`` is ``'ACME_IT'``, while its casefold keeps the
     dotless i (#1208).
 
-    The residual risk is an estate holding both `ACME_WEB_USER` and a quoted
-    `"acme_web_user"` as genuinely different accounts, where this would accept
-    one on the strength of the other's declaration. That is worth naming and not
-    worth solving: a binding addresses one account, and an estate spelling two
-    accounts the same way has a problem this check would not be the first to hit.
+    The account reaching this check is the one the driver looked up, so the
+    driver decides which account a declared name means, and this comparison
+    cannot narrow it. Where a product's names are case-sensitive, the driver
+    does not reach another spelling: MySQL and MariaDB look the user up
+    exactly (``same_mysql_account``), and PostgreSQL refuses two roles that
+    differ only in case, and a single role spelled other than the config
+    spells it or an unquoted name folds (#1850). Oracle and SQL Server
+    compare as their catalog does.
     """
     return account.upper() in {name.upper() for name in declared}
 

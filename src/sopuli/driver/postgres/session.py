@@ -576,7 +576,7 @@ class PostgresSession(ClosesConnection):
         is the account. ``account`` is the existing account, which a group
         role's members refuse. ``declared`` is ignored: a role name has no
         host part."""
-        del declared, desired, sets_default, attributes
+        del declared, sets_default, attributes
         createrole = self.scope().supports(ACCOUNT_CREATION)
         with self._cursor() as cursor:
             return provisioning.missing(
@@ -588,6 +588,7 @@ class PostgresSession(ClosesConnection):
                 createrole=createrole,
                 account=account,
                 create=create,
+                declared_roles=frozenset() if desired is None else desired.roles,
             )
 
     def create_account(self, account: str, secret: Secret, desired: Desired) -> None:
@@ -644,9 +645,9 @@ class PostgresSession(ClosesConnection):
             raise ValueError(f"no PostgreSQL statement for the action {action}")
         require_read_write(self.scope(), target=self.target.name)
         with self._cursor() as cursor:
-            spelling, ambiguous = provisioning.account_spelling(cursor, account)
-        if ambiguous is not None or spelling is None:
-            what = f"matches more than one role: {ambiguous}" if ambiguous else "does not exist"
+            spelling, problem = provisioning.account_spelling(cursor, account)
+        if problem is not None or spelling is None:
+            what = problem or "does not exist"
             raise DriverError(
                 f'account "{account}" {what} on target "{self.target.name}"',
                 hint="the cluster changed after the plan read it; run `user apply` again",

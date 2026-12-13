@@ -670,7 +670,9 @@ parses. The server then keeps it with the password left out or masked
 one character of the password's end for each `'` in it. So **the tool
 refuses, at plan time, a seen reset on SQL Server whose policy's alphabet
 holds `'`**, with exit 5, naming the target and the policy
-([#1601](../decisions/log.md#1601)). The refusal needs no connection, and the
+([#1601](../decisions/log.md#1601)). An alphabet that holds a character
+that looks like `'`, such as `’` (U+2019) or `ʼ` (U+02BC), is refused too:
+what an audit keeps for one is not measured (#1852). The refusal needs no connection, and the
 capability it names is `seen_reset_quote`. A reset draws from the one
 policy the rules that admit the account name, and from `defaults.policy`
 only where none names one ([#1605](../decisions/log.md#1605)). Only the
@@ -849,6 +851,18 @@ login.
   database they name, and the permissions on the objects. Any login reads
   `ORIGINAL_LOGIN()`, `SUSER_SNAME()`, `SERVERPROPERTY('ServerName')` and
   `DB_NAME()` (`17_statement_run_probe.py`, S1 and S9, #1729).
+- **The login `sql run` connects as holds no right to change a login or a
+  user.** `sql run` refuses DDL by the statement types the plan lists, but
+  `INSERT INTO t EXEC('GRANT …')` lists as an `INSERT`, and the statement
+  inside the `EXEC` is not examined; a procedure the login may run reaches
+  the same way, and one created `WITH EXECUTE AS OWNER`, or signed by a
+  certificate whose user holds a right, runs with that right
+  ([#1851](../decisions/log.md#1851)). So it is not a `sysadmin` and holds
+  no `CONTROL SERVER`, `ALTER ANY LOGIN` or `IMPERSONATE`, in each database
+  no `db_owner`, `db_securityadmin`, `db_accessadmin`, `ALTER ANY USER` or
+  `ALTER ANY ROLE`, and no `EXECUTE` on a module that runs as, or is signed
+  for, a principal that holds one. `user apply`'s run-as login holds some of
+  these, so it is not the login for `sql run`.
 
 ## 9. UC-4 adds no grant to the tool login
 

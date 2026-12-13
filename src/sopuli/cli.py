@@ -70,6 +70,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol, TypeVar, runtime_checkable
@@ -150,6 +151,7 @@ from sopuli.config.products import (
     account_matcher,
     fold_mysql_host,
     mysql_account,
+    postgres_role_key,
     product_name,
     quoted_or_padded,
     tls_setting,
@@ -160,7 +162,14 @@ from sopuli.config.secret_refs import SecretRef
 from sopuli.config.selection import LeftOut, narrow, narrow_to_pairs
 from sopuli.config.selection import select as select_targets
 from sopuli.config.sharing import native_layouts, pinned_versions, unsure_layouts
-from sopuli.config.targets import MARIADB, MSSQL, MSSQL_STRICT, MYSQL, USER_AT_HOST_TYPES
+from sopuli.config.targets import (
+    MARIADB,
+    MSSQL,
+    MSSQL_STRICT,
+    MYSQL,
+    POSTGRESQL,
+    USER_AT_HOST_TYPES,
+)
 from sopuli.config.vault_env import ADDR_FLAG, DEFAULT_STORE_VARIABLE
 from sopuli.constraints import AccountConstraints, Constraints, reuse_restricted
 from sopuli.delivery import DeliveryBackend, Handover, Receipt
@@ -237,6 +246,7 @@ from sopuli.driver.grants import PrivilegeSurvey, PrivilegeViewState
 from sopuli.driver.mariadb.admin import RUN_AS_GRANT_HINT as MARIADB_RUN_AS_GRANT_HINT
 from sopuli.driver.mssql.admin import DENIED_SECURITY, PARTIAL_READ, ROLE_LOOKUP_REMEDY
 from sopuli.driver.mysql.admin import RUN_AS_GRANT_HINT as MYSQL_RUN_AS_GRANT_HINT
+from sopuli.driver.mysql.password import VALUE_HINT as MYSQL_VALUE_HINT
 from sopuli.driver.mysql_family.errors import COLUMN_ACCESS_DENIED, TABLE_ACCESS_DENIED
 from sopuli.driver.oracle.wallet import survey as wallet_survey
 from sopuli.driver.protocol import (
@@ -4434,7 +4444,10 @@ def _delivery_backends(
 
         settings = delivery.one_time_link
         link = yopass.Yopass(
-            base_url=settings.base_url, ttl=settings.ttl, split_key=settings.split_key
+            base_url=settings.base_url,
+            ttl=settings.ttl,
+            split_key=settings.split_key,
+            public_host=settings.public_host,
         )
         link.preflight(account=account, target=reached[0].name if reached else "")
         if run.dry_run:
@@ -4887,7 +4900,11 @@ def _declared_names(
     carrying the profile are one person, and must be one row. A listing that
     shows one account twice is worse than one that omits it: it misreports the
     size of the whitelist an operator is reviewing. On MySQL ``jdoe@%`` and
-    ``JDOE@%`` are two accounts, and two rows (#1225).
+    ``JDOE@%`` are two accounts, and two rows (#1225). On PostgreSQL a role
+    name is case-sensitive, so ``acme_dev_alice`` enumerated and a predicate's
+    quoted ``"ACME_DEV_ALICE"`` are two roles, and two rows; ``ACME_DEV_ALICE``
+    enumerated and a predicate's ``acme_dev_alice`` are one, as the verbs take
+    them (:func:`~sopuli.config.products.postgres_role_key`, #1855).
 
     First occurrence wins, so file order leads and predicates fill in behind it,
     which keeps a reviewer's listing aligned with the file they are reading it
@@ -4896,10 +4913,18 @@ def _declared_names(
     ``--account`` filters here, after resolution, by the same comparison. UC-2
     2's rule for the flag: it narrows the resolved set and never extends it.
     """
-    key = account_key(target.target.type)
+    resolved = [
+        (rule, _resolve_rule(session, rule, target))
+        for rule in account_list.rules_on(config, target.name)
+    ]
+    key: Callable[[str], object] = account_key(target.target.type)
+    if target.target.type == POSTGRESQL:
+        # A predicate's names are the server's spelling.
+        roles = {name for rule, names in resolved if not rule.accounts for name in names}
+        key = partial(postgres_role_key, roles=roles)
     seen: dict[object, tuple[str, PersonalAccountRule]] = {}
-    for rule in account_list.rules_on(config, target.name):
-        for name in _resolve_rule(session, rule, target):
+    for rule, names in resolved:
+        for name in names:
             seen.setdefault(key(name), (name, rule))
 
     named = list(seen.values())
@@ -14157,8 +14182,10 @@ def _require_encryption(
 
 
 #: The products whose driver reports whether the server takes the password
-#: value it computes (:data:`~sopuli.driver.protocol.PASSWORD_VALUE`, #1310).
-PASSWORD_VALUE_TYPES = frozenset({MARIADB})
+#: value it computes (:data:`~sopuli.driver.protocol.PASSWORD_VALUE`): MariaDB
+#: where no validation plugin refuses it (#1310), and MySQL where the tool
+#: hashes with the server's rounds (#1861).
+PASSWORD_VALUE_TYPES = frozenset({MARIADB, MYSQL})
 
 #: The products whose session asks the server, before a change, which version
 #: of the password value it takes (``hash_version``, #1564).
@@ -14277,27 +14304,34 @@ def _require_password_value(
     config: Config,
     *,
     scopes: dict[str, Scope | None],
+    types: frozenset[str] | None = None,
 ) -> None:
-    """Refuse, at plan time, a MariaDB target whose password validation plugin
-    refuses every value the driver sends (#1310).
+    """Refuse, at plan time, a target that would refuse every password value
+    the driver sends, or one the driver does not compute: a MariaDB target
+    whose password validation plugin refuses it (#1310), and a MySQL target
+    whose ``caching_sha2_password_digest_rounds`` the tool does not hash with
+    (#1861).
 
     Invariant 4: while a plugin such as ``simple_password_check`` is active and
-    ``strict_password_validation`` is on, the server answers every change with
-    a plain ``1396`` (``12_password_check_probe.py``). Exit 5, naming
-    ``password_value``, the target and the setting, before any password is
-    drawn; the driver's own refusal, when it sends, names the plugins. One
-    connection per MariaDB target, shared through ``scopes``, and none for
-    another product. A target whose scope this cannot read is left
-    to the run, and the driver asks again before it sends.
+    ``strict_password_validation`` is on, MariaDB answers every change with
+    a plain ``1396`` (``12_password_check_probe.py``). On MySQL the driver
+    would refuse the target only when it builds the hash, after earlier
+    targets may have changed. Exit 5, naming ``password_value``, the target
+    and the setting, before any password is drawn; the driver's own refusal,
+    when it sends, names the plugins or the rounds. One connection per target
+    of ``types``, :data:`PASSWORD_VALUE_TYPES` unless given, shared through
+    ``scopes``, and none for another product. A
+    target whose scope this cannot read is left to the run, and the driver
+    asks again before it sends.
     """
+    checked = PASSWORD_VALUE_TYPES if types is None else types
     for expanded in targets:
-        if expanded.target.type not in PASSWORD_VALUE_TYPES:
+        if expanded.target.type not in checked:
             continue
         scope = _plan_scope(expanded, run, config, scopes)
         if scope is not None:
-            require_capability(
-                scope, PASSWORD_VALUE, target=expanded.name, hint=password_value_hint()
-            )
+            hint = MYSQL_VALUE_HINT if expanded.target.type == MYSQL else password_value_hint()
+            require_capability(scope, PASSWORD_VALUE, target=expanded.name, hint=hint)
 
 
 def _require_seen_expiry(
@@ -16491,7 +16525,9 @@ def creds_finish_rollover(
     documents = _read_documents(keys, stores, run=run)
     # MariaDB ends a window by sending the current value, which a password
     # validation plugin refuses (#1310): said before the question.
-    _require_password_value(_targets_of(config, bindings), run, config, scopes={})
+    _require_password_value(
+        _targets_of(config, bindings), run, config, scopes={}, types=CLOSE_SETS_PASSWORD_TYPES
+    )
     if demand is not None:
         _ask_environments(plan, run, demand, action=action, noun="window")
         # Read again after the answer, as `creds generate` does: it can take

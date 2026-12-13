@@ -236,7 +236,7 @@ def test_a_role_without_admin_option_and_a_guarded_role_are_named(cluster: Clust
         f'role "{cluster.guarded_role}": holds pg_read_server_files, which guardrail '
         "check 4 refuses",
         f'role "{cluster.hand_role}": no ADMIN OPTION',
-        "role ACME_NO_SUCH_ROLE",
+        "role acme_no_such_role",
     )
 
 

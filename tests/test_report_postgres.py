@@ -26,6 +26,7 @@ from sopuli.driver.registry import DRIVERS
 from sopuli.driver.survey import SurveyedAccount, ValidUntil
 from sopuli.output.document import SCHEMA_VERSION
 from sopuli.report_accounts import (
+    ACCOUNT_MISSING,
     CHECKS,
     NO_RULE,
     NOT_APPLICABLE_OUTCOME,
@@ -298,6 +299,46 @@ def test_an_application_role_that_cannot_log_in_is_a_problem() -> None:
 def test_an_undeclared_role_is_information() -> None:
     found = row(config(), role("acme_leftover", can_login=False))
     assert found.state == UNDECLARED
+
+
+def _states(cfg: Config, *surveyed: SurveyedAccount) -> dict[str, str]:
+    return {found.account: found.state for found in evaluate(PG, cfg, surveyed)}
+
+
+def test_a_role_spelled_another_way_is_not_the_declared_one() -> None:
+    """Role names are case-sensitive: a quoted ``"ACME_WEB_USER"`` is another
+    role than the declared ``acme_web_user``, which the verbs refuse (#1850).
+    The report lists it as undeclared, and the declared role as missing (#1855)."""
+    cfg = config({"accounts": ["acme_web_user"], "login": "allowed"})
+    assert _states(cfg, role("ACME_WEB_USER")) == {
+        "ACME_WEB_USER": UNDECLARED,
+        "acme_web_user": ACCOUNT_MISSING,
+    }
+
+
+@pytest.mark.parametrize("declared", ["acme_web_user", "ACME_WEB_USER", "Acme_Web_User"])
+def test_a_declared_name_reaches_the_role_it_folds_to(declared: str) -> None:
+    """An unquoted name folds to lower case, so each of these names the role
+    ``acme_web_user``, as the verbs take it."""
+    cfg = config({"accounts": [declared], "login": "allowed"})
+    assert _states(cfg, role("acme_web_user")) == {"acme_web_user": REPORT_OK}
+
+
+def test_a_name_spelled_as_the_server_does_reaches_that_role() -> None:
+    cfg = config({"accounts": ["ACME_WEB_USER"], "login": "allowed"})
+    assert _states(cfg, role("ACME_WEB_USER")) == {"ACME_WEB_USER": REPORT_OK}
+
+
+@pytest.mark.parametrize(
+    ("pattern", "reached"),
+    [("acme_*", {"acme_web_user"}), ("ACME_*", {"acme_web_user", "ACME_API_USER"})],
+)
+def test_a_pattern_reaches_roles_spelled_as_it_is_or_as_it_folds(
+    pattern: str, reached: set[str]
+) -> None:
+    cfg = config({"accounts": [pattern], "login": "allowed"})
+    states = _states(cfg, role("acme_web_user"), role("ACME_API_USER"))
+    assert {name for name, state in states.items() if state == REPORT_OK} == reached
 
 
 def test_a_built_in_role_is_left_out_unless_named() -> None:

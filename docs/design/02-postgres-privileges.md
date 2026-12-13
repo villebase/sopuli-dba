@@ -403,9 +403,16 @@ Two more facts come from the same read:
   any password until somebody moves the date, so a new password does not fix
   it.
 
-A name is matched by `upper()`, as the config compares names (invariant 5). The
-role keeps the spelling `pg_roles` gives back. Two roles whose names differ only
-in case are refused, because the config cannot tell them apart.
+A name finds its candidates by `upper()`, as the config compares names
+(invariant 5). Two roles whose names differ only in case are refused, because
+the config cannot tell them apart. Role names are case-sensitive, so the one
+role found is the declared role only when `pg_roles` spells it as the config
+does, or as an unquoted name folds: `A` to `Z` in lower case. `acme_app` and
+`ACME_APP` in the config both name the role `acme_app`. A quoted
+`"ACME_APP"` is another role, and a declared `acme_app` that finds only it
+is refused, exit 9, with the role's spelling in the message
+([#1850](../decisions/log.md#1850)). The role keeps the spelling `pg_roles`
+gives back.
 
 A `role:` predicate in `personal_accounts:` is resolved from the same two
 catalogs, so it needs no grant either. The role is matched as an account name
@@ -490,6 +497,16 @@ as the tool account. It connects as the run-as role, which the config names in
 - The run-as role needs nothing beyond what its statements need. It reads
   `pg_control_system()`, which every role may run by default, for the plan
   fingerprint, and `pg_auth_members`, which every role may read.
+- **The role `sql run` connects as is not a superuser, and holds no
+  `CREATEROLE`.** `sql run` refuses DDL, but a superuser's `UPDATE` of
+  `pg_authid` is an ordinary write. A read or a write that calls a
+  `SECURITY DEFINER` function runs with its owner's rights, so the role holds
+  no `EXECUTE` on one whose owner is a superuser or holds `CREATEROLE`. And
+  where the `dblink` extension is installed, any role may call
+  `dblink_exec()` in a read, which acts as whatever role its connection
+  string names, and the rollback does not undo it, as UC-3 says: revoke
+  `EXECUTE` on it from `PUBLIC`, or do not install it where `sql run`
+  connects ([#1851](../decisions/log.md#1851)).
 - ADR-001 is unchanged. The tool account still holds `CREATEROLE` and the
   `ADMIN OPTION` of §2.1, and §3 still lists what it must never hold.
 

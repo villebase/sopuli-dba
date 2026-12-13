@@ -8,6 +8,7 @@ someone makes Secret printable is worth more than a comment asking them not to.
 from __future__ import annotations
 
 import copy
+import hmac
 import json
 import pickle
 
@@ -65,6 +66,33 @@ def test_plain_json_dumps_refuses_rather_than_leaking(secret: Secret) -> None:
     """
     with pytest.raises(TypeError):
         json.dumps({"password": secret})
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "equal"),
+    [
+        ("hunter2", "hunter2", True),
+        ("hunter2", "hunter3", False),
+        ("hunter2", "hunter", False),
+        ("pä\udcff", "pä\udcff", True),
+    ],
+)
+def test_equality_compares_the_values(left: str, right: str, equal: bool) -> None:
+    """In constant time (#1852), and for any str: a lone surrogate too."""
+    assert (Secret(left) == Secret(right)) is equal
+
+
+def test_equality_is_constant_time(secret: Secret, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[bytes, bytes]] = []
+    real = hmac.compare_digest
+
+    def spy(a: bytes, b: bytes) -> bool:
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(hmac, "compare_digest", spy)
+    assert secret == Secret(secret.reveal())
+    assert len(calls) == 1
 
 
 def test_equality_does_not_leak_via_error_messages(secret: Secret) -> None:

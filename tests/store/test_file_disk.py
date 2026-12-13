@@ -22,6 +22,7 @@ from sopuli.config.permissions import check_permissions
 from sopuli.store.file import _disk
 from sopuli.store.file._disk import ABSENT, FileChangedError, digest_of, read, replace
 from sopuli.store.protocol import CasConflictError, StoreError
+from windows_owner import pretend_another_user_owns
 
 posix_only = pytest.mark.skipif(
     sys.platform == "win32", reason="POSIX file modes; Windows has no st_mode worth reading"
@@ -158,6 +159,37 @@ def test_read_refuses_a_file_everyone_can_read(store_file: Path) -> None:
 
     with pytest.raises(ConfigError, match="file store's file is accessible to"):
         read(store_file)
+
+
+@windows_only
+def test_read_refuses_a_file_another_user_owns(
+    store_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Owner-only access does not help: the owner can still rewrite the file."""
+    replace(store_file, b"ciphertext", expected=ABSENT)
+    pretend_another_user_owns(store_file, monkeypatch)
+
+    with pytest.raises(ConfigError, match="file store's file is owned by another user"):
+        read(store_file)
+
+
+def test_read_checks_the_file_it_opened(store_file: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check gets the open descriptor, so a path re-pointed after the open
+    cannot pass the check in place of the file read."""
+    replace(store_file, b"ciphertext", expected=ABSENT)
+    seen: list[int | None] = []
+
+    def spy(path: Path, **kwargs: object) -> None:
+        descriptor = kwargs.get("descriptor")
+        assert descriptor is None or isinstance(descriptor, int)
+        seen.append(descriptor)
+        check_permissions(path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(_disk, "check_permissions", spy)
+    read(store_file)
+
+    assert seen, "read must check the file"
+    assert seen[0] is not None, "read must pass its open descriptor"
 
 
 # ----------------------------------------------------------------- replace ---

@@ -56,6 +56,8 @@ POLICIES = {
     "wide": {"password": {"length": 24, "charset": "printable_ascii"}},
     "custom-quote": {"password": {"length": 24, "charset": "custom", "allow": "abcdefgh'0123"}},
     "custom-plain": {"password": {"length": 24, "charset": "custom", "allow": "abcdefgh0123"}},
+    "custom-curly": {"password": {"length": 24, "charset": "custom", "allow": "abcdefgh’0123"}},
+    "custom-modifier": {"password": {"length": 24, "charset": "custom", "allow": "abcdefghʼ0123"}},
 }
 
 
@@ -87,6 +89,18 @@ def test_a_seen_reset_whose_policy_can_draw_a_quote_is_refused(policy: str) -> N
     assert 'target "mssql-dev"' in str(caught.value)
     assert repr(policy) in str(caught.value.hint)
     assert "`'`" in str(caught.value.hint)
+
+
+@pytest.mark.parametrize(("policy", "held"), [("custom-curly", "’"), ("custom-modifier", "ʼ")])
+def test_a_character_that_looks_like_a_quote_is_refused(policy: str, held: str) -> None:
+    """What an audit keeps for one is not measured, so it is refused (#1852)."""
+    found = config([{"accounts": ["acme_jdoe"], "policy": policy}])
+
+    with pytest.raises(UnsupportedCapabilityError) as caught:
+        refused(found)
+
+    assert f"`{held}`" in str(caught.value.hint)
+    assert "looks like" in str(caught.value.hint)
 
 
 @pytest.mark.parametrize("policy", ["plain", "custom-plain"])
@@ -222,11 +236,13 @@ def test_an_account_no_rule_names_counts_every_predicate_policy() -> None:
 
 def test_only_sql_server_names_the_character() -> None:
     """The registry says which products keep part of a seen password in
-    clear, and why: SQL Server alone, by measurement (#1601)."""
+    clear, and why: SQL Server alone, by measurement (#1601). The `'` is
+    measured; the characters that look like it are refused unmeasured (#1852)."""
     assert {name for name, entry in DRIVERS.items() if entry.seen_reset_unmasked} == {"mssql"}
     unmasked = DRIVERS["mssql"].seen_reset_unmasked
     assert unmasked is not None
-    assert unmasked[0] == "'"
+    assert unmasked[0][0] == "'"
+    assert all(not one.isascii() for one in unmasked[0][1:])
     assert "batch-completed" in unmasked[1]
 
 

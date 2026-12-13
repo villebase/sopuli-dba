@@ -71,6 +71,17 @@ DRIVER_NOT_INSTALLED = "SOPULI-20002"
 #: module's ``SOPULI-20002`` are two.
 DRIVER_NOT_IMPLEMENTED = "SOPULI-20006"
 
+#: SQL Server's ``'``, and the characters that look like it: a seen reset
+#: whose policy can draw one is refused. The ``'`` is measured (#1601).
+#: What an audit keeps for the others is not, so they are refused rather
+#: than guessed at (#1852): the left and right single quotation marks, the
+#: single high-reversed-9 quotation mark, the prime, the modifier letters
+#: apostrophe, prime, turned comma and vertical line, the acute accent, the
+#: saltillo, the Hebrew geresh, and the fullwidth apostrophe. The backtick is
+#: not: it is ASCII, which the batch reads as itself, and no T-SQL string
+#: ends with it.
+MSSQL_QUOTE_LIKE = "'‘’‛′ʼʹʻˈ´ꞌ׳＇"
+
 #: Every command that connects to a target, by the run document's command name,
 #: and so every command :func:`require_command` gates. A driver that lists its
 #: commands lists these, so a new command reaches every driver at once; a mode
@@ -398,10 +409,11 @@ DRIVERS: dict[str, DatabaseDriver] = {
         not_applicable=frozenset({"profile", "valid_until"}),
         no_profiles="SQL Server has no profiles; declare these logins by name with `accounts:`",
         seen_reset_unmasked=(
-            "'",
+            MSSQL_QUOTE_LIKE,
             "a seen reset sends the password in clear, and a server audit's batch-completed "
             "record keeps one character of the password's end for each `'` "
-            "(02-mssql-privileges.md section 6.3)",
+            "(02-mssql-privileges.md section 6.3); a character that looks like `'` is "
+            "refused too, since what the audit keeps for one is not measured",
         ),
         login_check_preflight=True,
         reset_keeps_policy_flags=True,

@@ -1055,7 +1055,9 @@ class MssqlSession(StatementRunning, ClosesConnection):
         (:func:`~sopuli.driver.mssql.provisioning.missing`). ``desired``
         carries ``mssql.databases``, and ``attributes`` holds
         ``policy_flags`` where the plan sets the login's flags, which needs
-        ALTER ANY LOGIN. ``profile`` is ignored: the verb names a
+        ALTER ANY LOGIN. Flags that turn ``CHECK_EXPIRATION`` on are tried in
+        a rolled-back transaction, except in a session found read-only,
+        which the plan refuses anyway (#1814). ``profile`` is ignored: the verb names a
         profile for every account, since SQL Server has none, and so are
         ``declared`` and ``sets_default``: a login has no host, and there is
         no default-role step."""
@@ -1073,6 +1075,7 @@ class MssqlSession(StatementRunning, ClosesConnection):
                 create=create is not None,
                 tablespaces=tablespaces,
                 flags=POLICY_FLAGS in attributes,
+                trial=self.scope().read_write is not False,
             )
         )
 

@@ -4451,7 +4451,15 @@ name. The finished file is validated once more before it is written.
 **What it refuses or never writes.**
 
 - PATH that exists: the command never overwrites a file. A PATH whose folder
-  does not exist. Both exit 2 before the first question.
+  does not exist. Both exit 2 before the first question; under `--dry-run`,
+  which writes nothing, neither is checked. A PATH that appears while the
+  questions are asked exits 2 too, and a write that fails partway, such as on
+  a full disk, removes what it wrote, so the next run is not refused.
+- A typed answer with a control character, a Unicode line break (U+0085,
+  U+2028, U+2029) or a format character, such as a bidi override or a
+  zero-width space: it is asked again, with the character named. YAML reads
+  those breaks as line ends, so one would end a comment early, and a format
+  character makes the file show something other than what the loader reads.
 - A secret value. No question asks for one (invariant 1).
 - KV version 1. It has no compare-and-set, so a changing command would need
   `locking: advisory-only`, and compose never writes a weakened safety setting.

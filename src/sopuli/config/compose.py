@@ -246,7 +246,11 @@ def next_steps(answers: Answers, path: PurePath) -> tuple[str, ...]:
             variable = credential.password_env or ADMIN_PASSWORD_ENV
             needs.setdefault(f"  set {variable} to the password of", []).append(who)
         elif credential.method == "keyring":
-            entry = f"sopuli keyring set {credential.entry}"
+            name = credential.entry or ""
+            # The shell strips quotes, so a leading `-` would still be read as
+            # an option: `--` ends the options instead.
+            ends = "-- " if name.startswith("-") else ""
+            entry = f"sopuli keyring set {ends}{_shell_word(name)}"
             needs.setdefault(f"  store with `{entry}` the password of", []).append(who)
     if needs:
         lines += [
@@ -571,6 +575,20 @@ def _address(secret: SecretRef | None, vault: str | None) -> str:
     if secret.vault is not None or vault is None:
         return str(secret)
     return f"{vault}:{secret}"
+
+
+def _shell_word(word: str) -> str:
+    """``word`` as one argument a DBA can paste into bash or PowerShell.
+
+    Bare when it holds only letters, digits and ``._:/@-`` and does not start
+    with ``@``, which PowerShell reads as splatting; otherwise in single
+    quotes, which both shells read literally. A ``'`` is doubled inside them,
+    PowerShell's escape for it; bash would need ``'\\''``, so such a name is
+    shown in PowerShell's form, the platform the tool is most used on.
+    """
+    if word and not word.startswith("@") and all(c.isalnum() or c in "._:/@-" for c in word):
+        return word
+    return "'" + word.replace("'", "''") + "'"
 
 
 def _listed(names: list[str]) -> str:

@@ -8,6 +8,7 @@ falls out of step with the schema fails here rather than in a DBA's first run.
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import PurePosixPath
 
 import pytest
 
@@ -21,6 +22,7 @@ from sopuli.config.compose import (
     Store,
     TargetAnswer,
     default_template,
+    next_steps,
     preview,
     render,
     validate_text,
@@ -324,3 +326,32 @@ def test_preview_says_nothing_about_sharing_across_environments() -> None:
     lines = preview(answers, "acme")
 
     assert not any("share this password" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    ("entry", "shown"),
+    [
+        ("sopuli/db-admin", "sopuli keyring set sopuli/db-admin"),
+        # Single quotes: bash and PowerShell both read them literally.
+        ("acme dev admin", "sopuli keyring set 'acme dev admin'"),
+        ("acme $dev", "sopuli keyring set 'acme $dev'"),
+        # The shell strips quotes, so click would still read `-acme` as an
+        # option: `--` ends the options instead.
+        ("-acme", "sopuli keyring set -- -acme"),
+        # A bare leading `@` is splatting in PowerShell.
+        ("@admin", "sopuli keyring set '@admin'"),
+        ("acme@dev", "sopuli keyring set acme@dev"),
+    ],
+)
+def test_the_keyring_command_is_quoted_only_when_it_must_be(entry: str, shown: str) -> None:
+    # #1869: printed unquoted, an entry with a space was a command that did
+    # not work as shown.
+    target = replace(
+        dev_target("postgresql"),
+        admin=Credential("keyring", username="sopuli_svc", entry=entry),
+    )
+    answers = Answers("postgresql", (target,))
+
+    steps = "\n".join(next_steps(answers, PurePosixPath("/x/sopuli.yaml")))
+
+    assert f"`{shown}`" in steps

@@ -17,6 +17,7 @@ password typed into one by mistake is not shown back.
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import replace
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Protocol
@@ -103,8 +104,51 @@ class Asker(Protocol):
     def say(self, message: str) -> None: ...
 
 
+class _PlainText:
+    """An :class:`Asker` that asks again for text holding a control character
+    or a Unicode line break (#1869).
+
+    YAML reads U+0085, U+2028 and U+2029 as line breaks, so one typed into a
+    value written beside a comment would end the comment early. The loader
+    refuses a control character, but its message names a position in the
+    file, not the answer that held it.
+    """
+
+    def __init__(self, asker: Asker) -> None:
+        self._asker = asker
+
+    def text(self, prompt: str, *, default: str | None = None) -> str:
+        while True:
+            answer = self._asker.text(prompt, default=default)
+            bad = next((c for c in answer if unicodedata.category(c) in UNPRINTABLE), None)
+            if bad is None:
+                return answer
+            self._asker.say(
+                f"That answer holds U+{ord(bad):04X}, a control, format or line-break "
+                "character, which a config file cannot show as typed. Type it again "
+                "without it."
+            )
+
+    def choice(self, prompt: str, options: tuple[str, ...], *, default: str | None = None) -> str:
+        return self._asker.choice(prompt, options, default=default)
+
+    def confirm(self, prompt: str, *, default: bool) -> bool:
+        return self._asker.confirm(prompt, default=default)
+
+    def say(self, message: str) -> None:
+        self._asker.say(message)
+
+
+#: Unicode categories refused in a typed answer: controls (U+0085 among
+#: them), the line and paragraph separators, and format characters, such as
+#: a bidi override or a zero-width space, which make the file show something
+#: other than what the loader reads.
+UNPRINTABLE = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
 def ask_answers(asker: Asker) -> Answers:
     """Ask every question, and return answers that validate together."""
+    asker = _PlainText(asker)
     product = asker.choice("Database product", PRODUCTS)
     answers = Answers(product=product, targets=_ask_targets(asker, product))
 

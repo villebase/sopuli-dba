@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.98.0](https://github.com/villebase/sopuli-dba/compare/v0.97.1...v0.98.0) (2026-12-13)
+
+
+### Features
+
+* add config compose ([#1863](https://github.com/villebase/sopuli-dba/issues/1863)) ([#1868](https://github.com/villebase/sopuli-dba/issues/1868)) ([a1bb7a5](https://github.com/villebase/sopuli-dba/commit/a1bb7a5c5661ce698f46ab7950dd0615862fa37d))
+* render a composed config ([#1863](https://github.com/villebase/sopuli-dba/issues/1863)) ([#1867](https://github.com/villebase/sopuli-dba/issues/1867)) ([6601ee8](https://github.com/villebase/sopuli-dba/commit/6601ee8c870a4e5a32ad7095419821bd8253cbda))
+
+
+### Bug Fixes
+
+* close the gaps the final review of config compose left ([#1869](https://github.com/villebase/sopuli-dba/issues/1869)) ([#1871](https://github.com/villebase/sopuli-dba/issues/1871)) ([2d0ff23](https://github.com/villebase/sopuli-dba/commit/2d0ff230bb465d8ae897b5bb51e0738747d3ddba))
+* **mssql:** refuse turning CHECK_EXPIRATION on where it would expire the password ([#1814](https://github.com/villebase/sopuli-dba/issues/1814)) ([#1857](https://github.com/villebase/sopuli-dba/issues/1857)) ([f30baa4](https://github.com/villebase/sopuli-dba/commit/f30baa4b26756ba12906af53a798faa3687b9dbb))
+
 ## [0.97.1](https://github.com/villebase/sopuli-dba/compare/v0.97.0...v0.97.1) (2026-12-12)
 
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from pathlib import PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from sopuli.config.errors import ROOT
@@ -28,7 +29,7 @@ from sopuli.config.fields import reject_unknown_keys
 from sopuli.config.loading import TOP_LEVEL_KEYS, build_config
 from sopuli.config.model import Config
 from sopuli.config.secret_refs import SecretRef
-from sopuli.config.targets import EXTERNAL
+from sopuli.config.targets import ADMIN_PASSWORD_ENV, EXTERNAL
 from sopuli.config.yaml_loader import parse_yaml
 
 __all__ = [
@@ -41,6 +42,8 @@ __all__ = [
     "Store",
     "TargetAnswer",
     "default_template",
+    "key_folder",
+    "next_steps",
     "preview",
     "render",
     "target_entry",
@@ -231,6 +234,42 @@ def target_entry(answer: TargetAnswer, product: str) -> dict[str, Any]:
     return entry
 
 
+def next_steps(answers: Answers, path: PurePath) -> tuple[str, ...]:
+    """What to do after the file is written: what each login needs before the
+    first run, then the commands that check the file and reach the targets."""
+    lines = [f"Wrote {path}.", ""]
+    # One line per variable or keyring entry: logins that name the same one
+    # share its password, so the line names them all.
+    needs: dict[str, list[str]] = {}
+    for who, credential in _credentials(answers):
+        if credential.method == "env":
+            variable = credential.password_env or ADMIN_PASSWORD_ENV
+            needs.setdefault(f"  set {variable} to the password of", []).append(who)
+        elif credential.method == "keyring":
+            entry = f"sopuli keyring set {credential.entry}"
+            needs.setdefault(f"  store with `{entry}` the password of", []).append(who)
+    if needs:
+        lines += [
+            "Before the first run:",
+            *(f"{need} {_listed(whom)}" for need, whom in needs.items()),
+            "",
+        ]
+    lines += [
+        "Check the file:",
+        f"  sopuli --config {path} config validate",
+        "See whether every target can be reached:",
+        f"  sopuli --config {path} doctor",
+    ]
+    return tuple(lines)
+
+
+def _credentials(answers: Answers) -> list[tuple[str, Credential]]:
+    found = [(f"{target.name}'s admin login", target.admin) for target in answers.targets]
+    if answers.run_as is not None:
+        found.append(("the `sql run` login", answers.run_as))
+    return found
+
+
 def render(answers: Answers) -> str:
     """The whole config file for ``answers``, comments included."""
     sections = [
@@ -303,7 +342,7 @@ def _vaults(store: Store | None) -> str:
             f"    auth: {{ method: {store.auth_method} }}",
         ]
     else:
-        directory = store.identity.rsplit("/", 1)[0] if "/" in store.identity else "."
+        directory = key_folder(store.identity)
         lines += [
             "    # The passwords kept in one age-encrypted file on this machine. For",
             "    # trying the tool out: not for production, not for people's own",
@@ -505,6 +544,19 @@ def _oracle_flow(target: TargetAnswer) -> str:
     if target.oracle_container is not None:
         parts.append(f"container: {_quoted(target.oracle_container)}")
     return "{ " + ", ".join(parts) + " }" if parts else ""
+
+
+def key_folder(identity: str) -> str:
+    """The folder to make for an age key file, as the DBA wrote the path.
+
+    A Windows path (a drive, or a backslash) is split as Windows splits it,
+    anything else as POSIX does, so `~/sopuli-file/identity.txt` keeps its `/`
+    and `C:\\sopuli\\identity.txt` gives `C:\\sopuli`.
+    """
+    windows = PureWindowsPath(identity)
+    if windows.drive or "\\" in identity:
+        return str(windows.parent)
+    return str(PurePosixPath(identity).parent)
 
 
 def _address(secret: SecretRef | None, vault: str | None) -> str:

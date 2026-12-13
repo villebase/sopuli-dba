@@ -403,6 +403,11 @@ The config file is the whole point of the tool, so it is worth understanding
 rather than pasting. It is written in *YAML*, a plain-text format for structured
 data where indentation shows what belongs inside what.
 
+You can also let the tool write it: `sopuli config compose sopuli.yaml` asks
+about your databases, your vault and your applications, and writes a file with
+a comment on every section. It asks for no password, and it never overwrites a
+file. Read the file it writes against this section, then go on to section 4.
+
 The file says four things: which vaults may be used, which databases may be
 touched, what a password has to look like, and which account's password lives
 where. Save this as `sopuli.yaml`, in a folder of your own — **not** inside the

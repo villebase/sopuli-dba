@@ -663,7 +663,12 @@ def commands() -> Iterator[tuple[str, click.Command]]:
 #: line somebody has to write, held from both directions by the two tests under
 #: it. A verb that merely forgot `global_options` is still caught: it is caught
 #: unless its name is here.
-NOT_A_RUN = frozenset({"about"})
+#:
+#: `config compose` asks questions and writes one new file (#1863): no
+#: configuration, no settings, no estate, no socket, and so no `--output json`
+#: form either. Its own `--dry-run` binds to `preview`, a verb option, not the
+#: global one.
+NOT_A_RUN = frozenset({"about", "config.compose"})
 
 
 def runs() -> Iterator[tuple[str, click.Command]]:
@@ -702,7 +707,7 @@ def test_an_exempt_command_is_wholly_outside_the_machinery(dotted: str) -> None:
     and be joined in the middle by nothing. So the exemption asserts the whole
     shape -- none of the global options, and no place in the JSON contract.
     """
-    command = dict(commands())[f"sopuli {dotted}"]
+    command = dict(commands())["sopuli " + dotted.replace(".", " ")]
     names = {param.name for param in command.params}
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
 

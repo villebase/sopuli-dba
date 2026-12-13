@@ -24,7 +24,7 @@ generated from the same definitions that `--help` reads.
 
 ## Global options
 
-Every command except `about` takes these options, after the command name.
+Every command except `about`, `config compose` takes these options, after the command name.
 
 - `--debug`: Write debug output to stderr: each statement sent to a database and each request sent to a vault, with the time it took. Not a stable format.
 - `--color` `auto|always|never`: Colour in text output. Default: auto, which follows the terminal; NO_COLOR disables it.

@@ -3588,6 +3588,16 @@ global options. Giving `about` `--output json` would change what the command is.
 It would need the enum entry, a schema bump under §8, and a reason for the tool
 to answer one question in two places.
 
+**`sopuli config compose` is outside the rule for the same reason** (#1863). It
+asks questions at a terminal and writes one new config file, so it has no
+`--output json` form and emits no document. It reads no configuration and
+resolves no settings. Like `about`, it refuses the global options written
+before it by name, except `--color`, and it is in `NOT_A_RUN` and not in the
+`command` enum. Its `--dry-run` is its own option, written after the verb: it
+prints the file and writes nothing. `SOPULI_DRY_RUN` and a profile do not reach
+it, because those guard changes to accounts and stores, and the command makes
+neither.
+
 `--output json` is itself an option that has to parse. `sopuli config show
 --output jsom` is a usage error *in the request for JSON*, and the tool cannot
 honour a request it could not read. A rule such as "emit a document if the parse

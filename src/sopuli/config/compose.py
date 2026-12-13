@@ -1,0 +1,537 @@
+"""``config compose``'s pure half: answers in, a commented config out (#1863).
+
+``config compose`` asks a DBA about one product's targets and writes a first
+config. This module does no I/O: it holds the answers, renders them as YAML
+text with the comments a newcomer needs, and checks that text with the
+loader's own validation. Asking the questions and writing the file are the
+CLI verb's.
+
+**Text snippets, not a YAML dump.** PyYAML drops comments, and the file is
+meant to teach as it is read, as ``examples/`` does. Every value a person
+typed is written as a double-quoted scalar by :func:`_quoted`, so no answer
+can become YAML syntax. A value from a fixed list, such as an auth method or
+an Oracle scope, is written bare.
+
+**No secret is ever an answer.** A credential here is a *source* -- an
+environment variable's name, a keyring entry, ``prompt`` or a wallet -- never
+a value (invariant 1).
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+
+from sopuli.config.errors import ROOT
+from sopuli.config.fields import reject_unknown_keys
+from sopuli.config.loading import TOP_LEVEL_KEYS, build_config
+from sopuli.config.model import Config
+from sopuli.config.secret_refs import SecretRef
+from sopuli.config.targets import EXTERNAL
+from sopuli.config.yaml_loader import parse_yaml
+
+__all__ = [
+    "Answers",
+    "ApplicationAnswer",
+    "Credential",
+    "FileStore",
+    "HashicorpStore",
+    "OciStore",
+    "Store",
+    "TargetAnswer",
+    "default_template",
+    "preview",
+    "render",
+    "target_entry",
+    "validate_text",
+]
+
+#: Where a reader finds the sections each comment names.
+REFERENCE = "https://github.com/villebase/sopuli-dba/blob/main/docs/design/01-configuration.md"
+EXAMPLES = "https://github.com/villebase/sopuli-dba/tree/main/examples"
+
+RULE = "# " + "-" * 75
+
+
+@dataclass(frozen=True)
+class Credential:
+    """Where a login's password comes from: an ``admin:`` or a ``run_as:``.
+
+    ``method`` is a key of :data:`~sopuli.config.targets.ADMIN_METHODS` or
+    :data:`~sopuli.config.targets.RUN_AS_METHODS`. ``username`` is ``None``
+    only for ``external``, a wallet, which names its own user.
+    """
+
+    method: str
+    username: str | None = None
+    entry: str | None = None
+    password_env: str | None = None
+
+
+@dataclass(frozen=True)
+class TargetAnswer:
+    """One target, as the DBA described it."""
+
+    name: str
+    environment: str
+    dsn: str
+    admin: Credential
+    oracle_scope: str | None = None
+    oracle_container: str | None = None
+
+
+@dataclass(frozen=True)
+class HashicorpStore:
+    """A HashiCorp Vault, always KV version 2.
+
+    KV version 1 has no compare-and-set, so a changing command would need
+    ``locking: advisory-only``, and compose never writes a weakened safety
+    setting for the DBA (the spec, §5.6). ``auth_method`` is one that needs no
+    material written here: ``token`` or ``oidc``.
+    """
+
+    name: str
+    addr: str
+    mount: str
+    auth_method: str
+
+
+@dataclass(frozen=True)
+class OciStore:
+    """An OCI Vault. ``region`` ``None`` means the auth method's own."""
+
+    name: str
+    vault_id: str
+    compartment_id: str
+    key_id: str
+    region: str | None
+    auth_method: str
+
+
+@dataclass(frozen=True)
+class FileStore:
+    """A local, age-encrypted file. ``addr`` and ``identity`` are absolute or
+    start with ``~``. Compose names the identity; it never creates it."""
+
+    name: str
+    addr: str
+    identity: str
+
+
+Store = HashicorpStore | OciStore | FileStore
+
+
+@dataclass(frozen=True)
+class ApplicationAnswer:
+    """One application: its accounts, and where their passwords live."""
+
+    name: str
+    accounts: tuple[str, ...]
+    secret_template: str
+
+
+@dataclass(frozen=True)
+class Answers:
+    """Everything compose asked. One product for every target."""
+
+    product: str
+    targets: tuple[TargetAnswer, ...]
+    run_as: Credential | None = None
+    store: Store | None = None
+    applications: tuple[ApplicationAnswer, ...] = ()
+
+
+#: The products whose account names carry a host, as ``user@host``.
+MYSQL_FAMILY = ("mysql", "mariadb")
+
+#: The one policy compose writes. Valid on every product: ``alnum_safe`` holds
+#: no ``"`` (invariant 11) and no ``'``, and ``first_char: alpha`` is what an
+#: unquoted Oracle password needs.
+POLICY_NAME = "standard"
+
+
+def default_template(product: str, store: Store, application: str) -> str:
+    """The secret template compose proposes for ``application``.
+
+    One password per account and environment: no ``{target}``, so every
+    target of one environment shares it, which is the usual pattern (the
+    spec, §5.3). An application's accounts share one document, each under a
+    pointer of its own, ``#passwords/{account}``: a bare ``#{account}`` would
+    put every account's ``pending`` at the document root, which the loader
+    refuses (01-configuration.md, the stage collision rule). On MySQL and
+    MariaDB ``{host}`` keeps accounts of one user at different hosts apart.
+    An OCI secret is one name with no ``/`` (01-configuration.md §7), so the
+    parts of its name are joined with ``-`` there.
+    """
+    if isinstance(store, OciStore):
+        if product in MYSQL_FAMILY:
+            return f"{store.name}:{application}-{{env}}-{{host}}#passwords/{{user}}"
+        return f"{store.name}:{application}-{{env}}-db#passwords/{{account}}"
+    if product in MYSQL_FAMILY:
+        return f"{store.name}:{application}/{{env}}/{{host}}#passwords/{{user}}"
+    return f"{store.name}:{application}/{{env}}/db#passwords/{{account}}"
+
+
+def preview(answers: Answers, application: str) -> tuple[str, ...]:
+    """Where each of ``application``'s passwords would live, one line per
+    target and account, then a line for each password targets share.
+
+    The expansion is the config layer's own: the answers are rendered and
+    validated, and the lines are read from the bindings that result, so the
+    preview cannot disagree with what the tool will do. Raises
+    :class:`~sopuli.config.errors.ConfigError` if the answers do not validate.
+    """
+    config = validate_text(render(answers))
+    # The inline form has no name, so with one application every binding is it.
+    named = len(answers.applications) > 1
+    bindings = [
+        binding for binding in config.bindings if not named or binding.application == application
+    ]
+    lines: list[str] = []
+    sharing: dict[str, list[str]] = {}
+    for binding in bindings:
+        address = _address(binding.secret, binding.vault)
+        lines.append(f"{binding.target}, {binding.account}: {address}")
+        sharing.setdefault(address, []).append(binding.target)
+    for targets in sharing.values():
+        if len(targets) > 1:
+            lines.append(f"{_listed(targets)} share this password")
+    return tuple(lines)
+
+
+def validate_text(text: str) -> Config:
+    """The loader's validation of ``text``, with no file involved.
+
+    The same steps as a ``config validate`` of a file holding ``text``, less
+    the file checks: parse, refuse unknown top-level keys, build. Raises
+    :class:`~sopuli.config.errors.ConfigError`.
+    """
+    document = parse_yaml(text)
+    reject_unknown_keys(document, allowed=TOP_LEVEL_KEYS, at=ROOT)
+    return build_config(document)
+
+
+def target_entry(answer: TargetAnswer, product: str) -> dict[str, Any]:
+    """One target's mapping, as the loader reads it from ``targets:``.
+
+    The flow checks a target with :func:`~sopuli.config.targets.read_target`
+    as soon as it is described, so a bad DSN is re-asked at once.
+    """
+    entry: dict[str, Any] = {
+        "name": answer.name,
+        "type": product,
+        "environment": answer.environment,
+        "dsn": answer.dsn,
+        "admin": _credential_mapping(answer.admin),
+    }
+    oracle = _oracle_mapping(answer)
+    if oracle:
+        entry["oracle"] = oracle
+    return entry
+
+
+def render(answers: Answers) -> str:
+    """The whole config file for ``answers``, comments included."""
+    sections = [
+        _header(),
+        "version: 1",
+        _vaults(answers.store),
+        _defaults(answers),
+        _targets(answers),
+        _policies(answers),
+        _applications(answers),
+        _not_set_up(),
+    ]
+    return "\n\n".join(section for section in sections if section) + "\n"
+
+
+def _header() -> str:
+    return "\n".join(
+        [
+            "# A first sopuli config, written by `sopuli config compose`.",
+            "#",
+            "# Check it before you use it:",
+            "#     sopuli --config <this file> config validate",
+            "# Then see whether every target can be reached:",
+            "#     sopuli --config <this file> doctor",
+            "#",
+            "# Each section below names the section of the configuration reference",
+            "# that explains it:",
+            f"#     {REFERENCE}",
+        ]
+    )
+
+
+def _vaults(store: Store | None) -> str:
+    if store is None:
+        return ""
+    lines = [
+        RULE,
+        "# Where the passwords live. A vault is a server built to store secrets and",
+        "# hand them out. No secret is ever written in this file.",
+        "# Reference: section 3a, `vaults:`.",
+        RULE,
+        "vaults:",
+        f"  {_quoted(store.name)}:",
+    ]
+    if isinstance(store, HashicorpStore):
+        lines += [
+            "    type: hashicorp",
+            f"    addr: {_quoted(store.addr)}",
+            "    # A HashiCorp Vault keeps secrets under a named mount. Version 2 of its",
+            "    # key-value store keeps history, and lets the tool hold a lock.",
+            f"    mount: {_quoted(store.mount)}",
+            "    kv_version: 2",
+            "    # `token` reads the token from VAULT_TOKEN or ~/.vault-token. `oidc`",
+            "    # logs in through your browser. Other methods: the reference, `auth:`.",
+            f"    auth: {{ method: {store.auth_method} }}",
+        ]
+    elif isinstance(store, OciStore):
+        lines += [
+            "    type: oci",
+            "    # The vault, the compartment new secrets are created in, and the key",
+            "    # that encrypts them. None of these is a secret.",
+            f"    vault_id: {_quoted(store.vault_id)}",
+            f"    compartment_id: {_quoted(store.compartment_id)}",
+            f"    key_id: {_quoted(store.key_id)}",
+        ]
+        if store.region is not None:
+            lines.append(f"    region: {_quoted(store.region)}")
+        lines += [
+            "    # `config_file` reads ~/.oci/config, as the OCI CLI does.",
+            f"    auth: {{ method: {store.auth_method} }}",
+        ]
+    else:
+        directory = store.identity.rsplit("/", 1)[0] if "/" in store.identity else "."
+        lines += [
+            "    # The passwords kept in one age-encrypted file on this machine. For",
+            "    # trying the tool out: not for production, not for people's own",
+            "    # passwords, and no application on another machine can read it.",
+            '    # It needs the file extra:  pip install "sopuli-dba[file]"',
+            "    type: file",
+            f"    addr: {_quoted(store.addr)}",
+            "    # The key that opens the store. Make it once, before the first run,",
+            "    # and keep it readable only by you:",
+            f"    #     mkdir {directory}",
+            f"    #     age-keygen -o {store.identity}",
+            f"    identity: {{ file: {_quoted(store.identity)} }}",
+            "    # It must never hold a `prod` target's passwords.",
+            "    non_production: true",
+            "    # A file cannot hold a lock, so a changing command needs this to say",
+            "    # that you know two runs at once are not prevented.",
+            "    locking: advisory-only",
+        ]
+    return "\n".join(lines)
+
+
+def _policies(answers: Answers) -> str:
+    if not answers.applications:
+        return ""
+    return "\n".join(
+        [
+            RULE,
+            "# What a generated password has to look like.",
+            "# Reference: section 8, password charsets.",
+            RULE,
+            "policies:",
+            f"  {POLICY_NAME}:",
+            "    password:",
+            "      length: 24",
+            "      # Letters and digits plus a few punctuation characters that survive",
+            "      # shells, connection strings and Oracle quoting.",
+            "      charset: alnum_safe",
+            "      first_char: alpha",
+            "      require: { upper: 1, lower: 1, digit: 1, special: 1 }",
+        ]
+    )
+
+
+def _applications(answers: Answers) -> str:
+    if not answers.applications:
+        return ""
+    lines = [
+        RULE,
+        "# The accounts this file manages. This list is a whitelist: the tool never",
+        "# touches an account that is not on it.",
+        "#",
+        "# `secret_template` says where each account's password lives: the store,",
+        "# the path of a document in it, and after `#` the field in that document.",
+        "# {env} and {account} are filled in per target and per account, so one line",
+        "# covers every target. Without {target}, targets of one environment share",
+        "# one password.",
+        "# Reference: section 1 for applications, section 7 for the template.",
+        RULE,
+    ]
+    if len(answers.applications) == 1:
+        application = answers.applications[0]
+        lines += [
+            f"# The application {_quoted(application.name)}. With one application its keys sit",
+            "# at the top level; a second one moves both into an `applications:` list.",
+            "accounts:",
+            *(f"  - {_quoted(account)}" for account in application.accounts),
+            f"secret_template: {_quoted(application.secret_template)}",
+        ]
+        return "\n".join(lines)
+    lines.append("applications:")
+    for application in answers.applications:
+        accounts = ", ".join(_quoted(account) for account in application.accounts)
+        lines += [
+            f"  - name: {_quoted(application.name)}",
+            f"    accounts: [{accounts}]",
+            f"    secret_template: {_quoted(application.secret_template)}",
+        ]
+    return "\n".join(lines)
+
+
+def _defaults(answers: Answers) -> str:
+    lines: list[str] = []
+    if answers.store is not None and answers.applications:
+        lines += [
+            f"  vault: {_quoted(answers.store.name)}",
+            f"  policy: {POLICY_NAME}",
+        ]
+    if answers.run_as is not None:
+        lines += [
+            "  # The account `sopuli sql run` connects as. It runs a statement with",
+            "  # this account's own privileges, never with the admin login's.",
+            "  # Reference: section 3a, `run_as:`.",
+            f"  run_as: {_credential_flow(answers.run_as)}",
+        ]
+    if not lines:
+        return ""
+    return "\n".join(
+        [
+            RULE,
+            "# Settings the rest of the file inherits unless it says otherwise.",
+            RULE,
+            "defaults:",
+            *lines,
+        ]
+    )
+
+
+def _targets(answers: Answers) -> str:
+    lines = [
+        RULE,
+        "# Which databases this file is allowed to touch. One entry per endpoint.",
+        "# The tool will not connect to a database that is not listed here.",
+        "#",
+        "# `admin:` is how the tool logs in as an administrator. No password is",
+        "# written in this file: `env` reads it from an environment variable",
+        "# (SOPULI_DB_ADMIN_PASSWORD unless `password_env` names another),",
+        "# `prompt` asks at each run, `keyring` reads the OS keyring, and",
+        "# `external` uses an Oracle wallet.",
+        "# Reference: section 3a, `targets:` and `admin:`.",
+        RULE,
+        "targets:",
+    ]
+    for target in answers.targets:
+        lines += [
+            f"  - name: {_quoted(target.name)}",
+            f"    type: {answers.product}",
+            f"    environment: {_quoted(target.environment)}",
+            f"    dsn: {_quoted(target.dsn)}",
+            f"    admin: {_credential_flow(target.admin)}",
+        ]
+        oracle = _oracle_flow(target)
+        if oracle:
+            lines += [
+                "    # An assertion, not a setting: on connect the tool checks that it",
+                "    # landed in this container, and refuses if it did not.",
+                f"    oracle: {oracle}",
+            ]
+    return "\n".join(lines)
+
+
+def _not_set_up() -> str:
+    return "\n".join(
+        [
+            RULE,
+            "# Not set up here. Add each when you need it; the examples show how:",
+            f"#     {EXAMPLES}",
+            "#",
+            "#   - the passwords of people's own accounts: personal-accounts.yaml",
+            "#   - creating accounts and granting their roles (`sopuli user apply`):",
+            "#     the reference, section 3, `roles:` and the creation attributes",
+            "#   - many similar targets written once, as a template: target-sets.yaml",
+            "#   - safety settings, such as asking before a change to `prod`:",
+            "#     safety-hardened.yaml",
+            RULE,
+        ]
+    )
+
+
+def _credential_mapping(credential: Credential) -> dict[str, Any]:
+    auth: dict[str, Any] = {"method": credential.method}
+    if credential.entry is not None:
+        auth["entry"] = credential.entry
+    if credential.password_env is not None:
+        auth["password_env"] = credential.password_env
+    mapping: dict[str, Any] = {}
+    if credential.method != EXTERNAL and credential.username is not None:
+        mapping["username"] = credential.username
+    mapping["auth"] = auth
+    return mapping
+
+
+def _credential_flow(credential: Credential) -> str:
+    """A credential in flow style, as ``examples/`` writes one."""
+    auth = [f"method: {credential.method}"]
+    if credential.entry is not None:
+        auth.append(f"entry: {_quoted(credential.entry)}")
+    if credential.password_env is not None:
+        auth.append(f"password_env: {_quoted(credential.password_env)}")
+    parts = []
+    if credential.method != EXTERNAL and credential.username is not None:
+        parts.append(f"username: {_quoted(credential.username)}")
+    parts.append("auth: { " + ", ".join(auth) + " }")
+    return "{ " + ", ".join(parts) + " }"
+
+
+def _oracle_mapping(target: TargetAnswer) -> dict[str, str]:
+    oracle: dict[str, str] = {}
+    if target.oracle_scope is not None:
+        oracle["scope"] = target.oracle_scope
+    if target.oracle_container is not None:
+        oracle["container"] = target.oracle_container
+    return oracle
+
+
+def _oracle_flow(target: TargetAnswer) -> str:
+    parts = []
+    if target.oracle_scope is not None:
+        parts.append(f"scope: {target.oracle_scope}")
+    if target.oracle_container is not None:
+        parts.append(f"container: {_quoted(target.oracle_container)}")
+    return "{ " + ", ".join(parts) + " }" if parts else ""
+
+
+def _address(secret: SecretRef | None, vault: str | None) -> str:
+    """A binding's secret as one line, the whole ref with its store in front.
+
+    The whole ref, pointer included: two accounts in one document differ only
+    by their pointers, so an address without them would say they share a
+    password. As ``sopuli.config.bindings`` writes it.
+    """
+    if secret is None:
+        return "(no secret)"
+    if secret.vault is not None or vault is None:
+        return str(secret)
+    return f"{vault}:{secret}"
+
+
+def _listed(names: list[str]) -> str:
+    """``a and b``, or ``a, b and c``."""
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _quoted(value: str) -> str:
+    """``value`` as a YAML double-quoted scalar.
+
+    A JSON string is a valid YAML double-quoted scalar, and JSON escapes every
+    character that would end one, so a typed ``"``, ``#`` or ``:`` stays text.
+    """
+    return json.dumps(value, ensure_ascii=False)

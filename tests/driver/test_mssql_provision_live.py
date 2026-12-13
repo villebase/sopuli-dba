@@ -220,6 +220,17 @@ def test_an_existing_login_whose_flags_differ_needs_alter_any_login(made: Any) -
     assert _check(made, VIEWER, account=ACCOUNT) == ()
 
 
+def test_expiration_turned_on_is_tried_and_rolled_back_at_plan_time(made: Any) -> None:
+    """The plan tries the flags in a transaction it rolls back (#1814). The
+    Linux images have no maximum password age (CT5), so the password is not
+    expired, and the login keeps the flags it had."""
+    declared = replace(_desired(), check_expiration=True)
+    step = frozenset({POLICY_FLAGS})
+    assert _check(made, account=ACCOUNT, attributes=step, desired=declared) == ()
+    assert _flags(made, ACCOUNT)[:2] == (0, 0)
+    _session(made, ACCOUNT, "W2-app-pw1").close()
+
+
 def test_a_role_whose_name_holds_a_dot_and_a_space_is_checked_as_one_name(made: Any) -> None:
     found = _check(made, create=NEW, roles=frozenset({f"{DB}.{DOTTED}".upper()}))
     assert found == ()

@@ -12,10 +12,14 @@ import pytest
 from sopuli.driver.mssql.provisioning import (
     ALTER_ANY_LOGIN,
     DATABASE,
+    EXPIRES_AT_ONCE,
+    EXPIRES_HINT,
     FLAGS,
     HAS_ACCESS,
+    IS_EXPIRED,
     LOGIN,
     MUST_CHANGE_KEPT,
+    ROLLBACK,
     SEES_LOGINS,
     ChangedSinceReadError,
     Database,
@@ -690,6 +694,119 @@ def test_flags_the_plan_does_not_set_need_no_right() -> None:
     the vault's record holding them. The flags here differ from the
     declared ones, as a held login's do."""
     assert _flags_missing(_flags(0, 0), alter_any_login=0, step=False) == ()
+
+
+_EXPIRED = {(IS_EXPIRED, (SID,)): [(1,)]}
+_NOT_EXPIRED = {(IS_EXPIRED, (SID,)): [(0,)]}
+_TRIAL = [
+    "BEGIN TRANSACTION",
+    "ALTER LOGIN [acme_app] WITH CHECK_POLICY = ON, CHECK_EXPIRATION = ON",
+    IS_EXPIRED,
+    ROLLBACK,
+]
+
+
+def _expiration_missing(answers: Answers, **kw: Any) -> tuple[tuple[str, ...], list[str]]:
+    """What the plan lacks where the config turns CHECK_EXPIRATION on, and
+    the statements it sent."""
+    cursor = _Cursor(
+        {**_login(), **_db("acme"), **_user("acme"), ALTER_ANY_LOGIN: [(1,)], **answers}
+    )
+    args: dict[str, Any] = {
+        "account": "acme_app",
+        "desired": replace(_desired("acme"), check_expiration=True),
+        "grants": (),
+        "revokes": (),
+        "create": False,
+        "flags": True,
+    }
+    args.update(kw)
+    found = missing(cursor, **args)
+    return found, [query for query, _ in cursor.sent]
+
+
+def test_flags_that_would_expire_the_password_are_refused_at_plan_time() -> None:
+    """On Windows a password older than the policy's maximum age is expired
+    the moment CHECK_EXPIRATION is on, and the server says nothing (#1814,
+    PA3). The plan tries the flags in a transaction it rolls back."""
+    found, sent = _expiration_missing({**_flags(1, 0), **_EXPIRED})
+    assert found == (f"login acme_app: {EXPIRES_AT_ONCE}; {EXPIRES_HINT}",)
+    assert _tried(sent)
+
+
+def test_flags_that_leave_the_password_unexpired_lack_nothing() -> None:
+    found, sent = _expiration_missing({**_flags(1, 0), **_NOT_EXPIRED})
+    assert found == ()
+    assert _tried(sent)
+
+
+def _tried(sent: list[str]) -> bool:
+    """The trial's four statements were sent together, in order."""
+    start = sent.index("BEGIN TRANSACTION")
+    return sent[start : start + 4] == _TRIAL
+
+
+def test_flags_that_turn_the_policy_on_too_are_tried_with_both() -> None:
+    """CHECK_EXPIRATION on needs CHECK_POLICY on in the same statement."""
+    found, sent = _expiration_missing({**_flags(0, 0), **_EXPIRED})
+    assert found
+    assert _TRIAL[1] in sent
+
+
+@pytest.mark.parametrize(
+    ("flags", "desired", "kw"),
+    [
+        pytest.param(_flags(1, 1), True, {}, id="expiration already on"),
+        pytest.param(_flags(0, 0), False, {}, id="expiration declared off"),
+        pytest.param(_flags(1, 0), True, {"trial": False}, id="read-only session"),
+        pytest.param(_flags(1, 0), True, {"flags": False}, id="no flags step"),
+    ],
+)
+def test_flags_are_not_tried_where_expiration_is_not_turned_on(
+    flags: Answers, desired: bool, kw: dict[str, Any]
+) -> None:
+    args: dict[str, Any] = {
+        "desired": replace(_desired("acme"), check_expiration=desired),
+        **kw,
+    }
+    found, sent = _expiration_missing({**flags, **_EXPIRED}, **args)
+    assert found == ()
+    assert "BEGIN TRANSACTION" not in sent
+
+
+class _FailingAlter(_Cursor):
+    """Refuses the trial's ALTER LOGIN, as the server would refuse a write."""
+
+    def execute(self, query: str, params: Any = None, /) -> None:
+        super().execute(query, params)
+        if query.startswith("ALTER LOGIN"):
+            raise RuntimeError("refused")
+
+
+def test_the_trial_is_rolled_back_where_its_alter_fails() -> None:
+    cursor = _FailingAlter({**_login(), **_flags(1, 0), ALTER_ANY_LOGIN: [(1,)]})
+    with pytest.raises(RuntimeError):
+        missing(
+            cursor,
+            account="acme_app",
+            desired=replace(_desired(), check_expiration=True),
+            grants=(),
+            revokes=(),
+            create=False,
+            flags=True,
+        )
+    assert cursor.sent[-1][0] == ROLLBACK
+
+
+def test_the_flags_step_is_refused_where_the_password_would_expire_by_now() -> None:
+    with pytest.raises(ChangedSinceReadError, match="expire its password at once") as raised:
+        _flags_step({**_flags(1, 0), **_EXPIRED}, _declared(expiration=True))
+    assert raised.value.hint == EXPIRES_HINT
+
+
+def test_the_flags_step_is_sent_where_the_password_would_not_expire() -> None:
+    found = _flags_step({**_flags(1, 0), **_NOT_EXPIRED}, _declared(expiration=True))
+    assert found == Step(None, _TRIAL[1])
 
 
 def test_flags_to_set_where_must_change_could_not_be_read_are_refused() -> None:

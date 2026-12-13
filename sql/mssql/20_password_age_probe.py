@@ -41,7 +41,9 @@ after.
 STATUS: run 2026-12-10 (`--create`) and 2026-12-12 (`--measure`, `--drop`)
 on 17.0.1165.4, Express Edition (64-bit), Windows 10.0, with the maximum
 password age set to 1 day for `--measure` and 42 days before and after.
-PA5 not run yet: it was added after that run.
+PA5, added after that run, ran 2026-12-12 (`--create`) and 2026-12-13
+(`--measure`, `--drop`) on the same release and host, with the same
+settings, the password about 28 hours old.
 
 RESULTS -- 17.0.1165.4 Express on Windows, the password about 40 hours old:
   PA2  CHECK_EXPIRATION off: IsExpired 0, DaysUntilExpiration None; the
@@ -51,6 +53,10 @@ RESULTS -- 17.0.1165.4 Express on Windows, the password about 40 hours old:
        is refused with 18487 (the password has expired)
   PA4  CHECK_EXPIRATION = OFF again: ok. IsExpired 0, DaysUntilExpiration
        None, and the password logs in once more, with no password change
+  PA5  inside the transaction: IsExpired 1, DaysUntilExpiration 0,
+       is_expiration_checked 1. After ROLLBACK: IsExpired 0,
+       DaysUntilExpiration None, is_expiration_checked 0, and the password
+       logs in
   PasswordLastSetTime stays as `--create` set it throughout.
 
 HOW TO RUN, on a Windows host with SQL Server Express and SQL Server

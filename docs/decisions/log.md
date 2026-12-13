@@ -7443,7 +7443,8 @@ the register.
   cannot be compared with it in T-SQL. The server accepts `ALTER LOGIN`
   inside a user transaction, and a rollback restores the flag, so the trial
   can answer what the step would do; the probe's PA5 measures that
-  `IsExpired` reads 1 inside it for an aged password. Its cost: it is a write that is
+  `IsExpired` reads 1 inside it for an aged password, and 0 after the
+  rollback. Its cost: it is a write that is
   rolled back. It needs `ALTER ANY LOGIN`, which the step needs anyway, and
   a server audit may record it, also on `--dry-run`. A session found
   read-only does not try it: the plan refuses that target anyway.

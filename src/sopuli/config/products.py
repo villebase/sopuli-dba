@@ -284,7 +284,9 @@ def check_products(config: Config) -> None:
     """Refuse a key written for another product than the target's own."""
     for expanded in config.expanded_targets:
         _refuse_other_blocks(expanded)
-        if expanded.target.type != ORACLE:
+        if expanded.target.type == ORACLE:
+            _check_oracle_dsn(expanded)
+        else:
             _check_host_and_port_product(expanded)
         if expanded.target.type == MSSQL:
             _check_mssql_keys(expanded)
@@ -460,6 +462,41 @@ def _refuse_an_unused_ca_file(expanded: ExpandedTarget, product: _Product) -> No
         hint=(
             f"use `{tls.mode}: {tls.default}` (the default) or `{tls.alternative}`"
             + ("" if template_wrote_it else f", or drop `{tls.ca}`")
+        ),
+    )
+
+
+def oracle_dsn_holds_a_login(dsn: str) -> bool:
+    """Whether an Oracle `dsn:` can carry a user and a password.
+
+    python-oracledb reads `user/password@` and `user@` in front of every form:
+    Easy Connect, `//host`, a connect descriptor and a TNS alias. None of the
+    forms §3a allows needs an `@` of its own. An `@` can still be part of a
+    value: in an Easy Connect Plus parameter after `?`, such as a
+    `wallet_location` path, or inside a descriptor. The tool always passes the
+    user apart from the dsn, and then the driver leaves those `@` alone. So
+    only an `@` before the first `?`, outside a descriptor, is a login.
+    """
+    text = dsn.lstrip()
+    if text.startswith("("):
+        return False
+    return "@" in text.partition("?")[0]
+
+
+def _check_oracle_dsn(expanded: ExpandedTarget) -> None:
+    """An Oracle `dsn:` that holds a login is refused, as a connection URI is
+    on the other products (#1865). The tool never logs in with that password,
+    because it passes the user and the password apart from the dsn, so the
+    password would only sit in the file in clear. No message repeats it."""
+    if not oracle_dsn_holds_a_login(expanded.target.dsn):
+        return
+    raise ConfigError(
+        f"target {expanded.name!r}: `dsn:` holds an `@` before any `?`, so it can "
+        f"carry a user and a password",
+        at=declared_at(expanded, "dsn"),
+        hint=(
+            "delete the `user/password@` part. Write host:port/service, a TNS alias or "
+            "a connect descriptor, and give the login in `admin:`"
         ),
     )
 

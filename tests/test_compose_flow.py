@@ -468,8 +468,8 @@ def test_a_store_name_the_template_cannot_hold_is_reasked(on_vault: bool) -> Non
 
 
 def test_an_oracle_dsn_with_a_login_is_reasked_and_not_echoed() -> None:
-    # The loader accepts `user/password@host:port/service` on Oracle (#1865);
-    # compose refuses it so a newcomer's first file never holds a password.
+    # The loader refuses `user/password@host:port/service` on Oracle (#1865);
+    # compose asks again at once, before the login questions.
     asker = ScriptedAsker(
         [
             "oracle",

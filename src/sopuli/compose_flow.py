@@ -39,6 +39,7 @@ from sopuli.config.compose import (
     validate_text,
 )
 from sopuli.config.errors import ConfigError
+from sopuli.config.products import oracle_dsn_holds_a_login
 from sopuli.config.references import PRODUCTION
 from sopuli.config.secret_refs import parse_secret_ref
 from sopuli.config.targets import ADMIN_PASSWORD_ENV, EXTERNAL, ORACLE_SCOPES
@@ -188,11 +189,10 @@ def _ask_target(asker: Asker, product: str, *, used: set[str]) -> TargetAnswer:
     environment = asker.text("Environment (`prod` marks production)", default="dev")
     while True:
         dsn = asker.text(f"Connection ({DSN_EXAMPLES[product]})")
-        if product != "oracle" or "@" not in dsn:
+        if product != "oracle" or not oracle_dsn_holds_a_login(dsn):
             break
-        # The loader accepts `user/password@host:port/service` on Oracle
-        # (#1865). Neither Easy Connect nor a TNS alias holds an `@`, so
-        # compose refuses one, and never repeats what was typed.
+        # The loader's rule (#1865), asked again here before the login
+        # questions, without repeating what was typed.
         asker.say(ORACLE_DSN_WITH_LOGIN)
     admin = _ask_credential(asker, product, who="admin login", taken=None)
     scope: str | None = None

@@ -19,7 +19,14 @@ oldest first.
 
 ## Unreleased
 
-Nothing to do.
+**Oracle: a `dsn` with a login in front is refused.** A config whose Oracle
+`dsn` holds `user/password@` or `user@`, such as
+`scott/tiger@db.example.com:1521/ALPHA`, no longer loads (#1865). The message
+names the target and does not repeat the value. The tool never logged in with
+that password: it always passes the login from `admin:` or `run_as:`. So
+delete the `user/password@` part, and no connection changes. Then remove the
+password from wherever else the file has been copied, and change it if others
+could read the file.
 
 ## 0.97.1
 

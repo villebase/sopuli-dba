@@ -1,8 +1,8 @@
 """An Oracle `dsn:` that can carry a user and a password is refused (#1865).
 
 python-oracledb reads `user/password@` and `user@` in front of every dsn form,
-so an `@` before the first `?`, outside a connect descriptor, is a login. An
-`@` in an Easy Connect Plus parameter or inside a descriptor is part of a value.
+and splits on the last `@`. So every `@` outside a connect descriptor is
+refused; inside one, an `@` is part of a value.
 """
 
 from __future__ import annotations
@@ -45,6 +45,10 @@ def refused(sections: dict[str, Any]) -> str:
         "scott/hunter2@ALPHA_DEV",
         "scott@db-dev.example.com:1521/ALPHA",
         "scott/hunter2@db-dev.example.com:1521/ALPHA?wallet_location=/w",
+        # A password may hold a `?`; the driver splits on the last `@`.
+        "scott/hunter2?x@db-dev.example.com:1521/ALPHA",
+        # So an `@` after `?` cannot be told from a login, and is refused too.
+        "db-dev.example.com:1521/ALPHA?wallet_location=/home/scott@example/w",
         "/@ALPHA_DEV",
     ],
 )
@@ -63,7 +67,7 @@ def test_a_dsn_with_a_login_is_refused_and_not_repeated(dsn: str) -> None:
         "db-dev.example.com:1521/ALPHA",
         "//db-dev.example.com:1521/ALPHA",
         "ALPHA_DEV",
-        "tcps://db-dev.example.com:2484/ALPHA?wallet_location=/home/dba@example/wallet",
+        "tcps://db-dev.example.com:2484/ALPHA?wallet_location=/home/dba/wallet",
         "(DESCRIPTION=(ADDRESS=(PROTOCOL=tcps)(HOST=db-dev.example.com)(PORT=2484))"
         "(SECURITY=(MY_WALLET_DIRECTORY=/home/dba@example/wallet)))",
     ],

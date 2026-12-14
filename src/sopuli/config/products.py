@@ -471,16 +471,17 @@ def oracle_dsn_holds_a_login(dsn: str) -> bool:
 
     python-oracledb reads `user/password@` and `user@` in front of every form:
     Easy Connect, `//host`, a connect descriptor and a TNS alias. None of the
-    forms §3a allows needs an `@` of its own. An `@` can still be part of a
-    value: in an Easy Connect Plus parameter after `?`, such as a
-    `wallet_location` path, or inside a descriptor. The tool always passes the
-    user apart from the dsn, and then the driver leaves those `@` alone. So
-    only an `@` before the first `?`, outside a descriptor, is a login.
+    forms §3a allows needs an `@` of its own. Inside a connect descriptor an
+    `@` is part of a value, such as a wallet path, because nothing can stand in
+    front of the `(`. Outside one, the driver splits on the last `@`, and a
+    password may hold a `?`, so `scott/pa?ss@host` and an Easy Connect Plus
+    `wallet_location` path with an `@` cannot be told apart. Every such `@` is
+    refused: a wallet path with an `@` goes in a descriptor or a TNS alias.
     """
     text = dsn.lstrip()
     if text.startswith("("):
         return False
-    return "@" in text.partition("?")[0]
+    return "@" in text
 
 
 def _check_oracle_dsn(expanded: ExpandedTarget) -> None:
@@ -491,12 +492,11 @@ def _check_oracle_dsn(expanded: ExpandedTarget) -> None:
     if not oracle_dsn_holds_a_login(expanded.target.dsn):
         return
     raise ConfigError(
-        f"target {expanded.name!r}: `dsn:` holds an `@` before any `?`, so it can "
-        f"carry a user and a password",
+        f"target {expanded.name!r}: `dsn:` holds an `@`, so it can carry a user and a password",
         at=declared_at(expanded, "dsn"),
         hint=(
-            "delete the `user/password@` part. Write host:port/service, a TNS alias or "
-            "a connect descriptor, and give the login in `admin:`"
+            "delete the `user/password@` part, and give the login in `admin:`. A wallet "
+            "path with an `@` goes in a connect descriptor or a TNS alias"
         ),
     )
 

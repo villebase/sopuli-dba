@@ -4627,14 +4627,16 @@ neither.
 - a PostgreSQL, MySQL, MariaDB or SQL Server `dsn` that is not `host:port` → error. A connection URI
   or a keyword string can carry a password, and the message does not repeat the
   value
-- an Oracle `dsn` with an `@` before its first `?`, unless it is a connect
-  descriptor → error (#1865). python-oracledb reads `user/password@` and
-  `user@` in front of every form, and no form needs an `@` of its own. An `@`
-  in an Easy Connect Plus parameter, such as a `wallet_location` path, or inside
-  a descriptor is part of a value, and the driver leaves it alone because the
-  tool passes the user apart from the dsn. For the same reason the tool does
-  not log in with a password written there, so deleting the login changes no
-  connection. The message does not repeat the value
+- an Oracle `dsn` with an `@`, unless it is a connect descriptor → error
+  (#1865). python-oracledb reads `user/password@` and `user@` in front of every
+  form, and no form needs an `@` of its own. The driver splits on the last
+  `@`, and a password may hold a `?`, so an `@` in an Easy Connect Plus
+  parameter, such as a `wallet_location` path, cannot be told from a login: put
+  such a path in a descriptor or a TNS alias. Inside a descriptor an `@` is part
+  of a value, because nothing can stand in front of the `(`. The tool passes
+  the user apart from the dsn, so it does not log in with a password written
+  there, and deleting the login changes no connection. The message does not
+  repeat the value
 - `postgres.sslrootcert` with an `sslmode` other than `verify-ca` or
   `verify-full` → error. libpq ignores the file below `require`, and under
   `require` it turns the mode into `verify-ca` without saying so

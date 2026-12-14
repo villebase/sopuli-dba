@@ -26,7 +26,9 @@ names the target and does not repeat the value. The tool never logged in with
 that password: it always passes the login from `admin:` or `run_as:`. So
 delete the `user/password@` part, and no connection changes. Then remove the
 password from wherever else the file has been copied, and change it if others
-could read the file.
+could read the file. An Easy Connect `dsn` whose parameters hold an `@`, such
+as a `wallet_location` path, is refused too, because it cannot be told from a
+login. Move that path into a connect descriptor or a TNS alias.
 
 ## 0.97.1
 

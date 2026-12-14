@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.99.0](https://github.com/villebase/sopuli-dba/compare/v0.98.0...v0.99.0) (2026-12-14)
+
+
+### Features
+
+* ask about TLS in config compose ([#1870](https://github.com/villebase/sopuli-dba/issues/1870)) ([#1879](https://github.com/villebase/sopuli-dba/issues/1879)) ([cbc8135](https://github.com/villebase/sopuli-dba/commit/cbc8135e228d979c305a08cc0ec7a3987ab04c9f))
+
+
+### Bug Fixes
+
+* **config:** refuse an Oracle dsn that carries a login ([#1865](https://github.com/villebase/sopuli-dba/issues/1865)) ([#1876](https://github.com/villebase/sopuli-dba/issues/1876)) ([b6fb855](https://github.com/villebase/sopuli-dba/commit/b6fb855458185e6a15868ef91502c063960ed59e))
+* **config:** stop repeating the template in template errors ([#1877](https://github.com/villebase/sopuli-dba/issues/1877)) ([#1880](https://github.com/villebase/sopuli-dba/issues/1880)) ([ec7a9fe](https://github.com/villebase/sopuli-dba/commit/ec7a9fe68014fe75b82826c55a7934d487352db9))
+
 ## [0.98.0](https://github.com/villebase/sopuli-dba/compare/v0.97.1...v0.98.0) (2026-12-13)
 
 

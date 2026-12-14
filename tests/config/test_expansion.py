@@ -307,6 +307,26 @@ def test_an_unbalanced_brace_is_refused(dsn: str) -> None:
     assert "unbalanced brace" in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "dsn",
+    [
+        "app/hunter2@{nowhere}.example.com:1521/x",
+        "app/hunter2@{}.example.com:1521/x",
+        "app/hunter2@{host.example.com:1521/x",
+        "postgresql://app:hunter2@{nowhere}:5432/x",
+    ],
+)
+def test_a_template_error_does_not_repeat_the_template(dsn: str) -> None:
+    """Templates render before the rules that refuse a login in a `dsn:`, so the
+    text may hold a password, and no message repeats it (#1877)."""
+    with pytest.raises(ConfigError) as caught:
+        expand(target_sets={"appdb": {**APPDB, "dsn": dsn}})
+
+    rendered = str(caught.value)
+    assert "target_sets.appdb.dsn" in rendered
+    assert "hunter2" not in rendered
+
+
 def test_a_variable_may_not_shadow_the_dimension_it_sits_under() -> None:
     """`{env}` with two meanings in one scope: whichever won would be an
     arbitrary choice that then decides a rendered secret path."""

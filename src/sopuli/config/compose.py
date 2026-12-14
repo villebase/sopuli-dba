@@ -585,7 +585,9 @@ def _tls_lines(target: TargetAnswer, product: str) -> list[str]:
         comment = [
             "    # TLS that does not check the server's certificate: the connection is",
             "    # encrypted, but a machine between here and the server could pose as",
-            "    # it. Each run warns SOPULI-W058. Not for a `prod` target: remove this",
+            "    # it.",
+            *_IMPOSTOR_GETS_LOGIN.get(product, ()),
+            "    # Each run warns SOPULI-W058. Not for a `prod` target: remove this",
             "    # line once the server's certificate can be checked.",
         ]
     else:
@@ -593,6 +595,7 @@ def _tls_lines(target: TargetAnswer, product: str) -> list[str]:
             "    # No TLS: the connection is not encrypted, so anything on the network",
             "    # path can read what the tool sends. A password change sends a hash of",
             "    # the password, and a hash can be guessed at offline.",
+            *_IMPOSTOR_GETS_LOGIN.get(product, ()),
             *_NO_TLS_EXTRA.get(product, ()),
             "    # `safety: { require_encryption: true }` would refuse this target.",
             "    # Each run warns SOPULI-W058. Not for a `prod` target.",
@@ -600,13 +603,24 @@ def _tls_lines(target: TargetAnswer, product: str) -> list[str]:
     return [*comment, f"    {block}: {{ {values} }}"]
 
 
-#: What else crosses a connection with no TLS, on the products where more
-#: than a hash does (01-configuration.md §3a, #1407; invariant 15, #1538).
+#: What a server nobody verified gets from the tool's login, under either
+#: weak mode. MySQL's caching_sha2 full login sends the password, and the
+#: client answers an auth switch to ``mysql_clear_password`` with it (#1407);
+#: SQL Server's LOGIN7 packet holds it only obfuscated. PostgreSQL is absent:
+#: the driver pins ``require_auth`` to SCRAM, which never sends it.
+_LOGIN_LINES = (
+    "    # A machine posing as the server can get the admin login's password",
+    "    # from the tool's login.",
+)
+_IMPOSTOR_GETS_LOGIN: dict[str, tuple[str, ...]] = {
+    "mysql": _LOGIN_LINES,
+    "mariadb": _LOGIN_LINES,
+    "mssql": _LOGIN_LINES,
+}
+
+#: What else crosses a connection with no TLS: SQL Server's seen reset sends
+#: the password, which a value cannot carry (invariant 15, #1538).
 _NO_TLS_EXTRA: dict[str, tuple[str, ...]] = {
-    "mysql": (
-        "    # A login the server has not cached sends the password encrypted with",
-        "    # a key that nothing checks.",
-    ),
     "mssql": ("    # A seen `account reset-password` sends the password itself.",),
 }
 

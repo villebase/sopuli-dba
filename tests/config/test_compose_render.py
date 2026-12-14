@@ -422,27 +422,32 @@ def test_no_tls_does_not_encrypt_and_says_so(product: str) -> None:
     assert "require_encryption" in text
 
 
-@pytest.mark.parametrize(
-    ("product", "extra"),
-    [
-        # #1407: a login the server has not cached uses an unchecked RSA key.
-        ("mysql", "a key that nothing checks"),
-        # #1538: a seen reset sends the password, which a value cannot carry.
-        ("mssql", "sends the password itself"),
-    ],
-)
-def test_no_tls_names_what_else_crosses_in_clear(product: str, extra: str) -> None:
-    target = replace(dev_target(product), tls=TLS_NONE)
+def test_no_tls_on_sql_server_names_the_seen_reset() -> None:
+    # #1538: a seen reset sends the password, which a value cannot carry.
+    target = replace(dev_target("mssql"), tls=TLS_NONE)
 
-    assert extra in render(Answers(product, (target,)))
+    assert "sends the password itself" in render(Answers("mssql", (target,)))
 
 
-def test_no_tls_on_postgresql_claims_only_the_hash() -> None:
-    target = replace(dev_target("postgresql"), tls=TLS_NONE)
+@pytest.mark.parametrize("tls", [TLS_NO_VERIFY, TLS_NONE])
+@pytest.mark.parametrize("product", ["mysql", "mariadb", "mssql"])
+def test_a_weak_mode_says_an_impostor_gets_the_login_password(product: str, tls: str) -> None:
+    # Review of #1879: a server nobody verified can ask for the password in
+    # clear (MySQL's caching_sha2 full login, an auth switch to
+    # mysql_clear_password) or read SQL Server's LOGIN7 packet.
+    target = replace(dev_target(product), tls=tls)
+
+    assert "the admin login's password" in render(Answers(product, (target,)))
+
+
+@pytest.mark.parametrize("tls", [TLS_NO_VERIFY, TLS_NONE])
+def test_postgresql_claims_no_login_exposure(tls: str) -> None:
+    # The driver pins `require_auth` to SCRAM, which never sends the password.
+    target = replace(dev_target("postgresql"), tls=tls)
 
     text = render(Answers("postgresql", (target,)))
 
-    assert "a key that nothing checks" not in text
+    assert "the admin login's password" not in text
     assert "sends the password itself" not in text
 
 

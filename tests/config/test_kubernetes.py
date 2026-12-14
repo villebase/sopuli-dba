@@ -191,7 +191,8 @@ def test_a_context_that_is_not_a_name_is_refused(context: str) -> None:
 def test_an_unresolved_token_is_refused() -> None:
     error = refusal(kubernetes={**BLOCK, "context": "{cluster}"})
 
-    assert "{cluster}" in str(error)
+    assert "nothing to substitute for a placeholder" in str(error)
+    assert str(error.at).startswith("applications[0].kubernetes")
 
 
 def test_an_unknown_key_is_refused() -> None:

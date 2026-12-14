@@ -19,6 +19,7 @@ wrong in the file that decides where production passwords are written.
 
 from __future__ import annotations
 
+import difflib
 import re
 
 from sopuli.config.errors import ConfigError, KeyPath
@@ -39,9 +40,10 @@ def substitute(text: str, variables: dict[str, str], *, at: KeyPath, source: str
     Balance is checked before substitution rather than after, so a variable whose
     *value* happens to contain a brace is not reported as a malformed template.
 
-    No message repeats ``text``. ``at`` names the key, and the template runs
-    before the rules that refuse a password in a value, such as a `dsn:` with a
-    login in front, so the text may hold one (#1877).
+    No message repeats ``text`` or any part of it, a token's name included.
+    ``at`` names the key, and the template runs before the rules that refuse a
+    password in a value, such as a `dsn:` with a login in front, so the text
+    may hold one, braces and all (#1877).
     """
     stripped = PLACEHOLDER.sub("", text)
     if "{" in stripped or "}" in stripped:
@@ -60,8 +62,12 @@ def substitute(text: str, variables: dict[str, str], *, at: KeyPath, source: str
                 hint=f"write `{{name}}`; in scope here: {in_scope(variables)}",
             )
         if name not in variables:
+            # The token's own text is not named: a password may hold braces.
+            # A close name in scope comes from the config's own names.
+            close = difflib.get_close_matches(name, list(variables), n=1)
+            guess = f"; did you mean `{{{close[0]}}}`?" if close else ""
             raise ConfigError(
-                f"nothing to substitute for `{{{name}}}` in the template",
+                f"nothing to substitute for a placeholder in the template{guess}",
                 at=at,
                 hint=f"in scope here: {in_scope(variables)} -- {source}",
             )

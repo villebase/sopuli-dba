@@ -519,7 +519,8 @@ def test_a_token_with_nothing_behind_it_is_refused(template: str, missing: str) 
         )
 
     rendered = str(caught.value)
-    assert f"nothing to substitute for `{{{missing}}}`" in rendered
+    assert "nothing to substitute for a placeholder" in rendered
+    assert missing not in rendered.split("hint:")[0]
     assert "a secret template resolves from the account" in rendered
     assert "secret_template" in rendered
 

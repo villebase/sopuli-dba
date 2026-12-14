@@ -180,7 +180,7 @@ def test_an_admin_ref_that_cannot_render_is_refused_where_it_was_written() -> No
         )
 
     rendered = str(caught.value)
-    assert "nothing to substitute for `{region}`" in rendered
+    assert "nothing to substitute for a placeholder" in rendered
     assert "target_sets.appdb.admin.auth.secret" in rendered
 
 
@@ -259,7 +259,7 @@ def test_a_placeholder_in_a_label_key_is_reported_against_that_label() -> None:
         expand(target_sets={"appdb": {**APPDB, "labels": {"{tenat}": "yes"}}})
 
     rendered = str(caught.value)
-    assert "nothing to substitute for `{tenat}`" in rendered
+    assert "did you mean `{tenant}`?" in rendered
     assert "target_sets.appdb.labels.{tenat}" in rendered
 
 
@@ -285,7 +285,9 @@ def test_an_unresolved_placeholder_is_an_error_not_an_empty_string() -> None:
         expand(target_sets={"appdb": {**APPDB, "dsn": "{hsot}:1521/x"}})
 
     rendered = str(caught.value)
-    assert "nothing to substitute for `{hsot}`" in rendered
+    assert "nothing to substitute for a placeholder in the template; did you mean `{host}`?" in (
+        rendered
+    )
     assert "target_sets.appdb.dsn" in rendered
     assert "in scope here: env, host, pdb_suffix, tenant" in rendered
 
@@ -311,6 +313,8 @@ def test_an_unbalanced_brace_is_refused(dsn: str) -> None:
     "dsn",
     [
         "app/hunter2@{nowhere}.example.com:1521/x",
+        # A password may hold braces: the token's own name is part of it.
+        "app/{hunter2}@db.example.com:1521/x",
         "app/hunter2@{}.example.com:1521/x",
         "app/hunter2@{host.example.com:1521/x",
         "postgresql://app:hunter2@{nowhere}:5432/x",

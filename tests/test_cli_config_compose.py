@@ -30,6 +30,7 @@ TARGETS_ONLY = "\n".join(
         "env",  # admin password source
         "sopuli_svc",  # admin user
         "",  # admin password variable: the default
+        "",  # TLS: the default, verify
         "n",  # another target?
         "n",  # application passwords?
         "n",  # sql run?

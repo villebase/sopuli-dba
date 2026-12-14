@@ -29,10 +29,20 @@ from sopuli.config.fields import reject_unknown_keys
 from sopuli.config.loading import TOP_LEVEL_KEYS, build_config
 from sopuli.config.model import Config
 from sopuli.config.secret_refs import SecretRef
-from sopuli.config.targets import ADMIN_PASSWORD_ENV, EXTERNAL
+from sopuli.config.targets import (
+    ADMIN_PASSWORD_ENV,
+    EXTERNAL,
+    MSSQL_UNENCRYPTED_ENCRYPT_MODE,
+    MYSQL_UNENCRYPTED_SSL_MODE,
+    UNENCRYPTED_SSLMODE,
+)
 from sopuli.config.yaml_loader import parse_yaml
 
 __all__ = [
+    "CA_FILE_KEYS",
+    "TLS_NONE",
+    "TLS_NO_VERIFY",
+    "TLS_VERIFY",
     "Answers",
     "ApplicationAnswer",
     "Credential",
@@ -47,6 +57,7 @@ __all__ = [
     "preview",
     "render",
     "target_entry",
+    "tls_settings",
     "validate_text",
 ]
 
@@ -72,9 +83,24 @@ class Credential:
     password_env: str | None = None
 
 
+#: How a target reaches its server (#1870). Oracle has no TLS keys of its own,
+#: so an Oracle target is always :data:`TLS_VERIFY`, which writes nothing.
+TLS_VERIFY = "verify"
+#: Encrypt, but do not check the server's certificate.
+TLS_NO_VERIFY = "encrypt-only"
+#: No TLS at all.
+TLS_NONE = "none"
+
+
 @dataclass(frozen=True)
 class TargetAnswer:
-    """One target, as the DBA described it."""
+    """One target, as the DBA described it.
+
+    ``tls`` is one of :data:`TLS_VERIFY`, :data:`TLS_NO_VERIFY` and
+    :data:`TLS_NONE`. ``ca_file`` goes with :data:`TLS_VERIFY` only, and only
+    on a product with a CA file key: SQL Server checks the operating system's
+    trust store instead.
+    """
 
     name: str
     environment: str
@@ -82,6 +108,8 @@ class TargetAnswer:
     admin: Credential
     oracle_scope: str | None = None
     oracle_container: str | None = None
+    tls: str = TLS_VERIFY
+    ca_file: str | None = None
 
 
 @dataclass(frozen=True)
@@ -147,6 +175,34 @@ class Answers:
 
 #: The products whose account names carry a host, as ``user@host``.
 MYSQL_FAMILY = ("mysql", "mariadb")
+
+#: Each product's settings block, and the key that names a CA file. SQL
+#: Server has none: ODBC Driver 18 checks the operating system's trust store.
+TLS_BLOCKS = {"postgresql": "postgres", "mysql": "mysql", "mariadb": "mariadb", "mssql": "mssql"}
+CA_FILE_KEYS = {"postgresql": "sslrootcert", "mysql": "ssl_ca", "mariadb": "ssl_ca"}
+
+#: The settings each weaker answer writes. The encrypting one is the
+#: product's own name for "encrypt, do not check": libpq's ``require``,
+#: MySQL's ``REQUIRED``, and on SQL Server ``trust_server_certificate`` under
+#: the default ``encrypt: mandatory``.
+_WEAK_SETTINGS: dict[str, dict[str, dict[str, str | bool]]] = {
+    "postgresql": {
+        TLS_NO_VERIFY: {"sslmode": "require"},
+        TLS_NONE: {"sslmode": UNENCRYPTED_SSLMODE},
+    },
+    "mysql": {
+        TLS_NO_VERIFY: {"ssl_mode": "REQUIRED"},
+        TLS_NONE: {"ssl_mode": MYSQL_UNENCRYPTED_SSL_MODE},
+    },
+    "mariadb": {
+        TLS_NO_VERIFY: {"ssl_mode": "REQUIRED"},
+        TLS_NONE: {"ssl_mode": MYSQL_UNENCRYPTED_SSL_MODE},
+    },
+    "mssql": {
+        TLS_NO_VERIFY: {"trust_server_certificate": True},
+        TLS_NONE: {"encrypt": MSSQL_UNENCRYPTED_ENCRYPT_MODE},
+    },
+}
 
 #: The one policy compose writes. Valid on every product: ``alnum_safe`` holds
 #: no ``"`` (invariant 11) and no ``'``, and ``first_char: alpha`` is what an
@@ -231,7 +287,27 @@ def target_entry(answer: TargetAnswer, product: str) -> dict[str, Any]:
     oracle = _oracle_mapping(answer)
     if oracle:
         entry["oracle"] = oracle
+    tls = tls_settings(answer, product)
+    if tls:
+        entry[TLS_BLOCKS[product]] = tls
     return entry
+
+
+def tls_settings(answer: TargetAnswer, product: str) -> dict[str, str | bool]:
+    """The keys ``answer``'s TLS answer writes in the product's block.
+
+    Empty for the default, which verifies the server with the system's CAs:
+    compose writes nothing it need not (#1870). Raises :class:`ValueError`
+    for a CA file on a product with no CA file key, which the flow never
+    offers.
+    """
+    if answer.tls != TLS_VERIFY:
+        return dict(_WEAK_SETTINGS[product][answer.tls])
+    if answer.ca_file is None:
+        return {}
+    if product not in CA_FILE_KEYS:
+        raise ValueError(f"{product} has no CA file key")
+    return {CA_FILE_KEYS[product]: answer.ca_file}
 
 
 def next_steps(answers: Answers, path: PurePath) -> tuple[str, ...]:
@@ -484,7 +560,65 @@ def _targets(answers: Answers) -> str:
                 "    # landed in this container, and refuses if it did not.",
                 f"    oracle: {oracle}",
             ]
+        lines += _tls_lines(target, answers.product)
     return "\n".join(lines)
+
+
+def _tls_lines(target: TargetAnswer, product: str) -> list[str]:
+    """A target's TLS block, with a comment that says what a weak one gives up.
+
+    A weak mode is written only because the DBA chose it for a target that is
+    not `prod`. The comment says so in the file, where the next reader sees
+    it, as the `file` store's ``locking: advisory-only`` does (#1870).
+    """
+    settings = tls_settings(target, product)
+    if not settings:
+        return []
+    block = TLS_BLOCKS[product]
+    values = ", ".join(f"{key}: {_setting_value(key, value)}" for key, value in settings.items())
+    if target.tls == TLS_VERIFY:
+        comment = [
+            "    # The CA that issued the server's certificate. The certificate is",
+            "    # still checked, against this file instead of the system's CAs.",
+        ]
+    elif target.tls == TLS_NO_VERIFY:
+        comment = [
+            "    # TLS that does not check the server's certificate: the connection is",
+            "    # encrypted, but a machine between here and the server could pose as",
+            "    # it. Each run warns SOPULI-W058. Not for a `prod` target: remove this",
+            "    # line once the server's certificate can be checked.",
+        ]
+    else:
+        comment = [
+            "    # No TLS: the connection is not encrypted, so anything on the network",
+            "    # path can read what the tool sends. A password change sends a hash of",
+            "    # the password, and a hash can be guessed at offline.",
+            *_NO_TLS_EXTRA.get(product, ()),
+            "    # `safety: { require_encryption: true }` would refuse this target.",
+            "    # Each run warns SOPULI-W058. Not for a `prod` target.",
+        ]
+    return [*comment, f"    {block}: {{ {values} }}"]
+
+
+#: What else crosses a connection with no TLS, on the products where more
+#: than a hash does (01-configuration.md §3a, #1407; invariant 15, #1538).
+_NO_TLS_EXTRA: dict[str, tuple[str, ...]] = {
+    "mysql": (
+        "    # A login the server has not cached sends the password encrypted with",
+        "    # a key that nothing checks.",
+    ),
+    "mssql": ("    # A seen `account reset-password` sends the password itself.",),
+}
+
+
+def _setting_value(key: str, value: str | bool) -> str:
+    """A TLS setting's value: the typed CA path quoted, a mode or a flag from
+    :data:`_WEAK_SETTINGS` bare."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if key in CA_FILE_KEYS.values():
+        return _quoted(value)
+    return value
 
 
 def _not_set_up() -> str:

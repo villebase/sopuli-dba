@@ -342,6 +342,7 @@ Connection (host:port, such as db.example.com:5432): 127.0.0.1:5432
 Where the admin login's password comes from (env, prompt, keyring) [env]:
 The admin login's user name: sopuli_admin
 Environment variable that holds its password [SOPULI_DB_ADMIN_PASSWORD]:
+How the tool reaches the server over TLS (verify, verify-with-ca-file, encrypt-only, none) [verify]: none
 Add another target? [y/N]:
 Manage application passwords? [Y/n]:
 Run statements with `sopuli sql run`? [y/N]:
@@ -371,12 +372,13 @@ Run doctor with the new file now? [Y/n]: n
 ```
 
 The `...` stands for the folder you ran it in: compose prints the full path.
-The file explains each section in comments. Compose leaves TLS at the default,
-`sslmode: verify-full`, and the stack's PostgreSQL has no TLS, so `doctor`
-reports `server does not support SSL, but SSL was required`. Add
-`postgres: { sslmode: disable }` to the target, as in §7, and `doctor` reaches
-it. With no vault, compose offers a local file store instead, unless a target
-is `prod`. `--dry-run` prints the file and writes nothing.
+The file explains each section in comments. The stack's PostgreSQL has no
+TLS, so the answer `none` writes `postgres: { sslmode: disable }`, as in §7,
+with a comment that says what it gives up. Each run then warns with
+`SOPULI-W058`. The default, `verify`, needs a server with a certificate. A
+`prod` target is offered only `verify` and `verify-with-ca-file`. With no
+vault, compose offers a local file store instead, unless a target is `prod`.
+`--dry-run` prints the file and writes nothing.
 
 ---
 

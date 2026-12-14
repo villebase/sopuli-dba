@@ -7550,3 +7550,31 @@ the register.
   costs no query, and it keeps invariant 4 without an exception.
 - **Rejected:** keeping the refusal at hash time and recording it as an
   exception to invariant 4 (option B).
+
+## #1870
+
+- **Decided:** 2026-12-14, #1870
+- **Question:** `config compose` asked nothing about TLS, so a PostgreSQL,
+  MySQL, MariaDB or SQL Server target kept the default, which verifies the
+  server. A dev server with no TLS, or with a certificate from a private CA,
+  then failed the first `doctor` run until the file was edited by hand.
+  Should compose ask about TLS?
+- **Decision:** The maintainer's: ask, with a warning comment (option B, with
+  an addition). Compose asks each such target how the tool reaches the
+  server: verify the certificate, verify it against a CA file, encrypt
+  without checking, or no TLS. A `prod` target is offered only the two that
+  verify. SQL Server has no CA file key, so it is not offered one. Above a
+  weak mode compose writes a comment that says what the mode gives up, that
+  `safety: { require_encryption: true }` would refuse the target, and that
+  each run warns with `SOPULI-W058`.
+- **Why:** compose is for a first config, and the first run is usually
+  against a dev server. A `prod` target never gets anything weaker than the
+  default. The comment keeps the weakening visible in the file, as compose
+  already does above a `file` store's `locking: advisory-only`, and
+  `SOPULI-W058` names it on every run. The comment cannot lean on
+  `require_encryption`, which is off by default and which compose does not
+  write: under `none` the connection really is not encrypted.
+- **Rejected:** leaving TLS alone and documenting the hand edit (option A):
+  every newcomer with such a dev server edits the file before `doctor`
+  passes. Asking only for a CA file (option C): no help for a server with no
+  TLS, the case the first real run met.

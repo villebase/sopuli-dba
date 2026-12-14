@@ -4408,6 +4408,8 @@ applications. The file then grows by hand, from its comments and `examples/`.
    reached in one run. A `sql run` login may not reuse an admin's variable. On
    Oracle it also asks for the `oracle:` scope and container, which are
    assertions (§3a), so it asks for them and never reads them from the server.
+   On PostgreSQL, MySQL, MariaDB and SQL Server it asks how the tool reaches
+   the server (#1870), below.
 3. Whether to manage application passwords, and whether to set up `sql run`.
    Looking around with `doctor` and the `report` commands needs nothing more.
 4. For application passwords, the store: a HashiCorp Vault with a KV version 2
@@ -4472,8 +4474,30 @@ validated once more before it is written.
 - A connection. Compose opens no socket. At the end it offers to run `doctor`
   with the new file, in a process of its own, and exits with `doctor`'s exit
   code if accepted.
-- Settings it does not ask about, such as TLS: a PostgreSQL, MySQL, MariaDB or
-  SQL Server target keeps the product's default, which verifies the server.
+- A weak TLS mode on a `prod` target. The TLS question offers a `prod` target
+  only the answers that verify the server.
+
+**TLS** ([#1870](../decisions/log.md#1870)). For each PostgreSQL, MySQL,
+MariaDB or SQL Server target compose asks how the tool reaches the server, and
+writes the product's own keys:
+
+| Answer | PostgreSQL | MySQL, MariaDB | SQL Server |
+|---|---|---|---|
+| `verify`, the default | nothing | nothing | nothing |
+| `verify-with-ca-file` | `sslrootcert` | `ssl_ca` | not offered |
+| `encrypt-only` | `sslmode: require` | `ssl_mode: REQUIRED` | `trust_server_certificate: true` |
+| `none` | `sslmode: disable` | `ssl_mode: DISABLED` | `encrypt: optional` |
+
+A `prod` target is offered only `verify` and `verify-with-ca-file`. SQL Server
+has no CA file key, because its client checks the operating system's trust
+store, so a SQL Server `prod` target is not asked: compose says to add a
+private CA to that store instead. A CA file must be an absolute path, because
+libpq and PyMySQL read it as written and do not expand `~`. Above
+`encrypt-only` or `none` compose writes a comment that says what the mode gives
+up, as it does above a `file` store's `locking: advisory-only`: the server is
+not verified, or the connection is not encrypted, what crosses it then, that
+`safety: { require_encryption: true }` would refuse the target, and that each
+run warns with `SOPULI-W058`. Compose does not write `require_encryption`.
 
 **It is not a run.** It asks questions, so it has no `--output json` form and
 emits no run document, like `about` (`03-json-output.md`). It reads no config

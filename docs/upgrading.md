@@ -19,6 +19,10 @@ oldest first.
 
 ## Unreleased
 
+Nothing to do.
+
+## 0.99.0
+
 **Oracle: a `dsn` with a login in front is refused.** A config whose Oracle
 `dsn` holds `user/password@` or `user@`, such as
 `scott/tiger@db.example.com:1521/ALPHA`, no longer loads (#1865). The message

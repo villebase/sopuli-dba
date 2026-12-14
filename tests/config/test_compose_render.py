@@ -13,6 +13,8 @@ from pathlib import PurePosixPath
 import pytest
 
 from sopuli.config.compose import (
+    TLS_NO_VERIFY,
+    TLS_NONE,
     Answers,
     ApplicationAnswer,
     Credential,
@@ -27,6 +29,7 @@ from sopuli.config.compose import (
     render,
     validate_text,
 )
+from sopuli.config.products import TlsSetting, tls_setting
 
 PRODUCTS = ("oracle", "postgresql", "mysql", "mariadb", "mssql")
 
@@ -355,3 +358,104 @@ def test_the_keyring_command_is_quoted_only_when_it_must_be(entry: str, shown: s
     steps = "\n".join(next_steps(answers, PurePosixPath("/x/sopuli.yaml")))
 
     assert f"`{shown}`" in steps
+
+
+# --- TLS (#1870) ------------------------------------------------------------
+
+TLS_PRODUCTS = ("postgresql", "mysql", "mariadb", "mssql")
+CA_PRODUCTS = ("postgresql", "mysql", "mariadb")
+
+
+def _tls(text: str) -> TlsSetting:
+    setting = tls_setting(validate_text(text).expanded_targets[0])
+    assert setting is not None
+    return setting
+
+
+def _w058(text: str) -> list[str]:
+    return [w.code for w in validate_text(text).warnings if w.code == "SOPULI-W058"]
+
+
+@pytest.mark.parametrize("product", TLS_PRODUCTS)
+def test_the_default_writes_no_tls_setting(product: str) -> None:
+    text = render(Answers(product, (dev_target(product),)))
+
+    assert _tls(text).verifies
+    assert _w058(text) == []
+    assert "TLS" not in text
+
+
+@pytest.mark.parametrize("product", CA_PRODUCTS)
+def test_a_ca_file_keeps_verification_on(product: str) -> None:
+    target = replace(dev_target(product), ca_file="/etc/pki/acme-ca.pem")
+
+    text = render(Answers(product, (target,)))
+
+    assert _tls(text).verifies
+    assert '"/etc/pki/acme-ca.pem"' in text
+    assert _w058(text) == []
+
+
+@pytest.mark.parametrize("product", TLS_PRODUCTS)
+def test_encrypt_only_does_not_verify_and_says_so(product: str) -> None:
+    target = replace(dev_target(product), tls=TLS_NO_VERIFY)
+
+    text = render(Answers(product, (target,)))
+
+    setting = _tls(text)
+    assert not setting.verifies
+    assert not setting.never_encrypts
+    assert _w058(text) == ["SOPULI-W058"]
+    assert "does not check the server's certificate" in text
+    assert "SOPULI-W058" in text
+
+
+@pytest.mark.parametrize("product", TLS_PRODUCTS)
+def test_no_tls_does_not_encrypt_and_says_so(product: str) -> None:
+    target = replace(dev_target(product), tls=TLS_NONE)
+
+    text = render(Answers(product, (target,)))
+
+    assert _tls(text).never_encrypts
+    assert _w058(text) == ["SOPULI-W058"]
+    assert "not encrypted" in text
+    assert "require_encryption" in text
+
+
+def test_no_tls_on_sql_server_names_the_seen_reset() -> None:
+    # #1538: a seen reset sends the password, which a value cannot carry.
+    target = replace(dev_target("mssql"), tls=TLS_NONE)
+
+    assert "sends the password itself" in render(Answers("mssql", (target,)))
+
+
+@pytest.mark.parametrize("tls", [TLS_NO_VERIFY, TLS_NONE])
+@pytest.mark.parametrize("product", ["mysql", "mariadb", "mssql"])
+def test_a_weak_mode_says_an_impostor_gets_the_login_password(product: str, tls: str) -> None:
+    # Review of #1879: a server nobody verified can ask for the password in
+    # clear (MySQL's caching_sha2 full login, an auth switch to
+    # mysql_clear_password) or read SQL Server's LOGIN7 packet.
+    target = replace(dev_target(product), tls=tls)
+
+    assert "the admin login's password" in render(Answers(product, (target,)))
+
+
+@pytest.mark.parametrize("tls", [TLS_NO_VERIFY, TLS_NONE])
+def test_postgresql_claims_no_login_exposure(tls: str) -> None:
+    # The driver pins `require_auth` to SCRAM, which never sends the password.
+    target = replace(dev_target("postgresql"), tls=tls)
+
+    text = render(Answers("postgresql", (target,)))
+
+    assert "the admin login's password" not in text
+    assert "sends the password itself" not in text
+
+
+def test_a_weak_mode_is_written_only_on_its_own_target() -> None:
+    weak = replace(dev_target("postgresql"), tls=TLS_NONE)
+
+    text = render(Answers("postgresql", (weak, prod_target("postgresql"))))
+
+    config = validate_text(text)
+    settings = [tls_setting(expanded) for expanded in config.expanded_targets]
+    assert [s.verifies for s in settings if s is not None] == [False, True]

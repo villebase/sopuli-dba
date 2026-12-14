@@ -23,7 +23,11 @@ from pathlib import PurePosixPath, PureWindowsPath
 from typing import Protocol
 
 from sopuli.config.compose import (
+    CA_FILE_KEYS,
     MYSQL_FAMILY,
+    TLS_NO_VERIFY,
+    TLS_NONE,
+    TLS_VERIFY,
     Answers,
     ApplicationAnswer,
     Credential,
@@ -60,6 +64,20 @@ NO_SCOPE = "none"
 HASHICORP_LOGINS = ("token", "oidc")
 OCI_LOGINS = ("config_file", "instance_principal", "resource_principal", "session_token")
 RUN_AS_PASSWORD_ENV = "SOPULI_RUN_AS_PASSWORD"
+
+#: The TLS answer that keeps verification on and names a CA file (#1870). The
+#: answers only, not a TargetAnswer value: it becomes TLS_VERIFY and a path.
+TLS_CA_FILE = "verify-with-ca-file"
+
+#: click lists the answers after it. `verify` checks the server's certificate
+#: against the system's CAs; `encrypt-only` encrypts without checking it.
+TLS_QUESTION = "How the tool reaches the server over TLS"
+
+MSSQL_PRIVATE_CA = (
+    "SQL Server's client checks the server's certificate against the operating "
+    "system's trust store. If a private CA issued it, add that CA to the trust "
+    "store of the machine the tool runs on."
+)
 
 KV_V1_REFUSED = (
     "KV version 1 has no compare-and-set, so a changing command would need "
@@ -204,7 +222,38 @@ def _ask_target(asker: Asker, product: str, *, used: set[str]) -> TargetAnswer:
         if answer != NO_SCOPE:
             scope = answer
             container = asker.text("Container name (blank for none)", default="") or None
-    return TargetAnswer(name, environment, dsn, admin, scope, container)
+        return TargetAnswer(name, environment, dsn, admin, scope, container)
+    tls, ca_file = _ask_tls(asker, product, prod=environment == PRODUCTION)
+    return TargetAnswer(name, environment, dsn, admin, tls=tls, ca_file=ca_file)
+
+
+def _ask_tls(asker: Asker, product: str, *, prod: bool) -> tuple[str, str | None]:
+    """How the tool reaches the server, and a CA file where one is named (#1870).
+
+    A `prod` target is offered only the answers that check the server's
+    certificate. SQL Server has no CA file key, so a `prod` SQL Server target
+    has one answer, and is told what to do about a private CA instead.
+    """
+    options: tuple[str, ...] = (TLS_VERIFY,)
+    if product in CA_FILE_KEYS:
+        options += (TLS_CA_FILE,)
+    if not prod:
+        options += (TLS_NO_VERIFY, TLS_NONE)
+    if product not in CA_FILE_KEYS:
+        asker.say(MSSQL_PRIVATE_CA)
+    if len(options) == 1:
+        return TLS_VERIFY, None
+    answer = asker.choice(TLS_QUESTION, options, default=TLS_VERIFY)
+    if answer != TLS_CA_FILE:
+        return answer, None
+    while True:
+        path = asker.text("The CA file that issued the server's certificate")
+        if _is_absolute(path):
+            return TLS_VERIFY, path
+        asker.say(
+            f"{path!r} is not an absolute path. The database client reads it as "
+            "written, and does not expand `~`. Give an absolute path."
+        )
 
 
 def _ask_credential(

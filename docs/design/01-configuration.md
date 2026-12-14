@@ -1446,7 +1446,7 @@ something the estate can express and the set silently cannot.
 |---|---|
 | `name` | **required, unique** — what `--target` selects on. In a target set this is the *name template* |
 | `type` | **required** — the driver selector (P1): `oracle`, `postgresql`, `mysql`, `mariadb` or `mssql`. Any other value is refused while the file is being written, not at the first connection. UC-5's `report` commands run against every type. `doctor` connects to an `mssql` target and reports the instance, and UC-1's and UC-2's commands run against it, `creds check` on a Linux host only (see `mssql:` below). `doctor` connects to a `mariadb` target and reports the server, and UC-1's `creds generate`, `apply`, `check`, `rotate`, `status` and `finish-rollover` and UC-2's commands run against it. `doctor` connects to a `mysql` target and reports the server, and UC-1's commands and UC-2's commands run against it. `doctor` connects to a `postgresql` target and reports the cluster, and UC-1's commands (`creds generate`, `apply`, `check`, `rotate`, `status` and `finish-rollover`) run against it. `creds check` logs in as the role, and `creds apply` and `rotate` set a password with a verifier computed on the client. UC-2's commands (`account list`, `reset-password`, `suspend` and `expire-password`) run against it too, and what a cluster lacks is refused at plan time by capability |
-| `dsn` | **required** — Oracle: `host:port/service`, or a TNS alias. PostgreSQL, MySQL, MariaDB and SQL Server: `host:port`. See below |
+| `dsn` | **required** — Oracle: `host:port/service`, a TNS alias or a connect descriptor, never with `user/password@` in front. PostgreSQL, MySQL, MariaDB and SQL Server: `host:port`. See below |
 | `environment` | first-class rather than a label, because safety rules key on it (§4). Not overridable from the environment (§6) |
 | `vault` | which store masters passwords here |
 | `admin` | `{ username, auth }` — the credential that reaches the database. There is no password field, and there will not be one (P2). See below |
@@ -4441,12 +4441,12 @@ hosts apart.
 **How it checks.** Each answer is checked as it is given, by this loader's
 validation of everything answered so far, and an answer the loader refuses is
 asked again with the loader's message. On PostgreSQL, MySQL, MariaDB and SQL
-Server the loader refuses a DSN that can carry a password. On Oracle compose
-itself refuses a DSN with an `@`, which `user/password@host:port/service` needs
-and neither Easy Connect nor a TNS alias has; the loader does not yet (#1865).
-Neither message repeats the DSN. An application name or a store name that the
-proposed template cannot hold, such as one with `#`, is asked again at the
-name. The finished file is validated once more before it is written.
+Server the loader refuses a DSN that can carry a password, and on Oracle a DSN
+with a login in front, by the rules in §10. Compose asks for the Oracle DSN
+again at once, before the login questions. Neither message repeats the DSN.
+An application name or a store name that the proposed template cannot hold,
+such as one with `#`, is asked again at the name. The finished file is
+validated once more before it is written.
 
 **What it refuses or never writes.**
 
@@ -4627,6 +4627,16 @@ neither.
 - a PostgreSQL, MySQL, MariaDB or SQL Server `dsn` that is not `host:port` → error. A connection URI
   or a keyword string can carry a password, and the message does not repeat the
   value
+- an Oracle `dsn` with an `@`, unless it is a connect descriptor → error
+  (#1865). python-oracledb reads `user/password@` and `user@` in front of every
+  form, and no form needs an `@` of its own. The driver splits on the last
+  `@`, and a password may hold a `?`, so an `@` in an Easy Connect Plus
+  parameter, such as a `wallet_location` path, cannot be told from a login: put
+  such a path in a descriptor or a TNS alias. Inside a descriptor an `@` is part
+  of a value, because nothing can stand in front of the `(`. The tool passes
+  the user apart from the dsn, so it does not log in with a password written
+  there, and deleting the login changes no connection. The message does not
+  repeat the value
 - `postgres.sslrootcert` with an `sslmode` other than `verify-ca` or
   `verify-full` → error. libpq ignores the file below `require`, and under
   `require` it turns the mode into `verify-ca` without saying so

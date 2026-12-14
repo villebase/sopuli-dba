@@ -595,7 +595,8 @@ _TARGET_TYPES: dict[str, Schema] = {
     "dsn": {
         **STRING,
         "description": (
-            "Oracle: host:port/service, or a TNS alias. PostgreSQL, MySQL, MariaDB and "
+            "Oracle: host:port/service, a TNS alias or a connect descriptor, never with "
+            "user/password@ in front. PostgreSQL, MySQL, MariaDB and "
             "SQL Server: host:port, "
             "never a connection URI or a keyword string, which can carry a password."
         ),

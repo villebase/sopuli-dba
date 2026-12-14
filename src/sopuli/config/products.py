@@ -284,7 +284,9 @@ def check_products(config: Config) -> None:
     """Refuse a key written for another product than the target's own."""
     for expanded in config.expanded_targets:
         _refuse_other_blocks(expanded)
-        if expanded.target.type != ORACLE:
+        if expanded.target.type == ORACLE:
+            _check_oracle_dsn(expanded)
+        else:
             _check_host_and_port_product(expanded)
         if expanded.target.type == MSSQL:
             _check_mssql_keys(expanded)
@@ -460,6 +462,41 @@ def _refuse_an_unused_ca_file(expanded: ExpandedTarget, product: _Product) -> No
         hint=(
             f"use `{tls.mode}: {tls.default}` (the default) or `{tls.alternative}`"
             + ("" if template_wrote_it else f", or drop `{tls.ca}`")
+        ),
+    )
+
+
+def oracle_dsn_holds_a_login(dsn: str) -> bool:
+    """Whether an Oracle `dsn:` can carry a user and a password.
+
+    python-oracledb reads `user/password@` and `user@` in front of every form:
+    Easy Connect, `//host`, a connect descriptor and a TNS alias. None of the
+    forms §3a allows needs an `@` of its own. Inside a connect descriptor an
+    `@` is part of a value, such as a wallet path, because nothing can stand in
+    front of the `(`. Outside one, the driver splits on the last `@`, and a
+    password may hold a `?`, so `scott/pa?ss@host` and an Easy Connect Plus
+    `wallet_location` path with an `@` cannot be told apart. Every such `@` is
+    refused: a wallet path with an `@` goes in a descriptor or a TNS alias.
+    """
+    text = dsn.lstrip()
+    if text.startswith("("):
+        return False
+    return "@" in text
+
+
+def _check_oracle_dsn(expanded: ExpandedTarget) -> None:
+    """An Oracle `dsn:` that holds a login is refused, as a connection URI is
+    on the other products (#1865). The tool never logs in with that password,
+    because it passes the user and the password apart from the dsn, so the
+    password would only sit in the file in clear. No message repeats it."""
+    if not oracle_dsn_holds_a_login(expanded.target.dsn):
+        return
+    raise ConfigError(
+        f"target {expanded.name!r}: `dsn:` holds an `@`, so it can carry a user and a password",
+        at=declared_at(expanded, "dsn"),
+        hint=(
+            "delete the `user/password@` part, and give the login in `admin:`. A wallet "
+            "path with an `@` goes in a connect descriptor or a TNS alias"
         ),
     )
 

@@ -324,7 +324,7 @@ def test_each_path_segment_is_sent_as_a_name(path: str, sent: bytes) -> None:
 
 
 def test_a_kv2_walk_reads_each_common_users_record_by_its_own_name() -> None:
-    """The keys a LIST returns go back out encoded, so two `C##` records are two
+    """The keys a listing returns go back out encoded, so two `C##` records are two
     documents (#884)."""
     from sopuli.store.hashicorp.kv2 import Kv2Store
 
@@ -336,8 +336,9 @@ def test_a_kv2_walk_reads_each_common_users_record_by_its_own_name() -> None:
 
     def answer(request: Any) -> Any:
         seen.append((request.method, request.url.raw_path))
-        if request.method == "LIST":
-            return httpx.Response(200, json={"data": {"keys": listings[request.url.raw_path]}})
+        if request.url.params.get("list") == "true":
+            path = request.url.raw_path.split(b"?")[0]
+            return httpx.Response(200, json={"data": {"keys": listings[path]}})
         return httpx.Response(
             200, json={"data": {"data": {}, "metadata": {"version": 1, "deletion_time": ""}}}
         )
@@ -358,6 +359,69 @@ def test_a_kv2_walk_reads_each_common_users_record_by_its_own_name() -> None:
         ("GET", b"/v1/kv/data/resets/t/c%23%23alice"),
         ("GET", b"/v1/kv/data/resets/t/c%23%23bob"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("kv_version", "listed"),
+    [(1, b"/v1/kv/locks/"), (2, b"/v1/kv/metadata/locks/")],
+)
+def test_a_listing_is_a_get_so_a_proxy_that_blocks_list_lets_it_through(
+    kv_version: int, listed: bytes
+) -> None:
+    """Some proxies in front of Vault refuse the LIST method and answer 401
+    themselves. Vault takes `GET ?list=true` as the same request (#1882)."""
+    from sopuli.store.hashicorp.kv1 import Kv1Store
+    from sopuli.store.hashicorp.kv2 import Kv2Store
+
+    seen: list[tuple[str, bytes]] = []
+
+    def answer(request: Any) -> Any:
+        seen.append((request.method, request.url.raw_path))
+        if request.method == "LIST":
+            return httpx.Response(401, json={"code": "401", "message": "Unauthorized"})
+        return httpx.Response(200, json={"data": {"keys": ["alpha"]}})
+
+    transport = Transport(
+        httpx.Client(base_url="https://vault.example.com", transport=httpx.MockTransport(answer))
+    )
+    store = (Kv1Store if kv_version == 1 else Kv2Store)(transport=transport, mount="kv")
+
+    assert store.list("locks/") == ("locks/alpha",)
+    assert seen == [("GET", listed + b"?list=true")]
+
+
+def test_the_debug_line_of_a_listing_shows_its_query() -> None:
+    """Without `?list=true` a listing reads as a read of the same path, and the
+    line cannot be pasted into curl. It is the one query the line shows."""
+    import logging
+
+    from sopuli.store.hashicorp._transport import LIST_QUERY, LOG
+
+    lines: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            lines.append(record.getMessage())
+
+    transport = Transport(
+        httpx.Client(
+            base_url="https://vault.example.com",
+            transport=httpx.MockTransport(lambda request: httpx.Response(404)),
+        )
+    )
+    handler = Keep()
+    LOG.addHandler(handler)
+    level = LOG.level
+    LOG.setLevel(logging.DEBUG)
+    try:
+        transport.request("GET", "kv/metadata/locks/", params=LIST_QUERY)
+        transport.request("GET", "kv/data/acme", params={"version": "3"})
+    finally:
+        LOG.removeHandler(handler)
+        LOG.setLevel(level)
+
+    assert lines[0].startswith("GET /v1/kv/metadata/locks/?list=true: 404 in ")
+    assert lines[1].startswith("GET /v1/kv/data/acme: 404 in ")
 
 
 def test_redirects_are_not_followed() -> None:

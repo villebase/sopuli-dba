@@ -30,7 +30,7 @@ from typing import Any
 from sopuli.store.hashicorp._errors import raise_for
 from sopuli.store.hashicorp._health import health as probe_health
 from sopuli.store.hashicorp._listing import keys_of, walk
-from sopuli.store.hashicorp._transport import Response, Transport
+from sopuli.store.hashicorp._transport import LIST_QUERY, Response, Transport
 from sopuli.store.protocol import (
     LIST,
     PathMetadata,
@@ -194,7 +194,7 @@ class Kv1Store:
         return walk(self._level, prefix)
 
     def _level(self, prefix: str) -> tuple[str, ...] | None:
-        response = self.transport.request("LIST", f"{self.mount}/{prefix}")
+        response = self.transport.request("GET", f"{self.mount}/{prefix}", params=LIST_QUERY)
         if response.status == 404:
             return None
         _check(response, path=prefix)

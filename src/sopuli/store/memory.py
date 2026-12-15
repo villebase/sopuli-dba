@@ -27,8 +27,8 @@ What it gets right on purpose, because the lock depends on each:
   every pinned read with ``None`` and let an adapter that did the same pass.
 * **listing knows about paths that have nothing to read**. A soft-deleted path
   and one that exists only because its metadata was configured are both listed
-  here and both read as ``None``, because that is what a KV v2
-  ``LIST metadata/`` answers -- metadata outlives the data. A fake that listed
+  here and both read as ``None``, because that is what a KV v2 listing of
+  ``metadata/`` answers -- metadata outlives the data. A fake that listed
   only readable paths would let an adapter pass with the easier semantics and
   then surprise ``lock status`` against a real Vault.
 """

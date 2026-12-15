@@ -324,7 +324,7 @@ def test_each_path_segment_is_sent_as_a_name(path: str, sent: bytes) -> None:
 
 
 def test_a_kv2_walk_reads_each_common_users_record_by_its_own_name() -> None:
-    """The keys a LIST returns go back out encoded, so two `C##` records are two
+    """The keys a listing returns go back out encoded, so two `C##` records are two
     documents (#884)."""
     from sopuli.store.hashicorp.kv2 import Kv2Store
 

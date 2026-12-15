@@ -23,7 +23,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -123,7 +123,7 @@ class Transport:
         sent = f"/v1/{url_path(path)}"
         # The one query the debug line shows: without it a listing reads as a
         # read of the same path, and the line cannot be pasted into curl.
-        shown = f"{sent}?list=true" if params == LIST_QUERY else sent
+        shown = f"{sent}?{urlencode(LIST_QUERY)}" if params == LIST_QUERY else sent
         started = time.monotonic()
         try:
             response = self._client.request(

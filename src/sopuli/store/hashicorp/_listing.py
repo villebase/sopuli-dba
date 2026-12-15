@@ -1,6 +1,6 @@
 """Turning KV's one-level listing into the protocol's recursive one.
 
-Both mounts answer a ``LIST`` the same shape -- ``{"data": {"keys": [...]}}``,
+Both mounts answer a listing the same shape -- ``{"data": {"keys": [...]}}``,
 one level deep, with a trailing ``/`` marking a key that is a subtree rather than
 a document -- and differ only in the endpoint it is asked of. So the walk lives
 here once and each adapter supplies its own fetch, which is the same arrangement

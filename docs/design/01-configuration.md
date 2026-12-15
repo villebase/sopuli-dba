@@ -3579,6 +3579,12 @@ compare-and-set. It is the same mechanism as the fallback, and the run reports i
 the same way. A profile can set it too, for a network where only some machines
 are behind the proxy. Reasons: [#904](../decisions/log.md#904).
 
+**A listing is a `GET`.** Such a proxy may block the `LIST` method too. So the
+tool lists a path with `GET <path>?list=true`, as the `vault` CLI does, and
+never sends `LIST`. Vault answers the two in the same way, so this needs no
+setting. The token still needs the `list` capability on the path. Three
+commands list: `lock status`, `vault orphans` and `report history` (#1882).
+
 **The run says which mechanism it used**, per UC-1 §3, and that reporting is
 load-bearing rather than informational: under a merge patch a sibling account's
 password is never read into the process, and under the fallback the whole

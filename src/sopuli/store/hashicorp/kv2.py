@@ -9,7 +9,8 @@ KV v2 request each one makes:
 ``metadata(path)``       ``GET  /v1/<mount>/metadata/<path>``
 ``require_cas(path)``    ``POST /v1/<mount>/metadata/<path>`` with
                          ``cas_required: true``
-``list(prefix)``         ``LIST /v1/<mount>/metadata/<prefix>``, walked
+``list(prefix)``         ``GET  /v1/<mount>/metadata/<prefix>?list=true``,
+                         walked
 ``patch(path, …)``       ``PATCH /v1/<mount>/data/<path>``, merge-patch JSON
 ``supports()``           ``{cas, list, merge_patch, versioning}``, without
                          ``merge_patch`` when the entry says ``merge_patch: false``
@@ -54,7 +55,7 @@ from sopuli.clock import from_rfc3339, utc_now
 from sopuli.store.hashicorp._errors import from_vault, not_from_vault, raise_for
 from sopuli.store.hashicorp._health import health as probe_health
 from sopuli.store.hashicorp._listing import keys_of, walk
-from sopuli.store.hashicorp._transport import Response, Transport
+from sopuli.store.hashicorp._transport import LIST_QUERY, Response, Transport
 from sopuli.store.protocol import (
     CAS,
     LIST,
@@ -353,7 +354,9 @@ class Kv2Store:
         return walk(self._level, prefix)
 
     def _level(self, prefix: str) -> tuple[str, ...] | None:
-        response = self.transport.request("LIST", f"{self.mount}/metadata/{prefix}")
+        response = self.transport.request(
+            "GET", f"{self.mount}/metadata/{prefix}", params=LIST_QUERY
+        )
         if response.status == 404:
             # A prefix with nothing under it, which is the ordinary state of the
             # lock prefix in a store nobody has locked anything in. Not a

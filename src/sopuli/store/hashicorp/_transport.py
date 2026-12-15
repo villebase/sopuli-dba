@@ -44,6 +44,13 @@ DEFAULT_TIMEOUT_S = 30
 
 LOG = logger("vault")
 
+#: The query that makes a ``GET`` a listing. Vault answers ``GET <path>?list=true``
+#: as it answers the ``LIST`` method, and the ``vault`` CLI sends the ``GET``.
+#: Some proxies and WAFs in front of Vault refuse ``LIST`` and answer 401
+#: themselves, so the tool sends the ``GET`` too (#1882). The token still needs
+#: the ``list`` capability on the path.
+LIST_QUERY: Mapping[str, str] = {"list": "true"}
+
 
 @dataclass(frozen=True)
 class Response:
@@ -81,13 +88,14 @@ class Transport:
     ) -> Response:
         """Call ``/v1/<path>``, and never raise for a status.
 
-        ``params`` is the query string, which KV v2 needs for exactly one thing:
-        ``?version=N`` on a read. Passed to httpx rather than formatted
-        into ``path``, so the escaping is the client's problem and a value with a
-        character that needs it cannot silently change which path is called.
+        ``params`` is the query string, which KV needs for two things:
+        ``?version=N`` on a v2 read, and ``?list=true`` on a listing. Passed to
+        httpx rather than formatted into ``path``, so the escaping is the
+        client's problem and a value with a character that needs it cannot
+        silently change which path is called.
 
         ``headers`` are merged over the client's own for this one call, and exist
-        for one thing too: KV v2's merge patch is selected by
+        for one thing: KV v2's merge patch is selected by
         ``Content-Type: application/merge-patch+json`` rather than by the URL, so
         without it a ``PATCH`` is a request Vault declines to interpret.
         Per-request rather than on the client, because every *other* call is an
@@ -112,18 +120,22 @@ class Transport:
         # `tls.server_name` work for a store reached by an address that does not
         # match its certificate -- a tunnel, or a load balancer by IP.
         extensions = {"sni_hostname": self._sni_hostname} if self._sni_hostname else {}
+        sent = f"/v1/{url_path(path)}"
+        # The one query the debug line shows: without it a listing reads as a
+        # read of the same path, and the line cannot be pasted into curl.
+        shown = f"{sent}?list=true" if params == LIST_QUERY else sent
         started = time.monotonic()
         try:
             response = self._client.request(
                 method,
-                f"/v1/{url_path(path)}",
+                sent,
                 json=json,
                 params=params,
                 headers=headers,
                 extensions=extensions,
             )
         except httpx.TimeoutException as error:
-            _log(started, method, path, "timed out")
+            _log(started, method, shown, "timed out")
             raise StoreError(
                 f"the store did not answer within the timeout: {error}",
                 hint="raise `timeout_s` on the store, or check that `addr` reaches it",
@@ -133,7 +145,7 @@ class Transport:
             # the wire. Its message quotes what it refused, and for a header that
             # is the whole token: a token read with a trailing `\r` is the usual
             # case. Named by its type only (#785).
-            _log(started, method, path, type(error).__name__)
+            _log(started, method, shown, type(error).__name__)
             raise StoreError(
                 f"the request to the store could not be sent: {type(error).__name__}",
                 hint="check the token for whitespace or a line break, such as a `\\r` "
@@ -143,7 +155,7 @@ class Transport:
             # Includes the TLS failures, which is the one class of connectivity
             # error worth a hint of its own: it is what `tls:` exists to fix and
             # what `verify: false` exists to paper over.
-            _log(started, method, path, type(error).__name__)
+            _log(started, method, shown, type(error).__name__)
             raise StoreError(
                 f"could not reach the store: {error}",
                 hint="check `addr`, and `tls.ca_file` if the certificate is your own CA",
@@ -153,7 +165,7 @@ class Transport:
             # a body it cannot encode. Named by its type only: the body of a
             # write or a login holds a secret, and an encoding error quotes a
             # character of it and its position (#785).
-            _log(started, method, path, type(error).__name__)
+            _log(started, method, shown, type(error).__name__)
             raise StoreError(
                 f"the request to the store failed: {type(error).__name__}",
                 hint="the error is named by its type only, because its message can quote "
@@ -162,10 +174,10 @@ class Transport:
         except Exception as error:
             # A fault in the tool, such as a value JSON cannot encode. Raised as
             # it is, so that it does not read as a store that is down.
-            _log(started, method, path, type(error).__name__)
+            _log(started, method, shown, type(error).__name__)
             raise
 
-        _log(started, method, path, str(response.status_code))
+        _log(started, method, shown, str(response.status_code))
         return Response(status=response.status_code, body=_decode(response))
 
     def close(self) -> None:
@@ -175,20 +187,21 @@ class Transport:
 def url_path(path: str) -> str:
     """``path`` with each segment percent-encoded, and the ``/`` between them kept.
 
-    A trailing ``/``, which a ``LIST`` sends, is kept too.
+    A trailing ``/``, which a listing sends, is kept too.
     """
     return "/".join(quote(segment, safe="") for segment in path.split("/"))
 
 
-def _log(started: float, method: str, path: str, outcome: str) -> None:
+def _log(started: float, method: str, shown: str, outcome: str) -> None:
     """One debug line for a request: method, path, status and time.
 
-    Never a body, a header or the query string. A body holds a secret on a write
-    and on a login, and a header holds the token. A path names where a secret is
-    kept, which is not a secret: it is what the config says. It is logged as it
-    was sent, encoded, so the line can be pasted into another HTTP client.
+    Never a body, a header or a query string other than ``?list=true``. A body
+    holds a secret on a write and on a login, and a header holds the token. A
+    path names where a secret is kept, which is not a secret: it is what the
+    config says. ``shown`` is the path as it was sent, encoded, so the line can
+    be pasted into another HTTP client.
     """
-    LOG.debug("%s /v1/%s: %s in %.3fs", method, url_path(path), outcome, time.monotonic() - started)
+    LOG.debug("%s %s: %s in %.3fs", method, shown, outcome, time.monotonic() - started)
 
 
 def _decode(response: httpx.Response) -> Any:

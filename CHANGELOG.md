@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.99.1](https://github.com/villebase/sopuli-dba/compare/v0.99.0...v0.99.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **store:** list a HashiCorp path with GET ?list=true ([#1882](https://github.com/villebase/sopuli-dba/issues/1882)) ([#1883](https://github.com/villebase/sopuli-dba/issues/1883)) ([486333b](https://github.com/villebase/sopuli-dba/commit/486333b5a51f46fed70b941db29f919e5708fc76))
+
 ## [0.99.0](https://github.com/villebase/sopuli-dba/compare/v0.98.0...v0.99.0) (2026-12-14)
 
 

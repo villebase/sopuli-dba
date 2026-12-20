@@ -93,7 +93,8 @@ def _config(*, vaults: tuple[str, ...] = (), targets: int = 0) -> Config:
 
 
 def _row(section: dict[str, Any], kind: str, name: str) -> dict[str, Any]:
-    return next(one for one in section[kind] if one["name"] == name)
+    row: dict[str, Any] = next(one for one in section[kind] if one["name"] == name)
+    return row
 
 
 def test_every_registry_entry_gets_a_row_configured_or_not() -> None:

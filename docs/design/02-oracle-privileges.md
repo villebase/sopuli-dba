@@ -1749,7 +1749,7 @@ accounts in each. `13_audit_coverage_probe.sql` AC8 and AC9 measured this:
 | Where it runs | Policies | What they record |
 |---|---|---|
 | a PDB, or a non-CDB | `sopuli_pol`, `sopuli_logon_pol`, and `sopuli_person_logon_pol` when it is given a list of personal accounts | in that container: every account's `ALTER USER`, common accounts too; the service account's failed logons; the listed accounts' successful logons |
-| `CDB$ROOT` | `sopuli_cdb_pol`, `sopuli_cdb_logon_pol` and `sopuli_cdb_person_logon_pol`, created `CONTAINER = ALL` | the same, in every container, for common accounts only |
+| `CDB$ROOT` | `sopuli_cdb_pol`, `sopuli_cdb_logon_pol` and `sopuli_cdb_person_logon_pol`, each after the common prefix, created `CONTAINER = ALL` | the same, in every container, for common accounts only |
 
 A policy created in `CDB$ROOT` without `CONTAINER = ALL` records nothing in a
 PDB, not even the service account's `ALTER USER`. So the script never creates
@@ -1761,6 +1761,13 @@ local DBAs or local personal accounts. Without the PDB run, a local DBA's
 The root's names differ from a PDB's because a common policy and a PDB's own
 policy may have one name (AC10). The check reads policies by name, so it would
 merge the two.
+
+A common policy's name must start with the database's `COMMON_USER_PREFIX`, as
+a common user's does. Otherwise `CREATE AUDIT POLICY` fails with `ORA-65095`.
+So the script reads the prefix and puts it before each root name: where the
+prefix is `C##`, the policies are `c##sopuli_cdb_pol` and so on, and where it
+is empty, they are `sopuli_cdb_pol` and so on (#1885). The rest of this section
+gives the names without the prefix.
 
 For a reset in a PDB, the value depends on which run's list names the person:
 

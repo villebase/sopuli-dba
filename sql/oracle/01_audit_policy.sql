@@ -31,6 +31,12 @@
 --         FREEPDB1. The runs above on other releases were made before them,
 --         and those releases are untried with them.
 --
+--         The root's names after COMMON_USER_PREFIX were confirmed on 26ai
+--         Free 23.26.3.0.0 (2026-12-20, #1885) through
+--         tests/driver/test_oracle_install_script.py, with the prefix set to
+--         C## and with it empty. With C##, the copy before #1885 failed in
+--         CDB$ROOT with ORA-65095.
+--
 -- The service account holds ALTER USER, which has no object scope. Unified
 -- auditing is therefore not housekeeping — it is the compensating control for
 -- the privilege model. Enable it before the first rotation.
@@ -39,7 +45,9 @@
 -- other containers, because a policy covers different accounts in each
 -- (13_audit_coverage_probe.sql AC8 and AC9):
 --
---   CDB$ROOT         common policies, CONTAINER = ALL, named SOPULI_CDB_*.
+--   CDB$ROOT         common policies, CONTAINER = ALL, named SOPULI_CDB_*
+--                    after the database's COMMON_USER_PREFIX, such as
+--                    C##SOPULI_CDB_POL.
 --                    They record common accounts in every container: the
 --                    service account, and common personal accounts. They
 --                    record no local account
@@ -149,13 +157,21 @@ END;
 --
 -- CON_NAME is safe to read here: it raises ORA-02003 only on 11.2, and section
 -- 0 has already stopped there. A non-CDB answers its own name.
+--
+-- A common policy's name must start with COMMON_USER_PREFIX, as a common
+-- user's does. Where the prefix is C##, a root policy named SOPULI_CDB_POL
+-- fails with ORA-65095 (#1885). So the root's names are the prefix followed by
+-- SOPULI_CDB_, read from the database: C##SOPULI_CDB_POL where the prefix is
+-- C##, and SOPULI_CDB_POL where it is empty, as before.
 --------------------------------------------------------------------------------
 SET TERMOUT OFF
 COLUMN p_pfx  NEW_VALUE pfx      NOPRINT
 COLUMN p_cont NEW_VALUE cont_all NOPRINT
 COLUMN p_con  NEW_VALUE con_name NOPRINT
 SELECT CASE WHEN SYS_CONTEXT('USERENV','CON_NAME') = 'CDB$ROOT'
-            THEN 'SOPULI_CDB_' ELSE 'SOPULI_' END        AS p_pfx,
+            THEN (SELECT value FROM v$parameter
+                   WHERE name = 'common_user_prefix') || 'SOPULI_CDB_'
+            ELSE 'SOPULI_' END                           AS p_pfx,
        CASE WHEN SYS_CONTEXT('USERENV','CON_NAME') = 'CDB$ROOT'
             THEN ' CONTAINER = ALL' ELSE '' END          AS p_cont,
        SYS_CONTEXT('USERENV','CON_NAME')                 AS p_con

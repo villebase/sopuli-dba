@@ -148,7 +148,24 @@ volume, and the next start builds again.
 This image keeps `COMMON_USER_PREFIX = C##`, as a real CDB does:
 
 - the test profiles are created in `ORCLPDB1`, by `test/oracle-init-19c/`;
-- a common account in `CDB$ROOT` needs the `C##` prefix.
+- a common account in `CDB$ROOT` needs the `C##` prefix;
+- so does a common audit policy. `01_audit_policy.sql` reads the prefix and
+  names the root's policies `C##SOPULI_CDB_*` here (#1885).
+
+The tier-1 image has an empty prefix, so only a run against a container that
+keeps `C##` tests those names. To test them without this image, start a
+separate `gvenzl/oracle-free` container, not the tier-1 one, and set the prefix
+in it:
+
+```sql
+ALTER SYSTEM SET common_user_prefix = 'C##' SCOPE = SPFILE;
+SHUTDOWN IMMEDIATE
+STARTUP
+ALTER PLUGGABLE DATABASE ALL OPEN;
+```
+
+Then run `tests/driver/test_oracle_install_script.py` with
+`SOPULI_TEST_ORACLE_CONTAINER` set to that container.
 
 On Windows, `docker exec … sqlplus / as sysdba` from Git Bash fails, because
 Git Bash rewrites the bare `/` into a path. Set `MSYS_NO_PATHCONV=1` first, or use

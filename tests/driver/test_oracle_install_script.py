@@ -960,15 +960,36 @@ def test_uninstall_removes_the_account_and_every_grant_with_it(
 
 
 def _policies(container: str, connect: str = ROOT) -> set[str]:
-    """The `SOPULI_` audit policies `connect`'s container sees, with `COMMON`."""
+    """The `SOPULI_` audit policies `connect`'s container sees, with `COMMON`.
+
+    `%SOPULI_` rather than `SOPULI_`, so that the root's names are found after
+    a `COMMON_USER_PREFIX` such as `C##`.
+    """
     return set(
         query(
             container,
             connect,
             "SELECT DISTINCT policy_name || ' ' || common FROM audit_unified_policies"
-            " WHERE policy_name LIKE 'SOPULI\\_%' ESCAPE '\\';",
+            " WHERE policy_name LIKE '%SOPULI\\_%' ESCAPE '\\';",
         )
     )
+
+
+@pytest.fixture
+def cdb(container: str, cdb_only: None) -> str:
+    """What `01_audit_policy.sql` puts before the root's policy names.
+
+    The database's `COMMON_USER_PREFIX`, then `SOPULI_CDB_`: `SOPULI_CDB_` on
+    the tier-1 image, whose prefix is empty, and `C##SOPULI_CDB_` on the 19.3
+    image, which keeps `C##` (#1885). The brackets keep an empty prefix from
+    being an empty line, which `query` drops.
+    """
+    (row,) = query(
+        container,
+        ROOT,
+        "SELECT '[' || value || ']' FROM v$parameter WHERE name = 'common_user_prefix';",
+    )
+    return f"{row[1:-1]}SOPULI_CDB_"
 
 
 def _enabled_by(container: str, connect: str, policy: str) -> set[str]:
@@ -1013,6 +1034,7 @@ def test_uninstall_with_keep_audit_n_drops_every_policy(
     cdb_only: None,
     unified_audit_only: None,
     no_audit_policies: None,
+    cdb: str,
 ) -> None:
     """`keep_audit=N` removes both policies.
 
@@ -1028,7 +1050,7 @@ def test_uninstall_with_keep_audit_n_drops_every_policy(
     """
     assert sqlplus(container, ROOT, f"{scripts}/00_install.sql", "COMMON", SVC).returncode == 0
     assert sqlplus(container, ROOT, f"{scripts}/01_audit_policy.sql", COMMON_SVC).returncode == 0
-    assert _policies(container) == {"SOPULI_CDB_POL YES", "SOPULI_CDB_LOGON_POL YES"}
+    assert _policies(container) == {f"{cdb}POL YES", f"{cdb}LOGON_POL YES"}
 
     result = sqlplus(container, ROOT, f"{scripts}/99_uninstall.sql", COMMON_SVC, "N")
     assert result.returncode == 0, result.stdout[-2000:]
@@ -1042,6 +1064,7 @@ def test_uninstall_with_keep_audit_n_drops_a_policy_another_install_enabled(
     cdb_only: None,
     unified_audit_only: None,
     no_audit_policies: None,
+    cdb: str,
 ) -> None:
     """Two installs, then uninstall one. This is the case that finds the bug.
 
@@ -1066,7 +1089,7 @@ def test_uninstall_with_keep_audit_n_drops_a_policy_another_install_enabled(
         )
         assert sqlplus(container, ROOT, f"{scripts}/01_audit_policy.sql", name).returncode == 0
 
-    enabled = _enabled_by(container, ROOT, "SOPULI_CDB_LOGON_POL")
+    enabled = _enabled_by(container, ROOT, f"{cdb}LOGON_POL")
     assert enabled == {COMMON_SVC, COMMON_SVC_OTHER}, enabled
 
     # Uninstall only the first. The second account -- and its enablement -- stay.
@@ -1093,7 +1116,8 @@ def test_audit_policy_script_fails_loudly_on_an_account_that_does_not_exist(
 
 # ------------------------------------------------ the audit script's containers ---
 #
-# `01_audit_policy.sql` creates common `SOPULI_CDB_*` policies in `CDB$ROOT` and
+# `01_audit_policy.sql` creates common `SOPULI_CDB_*` policies in `CDB$ROOT`,
+# after the database's `COMMON_USER_PREFIX` (the `cdb` fixture), and
 # local `SOPULI_*` policies elsewhere. A policy created in the root without
 # `CONTAINER = ALL` records nothing in a PDB (`13_audit_coverage_probe.sql` AC8).
 
@@ -1119,16 +1143,22 @@ def test_the_audit_script_creates_common_policies_in_the_root(
     cdb_only: None,
     unified_audit_only: None,
     no_audit_policies: None,
+    cdb: str,
 ) -> None:
-    """In `CDB$ROOT` every policy is common, and the PDB sees them as common."""
+    """In `CDB$ROOT` every policy is common, and the PDB sees them as common.
+
+    Their names start with the database's `COMMON_USER_PREFIX`. Where it is
+    `C##`, a name without it fails with `ORA-65095` (#1885), which only a run
+    against a container that keeps `C##`, such as the 19.3 image, can show.
+    """
     assert sqlplus(container, ROOT, f"{scripts}/00_install.sql", "COMMON", SVC).returncode == 0
     result = sqlplus(container, ROOT, f"{scripts}/01_audit_policy.sql", COMMON_SVC)
     assert result.returncode == 0, result.stdout[-2000:]
 
-    common = {"SOPULI_CDB_POL YES", "SOPULI_CDB_LOGON_POL YES"}
+    common = {f"{cdb}POL YES", f"{cdb}LOGON_POL YES"}
     assert _policies(container) == common
     assert _policies(container, PDB) == common
-    assert _enabled_by(container, PDB, "SOPULI_CDB_LOGON_POL") == {COMMON_SVC}
+    assert _enabled_by(container, PDB, f"{cdb}LOGON_POL") == {COMMON_SVC}
 
 
 def test_the_audit_script_replaces_the_roots_local_policies(
@@ -1138,6 +1168,7 @@ def test_the_audit_script_replaces_the_roots_local_policies(
     cdb_only: None,
     unified_audit_only: None,
     no_audit_policies: None,
+    cdb: str,
 ) -> None:
     """The root's local `SOPULI_POL` and `SOPULI_LOGON_POL`, as an older copy of
     the script created them, are dropped. The logon policy is enabled `BY` an
@@ -1157,7 +1188,7 @@ def test_the_audit_script_replaces_the_roots_local_policies(
 
     assert result.returncode == 0, result.stdout[-2000:]
     assert "dropped SOPULI_LOGON_POL from CDB$ROOT" in result.stdout
-    assert _policies(container) == {"SOPULI_CDB_POL YES", "SOPULI_CDB_LOGON_POL YES"}
+    assert _policies(container) == {f"{cdb}POL YES", f"{cdb}LOGON_POL YES"}
 
 
 def test_the_audit_script_in_a_pdb_enables_the_listed_personal_accounts(
@@ -1222,6 +1253,7 @@ def test_uninstall_in_a_pdb_drops_its_policies_and_leaves_the_roots(
     unified_audit_only: None,
     no_audit_policies: None,
     persons: tuple[str, ...],
+    cdb: str,
 ) -> None:
     """The PDB sees the root's common policies and cannot drop them. The
     uninstall leaves them out there, and still drops the PDB's own."""
@@ -1238,7 +1270,7 @@ def test_uninstall_in_a_pdb_drops_its_policies_and_leaves_the_roots(
     # The common account cannot be dropped from the PDB, so section 1 fails
     # there. ORA-46xxx would be the audit block failing on a common policy.
     assert "ORA-46" not in result.stdout, result.stdout[-2000:]
-    common = {"SOPULI_CDB_POL YES", "SOPULI_CDB_LOGON_POL YES"}
+    common = {f"{cdb}POL YES", f"{cdb}LOGON_POL YES"}
     assert _policies(container, PDB) == common
     assert _policies(container) == common
 

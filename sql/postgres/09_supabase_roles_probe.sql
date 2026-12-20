@@ -29,6 +29,12 @@
 -- STATUS: run on 17.6, the supabase/postgres:17.6.1.095 image of
 -- test/compose.yaml profile supabase, on 2026-10-28 (#1111). Twice, exit 0,
 -- and the same result both times.
+-- Run on 15.20, the supabase/postgres:15.20.0.010 image on its own, on
+-- 2026-12-20 (#1111). Twice, exit 0, and the same result both times.
+-- Run on 17.6, a hosted Supabase project (build 17.6.1.063), through
+-- Supavisor's session pooler, on 2026-12-20 (#1111). Once, exit 0. A second
+-- run stopped when the pooler refused the tool account's login: see
+-- 14_supavisor_probe.py SV5.
 --
 -- RESULTS
 --
@@ -64,11 +70,47 @@
 --        ""authenticator" role memberships are reserved, only superusers can
 --        grant them"
 --
+--   On 15.20, the image as on 17.6, except:
+--   SR1  14 roles, among them supabase_privileged_role, and no
+--        supabase_functions_admin or supabase_realtime_admin. One superuser,
+--        supabase_admin
+--   SR2  reserved_roles adds supabase_privileged_role and multigres_probe, and
+--        reserved_memberships adds pg_write_all_data
+--   SR3  supabase_privileged_role is now refused as a reserved role
+--   SR4  postgres is refused with "must be superuser to alter replication
+--        roles or change replication attribute". Run by hand on the same
+--        image: the tool account's ALTER ROLE ... PASSWORD on a role that
+--        postgres created is accepted. 15 has no ADMIN option rule, so a
+--        CREATEROLE account may change any role that is not a superuser, a
+--        replication role or reserved
+--
+--   On the hosted project, as on 15.20's image, except:
+--   SR1  16 roles: supabase_realtime_admin, and cli_login_postgres, a login
+--        role Supabase's CLI uses, which is not reserved. No
+--        supabase_functions_admin
+--   SR2  both lists also add supabase_monitor_admin
+--   SR3  postgres changes cli_login_postgres: accepted
+--   SR4  the tool account's change to cli_login_postgres and to postgres:
+--        refused, 42501, the ADMIN option DETAIL of 17.6's image
+--
 -- HOW TO RUN, against the stack (test/README.md), from test/:
 --
 --     docker compose exec -T -e PGPASSWORD=sopuli-test supabase \
 --         psql -h localhost -U postgres -d postgres -X \
 --         < ../sql/postgres/09_supabase_roles_probe.sql
+--
+-- Against a hosted project, through its session pooler, run a file that sets
+-- the logins and a fresh tool account password, then includes this one:
+--
+--     \set tool_login sopuli_probe_tool.<project ref>
+--     \set admin_login postgres.<project ref>
+--     \set tool_password <a random password>
+--     \i 09_supabase_roles_probe.sql
+--
+-- with both passwords in a .pgpass file, and sslmode=verify-full with the CA
+-- the project's database settings offer. Wait a minute before a second run:
+-- the pooler keeps a server connection of the dropped tool account
+-- (14_supavisor_probe.py SV5).
 --
 -- THROWAWAY SERVERS ONLY. Creates and drops two roles, and grants one of them
 -- pg_read_all_data. The tool account's password is the stack's, so that
@@ -82,10 +124,27 @@
 SELECT current_setting('server_version') AS server_version \gset
 \echo server_version :server_version
 
+-- The logins the probe moves between, and the tool account's password. The
+-- defaults suit the stack. Through Supavisor, a login name carries the project
+-- ref, as sopuli_probe_tool.<ref>, so a hosted run sets all three with \set in
+-- a file that \i's this one, and gives the passwords in a .pgpass file.
+\if :{?tool_login}
+\else
+\set tool_login sopuli_probe_tool
+\endif
+\if :{?admin_login}
+\else
+\set admin_login postgres
+\endif
+\if :{?tool_password}
+\else
+\set tool_password sopuli-test
+\endif
+
 -- ------------------------------------------------------------------ setup --
 DROP ROLE IF EXISTS sopuli_probe_own;
 DROP ROLE IF EXISTS sopuli_probe_tool;
-CREATE ROLE sopuli_probe_tool LOGIN CREATEROLE PASSWORD 'sopuli-test';
+CREATE ROLE sopuli_probe_tool LOGIN CREATEROLE PASSWORD :'tool_password';
 
 -- ---------------------------------------------------------------- SR1 --
 \echo SR1 every role with an oid of 16384 or more, and every superuser:
@@ -103,7 +162,7 @@ SELECT rolname, oid >= 16384 AS from_16384, rolsuper, rolcreaterole, rolcanlogin
 :probe
 
 -- --------------------------------------------------------- SR2 and SR4 --
-\connect - sopuli_probe_tool
+\connect - :tool_login
 \echo SR2 the two settings, read by the tool account:
 \x on
 SELECT current_user,
@@ -117,7 +176,7 @@ CREATE ROLE sopuli_probe_own LOGIN;
 DROP ROLE sopuli_probe_own;
 
 -- ---------------------------------------------------------------- SR5 --
-\connect - postgres
+\connect - :admin_login
 \echo SR5 postgres grants the tool account pg_read_all_data, then authenticator:
 GRANT pg_read_all_data TO sopuli_probe_tool;
 \set ON_ERROR_STOP 0

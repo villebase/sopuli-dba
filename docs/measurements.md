@@ -189,7 +189,7 @@ table, which says it is a libpq.
 | `14.24` | The `postgres:14` image, the same profile, as pulled on 2026-10-25 |
 | `14.25` | The `postgres:14` image, the same profile, as pulled on 2026-12-07 |
 | `15.19` | The `postgres:15` image, the same profile, as pulled on 2026-10-25 |
-| `15.20` | The `postgres:15` image, the same profile, as pulled on 2026-12-07 |
+| `15.20` | The `postgres:15` image, the same profile, as pulled on 2026-12-07. Also the `supabase/postgres:15.20.0.010` image, Supabase's database, run on its own on 2026-12-20 |
 | `16.15` | The `postgres:16` image, the same profile, as pulled on 2026-10-25. Also the `postgres:16-alpine` image of the `postgres` service, as pulled on 2026-10-27, behind PgBouncer 1.26.0 (profile `pgbouncer`) |
 | `16.16` | The `postgres:16` image, the same profile, as pulled on 2026-12-07 |
 | `17.11` | The `postgres:17` image, the same profile, as pulled on 2026-10-25 |
@@ -197,14 +197,15 @@ table, which says it is a libpq.
 | `18.6` | The `postgres:18` image, the same profile, as pulled on 2026-10-25. Also the number of the libpq that the `postgres:18` image's psql and psycopg 3.3.6's Linux wheels bundle. A header writes the client as "libpq 18.6" |
 | `18.7` | The `postgres:18` image, the same profile, as pulled on 2026-12-07 |
 | `18.4` | libpq only: the one psycopg 3.3.6's Windows wheel bundles. No server ran it |
-| `17.6` | The `supabase/postgres:17.6.1.095` image, Supabase's database, `test/compose.yaml` profile `supabase`, as pulled on 2026-10-28. Also the number of the libpq that psycopg 3.2.13's Linux wheel bundles. A header writes the client as "libpq 17.6" |
+| `17.6` | The `supabase/postgres:17.6.1.095` image, Supabase's database, `test/compose.yaml` profile `supabase`, as pulled on 2026-10-28. Also the number of the libpq that psycopg 3.2.13's Linux wheel bundles. A header writes the client as "libpq 17.6". Also a hosted Supabase project, Supabase's build 17.6.1.063, reached through its pooler Supavisor on 2026-12-20 |
 | `16.3` | libpq only: the one psycopg 3.1.20's Linux wheel bundles |
 | `16.0` | libpq only: the one psycopg 3.1.12's Linux wheel bundles |
 | `15.0` | libpq only: the one psycopg 3.1.4's Linux wheel bundles |
 | `14.4` | libpq only: the one psycopg 3.0.18's Linux wheel bundles |
 
-Not measured: every other minor release, and every managed service. The
-Supabase image ran on its own, not as a hosted project.
+Not measured: every other minor release, and every managed service except
+one hosted Supabase project, which was reached only through Supavisor's
+session pooler.
 
 ## PostgreSQL scripts
 
@@ -269,6 +270,8 @@ Supabase image ran on its own, not as a hosted project.
 | `08_pgbouncer_probe.py` | `16.15` | 2026-10-27 | #1045 | Behind PgBouncer 1.26.0, in session and transaction pooling. A connection that sends `options=-c statement_timeout=…` is refused, "unsupported startup parameter in options"; with `ignore_startup_parameters = options` the budget is dropped without a message. A plain `SET` reaches other clients under transaction pooling, and stays on the server connection after its client closes. `SET LOCAL` holds inside an explicit transaction and is gone after its COMMIT or rollback, and in autocommit it only warns, `25P01`. PgBouncer refuses a wrong password with "SASL authentication failed" and no SQLSTATE, so `creds check` reports drift as `ERROR`, and `creds apply` and `rotate` cannot change a password. `doctor`, and `check` of roles in sync, work |
 | `08_pgbouncer_probe.py` | `16.15` | 2026-10-27 | #1105 | PgBouncer 1.26.0's refusals of a login, with no SQLSTATE. A role the server does not have reads "no such user". A role with no password, and a wrong password under `auth_query` and under `auth_file`, read "SASL authentication failed". The server sends neither message. Where `auth_file` holds another password than the server, PgBouncer passes on the server's "password authentication failed for user", which the driver reads as `28P01`. With the server stopped, only a wrong `auth_file` password reads "SASL authentication failed"; other logins time out, or read "server login has been failing" |
 | `09_supabase_roles_probe.sql` | `17.6` | 2026-10-28 | #1111 | On Supabase's database, a `CREATEROLE` tool account that `postgres` created reads `supautils.reserved_roles` and `supautils.reserved_memberships`. supautils refuses `postgres` and the tool account a password change on each role in `reserved_roles`, `42501`, "is a reserved role, only superusers can modify it". The tool account changes the password of a role it created. `postgres` is refused a change to itself and to `supabase_privileged_role`, "Only superusers can alter privileged roles", and grants `pg_read_all_data`. A grant of `authenticator` is refused: its memberships are reserved |
+| `09_supabase_roles_probe.sql` | `15.20` | 2026-12-20 | #1111 | Supabase's 15.20.0.010 image: as on 17.6, but `reserved_roles` adds `supabase_privileged_role` and `multigres_probe`, and `reserved_memberships` adds `pg_write_all_data`. The tool account is refused `postgres` as a replication role. With no ADMIN option rule on 15, it changes the password of a role `postgres` created |
+| `09_supabase_roles_probe.sql` | `17.6` | 2026-12-20 | #1111 | A hosted project, through Supavisor: both lists add `supabase_monitor_admin` to 15.20's image's. No `supabase_functions_admin`. `cli_login_postgres`, Supabase's CLI login role, is not reserved: `postgres` may change its password, and the tool account is refused for want of the ADMIN option |
 | `10_report_read_probe.py` | `13.23` | 2026-11-10 | #1443 | A `LOGIN CREATEROLE` tool account reads all 13 columns of `pg_roles`, and is refused `pg_authid`. `rolpassword` is the mask for a role with a password and for one without. No catalog column holds a role's last password change, last login or failed logins. A recursive query over `pg_auth_members` gives each role's memberships with the path; per role pair it agrees with `pg_has_role()`, a pair being inherited where one of its paths is. Inheritance is the member's `rolinherit`. `GRANT … WITH INHERIT FALSE` is refused, `42601`. The ACLs of the connected database read through `aclexplode()`; another database's objects are not visible, and `has_table_privilege()` across databases is refused, `0A000`. An object with its default privileges has a NULL ACL, which `aclexplode()` gives no row for; `acldefault()` gives the defaults, with `PUBLIC` as grantee 0, which `pg_roles` has no row for. The ACLs of `pg_attribute`, with a column grant, `pg_language`, `pg_type`, `pg_largeobject_metadata`, the two foreign-data catalogs and `pg_tablespace` read too; there is no `pg_parameter_acl`. `has_table_privilege()` by a name in a schema the tool account has no `USAGE` on is refused, `42501`; by oid it answers. About 520 roles and 1001 tables, after an untimed run: memberships in 0.01 s, every role and table pair in 1.7 to 2.0 s |
 | `10_report_read_probe.py` | `14.24` | 2026-11-10 | #1443 | As on 13.23, but every role and table pair takes under 0.5 s, and `pg_read_all_data` holds `SELECT` on every table |
 | `10_report_read_probe.py` | `15.19` | 2026-11-10 | #1443 | As on 14.24, and `pg_parameter_acl` exists and reads |
@@ -293,6 +296,7 @@ Supabase image ran on its own, not as a hosted project.
 | `13_user_apply_probe.sql` | `16.16` | 2026-12-07 | #1760 | The create's text as on 13.23. The run-as role grants only a role it holds `WITH ADMIN OPTION`, `42501` otherwise, and `WITH INHERIT TRUE` leaves `inherit_option` true. It revokes only a membership it granted itself: a `REVOKE` of one another role granted is accepted with `WARNING 01000` and removes nothing. `GRANTED BY` that role is refused, `42501`, and accepted once the run-as role is a member of that role |
 | `13_user_apply_probe.sql` | `17.12` | 2026-12-07 | #1760 | As on 16.16 |
 | `13_user_apply_probe.sql` | `18.7` | 2026-12-07 | #1760 | As on 16.16 |
+| `14_supavisor_probe.py` | `17.6` | 2026-12-20 | #1111 | A hosted project, through Supavisor's session pooler. A wrong password is refused with the server's text, "password authentication failed for user", and no SQLSTATE; the driver reads it as `28P01`. `options=-c statement_timeout=…` is accepted and dropped without a message; a `SET` after connecting holds for the session. After an `ALTER ROLE … PASSWORD`, the new password logs in on its first attempt, 0.7 to 2.4 s after, and the old one still logs in for 11 to 23 s unless the new one logs in first. A login of a role dropped and created again gets a server connection of the dropped role. About 15 refused logins over 25 minutes caused no network ban |
 
 ## MySQL releases
 

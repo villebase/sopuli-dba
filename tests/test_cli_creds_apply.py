@@ -3433,7 +3433,10 @@ def test_a_run_narrowed_to_one_target_changes_it_and_does_not_promote(
 
 
 def _row(result: Result, target: str) -> dict[str, Any]:
-    return next(one for one in document(result)["results"] if one["target"] == target)
+    row: dict[str, Any] = next(
+        one for one in document(result)["results"] if one["target"] == target
+    )
+    return row
 
 
 def test_a_confirmed_row_of_a_narrowed_promotion_says_current_is_stale(

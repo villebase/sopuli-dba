@@ -23,6 +23,9 @@
 --         keep_audit=N: in CDB$ROOT it drops the SOPULI_CDB_* policies, and in
 --         FREEPDB1 it drops the PDB's own and leaves the root's. Untried on
 --         other releases.
+--         Confirmed on 26ai Free 23.26.3.0.0 (2026-12-20, #1885) with
+--         COMMON_USER_PREFIX set to C##: keep_audit=N in CDB$ROOT drops the
+--         C##SOPULI_CDB_* policies, and in FREEPDB1 it leaves them.
 --
 -- Removes the service account and the audit policies. Does NOT change any
 -- application account's password — whatever the tool last applied stays in
@@ -88,6 +91,13 @@ END;
 /
 COLUMN p_root NEW_VALUE in_root NOPRINT
 SELECT :in_root AS p_root FROM dual;
+
+-- What the root's policy names start with: COMMON_USER_PREFIX, then
+-- SOPULI_CDB_, in upper case, as 01_audit_policy.sql names them. MAX gives one
+-- row on 11.2 too, where the parameter does not exist.
+COLUMN p_cdb NEW_VALUE cdb_pfx NOPRINT
+SELECT UPPER(MAX(value)) || 'SOPULI_CDB_' AS p_cdb
+  FROM v$parameter WHERE name = 'common_user_prefix';
 SET TERMOUT ON
 
 WHENEVER SQLERROR CONTINUE
@@ -120,12 +130,14 @@ END;
 --    this tool is installed, and removing an audit policy during a cleanup is
 --    the kind of thing that looks bad in a review later.
 --
---    01_audit_policy.sql names its policies SOPULI_CDB_* in CDB$ROOT and
---    SOPULI_* elsewhere. keep_audit=N drops every policy named SOPULI_, so do
---    not give a policy of the estate's own a name with that prefix. A PDB also
---    sees the root's common policies, and cannot drop them, so outside the root
---    the SOPULI_CDB_* names are left out. In the root, SOPULI_* names are
---    dropped too, where an older copy of 01_audit_policy.sql created them.
+--    01_audit_policy.sql names its policies SOPULI_* outside CDB$ROOT, and in
+--    the root SOPULI_CDB_* after COMMON_USER_PREFIX, such as C##SOPULI_CDB_POL.
+--    keep_audit=N drops every policy named SOPULI_, and in the root every
+--    policy named with the prefix and SOPULI_CDB_. So do not give a policy of
+--    the estate's own a name that starts either way. A PDB also sees the
+--    root's common policies, and cannot drop them, so outside the root the
+--    SOPULI_CDB_* names are left out. In the root, SOPULI_* names are dropped
+--    too, where an older copy of 01_audit_policy.sql created them.
 --------------------------------------------------------------------------------
 BEGIN
   IF UPPER('&keep_audit') = 'Y' THEN
@@ -140,10 +152,15 @@ BEGIN
     -- `entity_name = 'ALL USERS'` is how the view spells a global enablement;
     -- anything else is a real account and has to be named back. It is quoted,
     -- because a common account's name starts with C##.
+    --
+    -- The root's names are compared with SUBSTR, not LIKE, because the prefix
+    -- is the database's own and may hold a `_`.
     FOR p IN (SELECT DISTINCT policy_name, entity_name
                 FROM audit_unified_enabled_policies
-               WHERE policy_name LIKE 'SOPULI\_%' ESCAPE '\'
-                 AND ('&in_root' = 'Y' OR policy_name NOT LIKE 'SOPULI\_CDB\_%' ESCAPE '\')) LOOP
+               WHERE (policy_name LIKE 'SOPULI\_%' ESCAPE '\'
+                      AND ('&in_root' = 'Y' OR policy_name NOT LIKE 'SOPULI\_CDB\_%' ESCAPE '\'))
+                  OR ('&in_root' = 'Y'
+                      AND SUBSTR(policy_name, 1, LENGTH('&cdb_pfx')) = '&cdb_pfx')) LOOP
       IF p.entity_name = 'ALL USERS' THEN
         EXECUTE IMMEDIATE 'NOAUDIT POLICY ' || p.policy_name;
       ELSE
@@ -152,8 +169,10 @@ BEGIN
       END IF;
     END LOOP;
     FOR p IN (SELECT DISTINCT policy_name FROM audit_unified_policies
-               WHERE policy_name LIKE 'SOPULI\_%' ESCAPE '\'
-                 AND ('&in_root' = 'Y' OR policy_name NOT LIKE 'SOPULI\_CDB\_%' ESCAPE '\')) LOOP
+               WHERE (policy_name LIKE 'SOPULI\_%' ESCAPE '\'
+                      AND ('&in_root' = 'Y' OR policy_name NOT LIKE 'SOPULI\_CDB\_%' ESCAPE '\'))
+                  OR ('&in_root' = 'Y'
+                      AND SUBSTR(policy_name, 1, LENGTH('&cdb_pfx')) = '&cdb_pfx')) LOOP
       EXECUTE IMMEDIATE 'DROP AUDIT POLICY ' || p.policy_name;
       DBMS_OUTPUT.PUT_LINE('dropped audit policy ' || p.policy_name);
     END LOOP;
@@ -175,7 +194,8 @@ SELECT grantee, owner, table_name, privilege FROM dba_tab_privs
 PROMPT --- audit policies still present (all if keep_audit=Y; with N, none here,
 PROMPT --- though a PDB still sees the root's SOPULI_CDB_* policies)
 SELECT DISTINCT policy_name FROM audit_unified_policies
- WHERE policy_name LIKE 'SOPULI\_%' ESCAPE '\';
+ WHERE policy_name LIKE 'SOPULI\_%' ESCAPE '\'
+    OR SUBSTR(policy_name, 1, LENGTH('&cdb_pfx')) = '&cdb_pfx';
 
 PROMPT --- audit history is retained in UNIFIED_AUDIT_TRAIL regardless
 SELECT COUNT(*) AS retained_alter_user_events

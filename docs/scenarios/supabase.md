@@ -173,8 +173,8 @@ things:
 Do not point `dsn` at Supabase's connection pooler, Supavisor. The tool does
 not support a pooler: behind one, the encryption checks read the pooler's
 connection to the server, not the tool's
-([#1045](../decisions/log.md#1045)). Supporting Supavisor would reopen that
-decision, and #1111 asks whether to (open: #1111).
+([#1045](../decisions/log.md#1045)). Supavisor also drops the query budget
+without a message. Whether to support it is an open decision, C20 (#1892).
 
 The tool account's password comes from `SOPULI_DB_ADMIN_PASSWORD` here. The
 other ways to supply it are in

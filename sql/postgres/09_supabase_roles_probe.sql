@@ -32,9 +32,11 @@
 -- Run on 15.20, the supabase/postgres:15.20.0.010 image on its own, on
 -- 2026-12-20 (#1111). Twice, exit 0, and the same result both times.
 -- Run on 17.6, a hosted Supabase project (build 17.6.1.063), through
--- Supavisor's session pooler, on 2026-12-20 (#1111). Once, exit 0. A second
--- run stopped when the pooler refused the tool account's login: see
--- 14_supavisor_probe.py SV5.
+-- Supavisor's session pooler, on 2026-12-20 (#1111). Once, exit 0. Two more
+-- runs, minutes and then more than an hour later, the second with the tool
+-- account's password as a verifier, stopped when the pooler refused the tool
+-- account's login, which had been dropped and created again. The verifier
+-- logs in on the stack's image.
 --
 -- RESULTS
 --
@@ -104,13 +106,16 @@
 --
 --     \set tool_login sopuli_probe_tool.<project ref>
 --     \set admin_login postgres.<project ref>
---     \set tool_password <a random password>
+--     \set tool_password '<a SCRAM-SHA-256 verifier of a new password>'
 --     \i 09_supabase_roles_probe.sql
 --
--- with both passwords in a .pgpass file, and sslmode=verify-full with the CA
--- the project's database settings offer. Wait a minute before a second run:
--- the pooler keeps a server connection of the dropped tool account
--- (14_supavisor_probe.py SV5).
+-- with the postgres password and the tool account's new password in a
+-- .pgpass file, and sslmode=verify-full with the CA the project's database
+-- settings offer. The verifier is computed on the client, so the project's
+-- statement history keeps no password of the tool account. A run against a
+-- project where this probe ran before can stop at the tool account's login:
+-- the pooler refused the dropped and created again sopuli_probe_tool for
+-- more than an hour (14_supavisor_probe.py SV5).
 --
 -- THROWAWAY SERVERS ONLY. Creates and drops two roles, and grants one of them
 -- pg_read_all_data. The tool account's password is the stack's, so that

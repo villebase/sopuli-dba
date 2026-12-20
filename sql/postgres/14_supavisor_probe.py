@@ -52,8 +52,9 @@ RESULTS
        pg_sleep(2) failed with 42704 'invalid role OID: 51602', the oid of the
        first run's role: Supavisor gave the new login a server connection it
        kept from the dropped role. SET and SHOW, which look up no role, ran.
-       The earlier hosted run of 09_supabase_roles_probe.sql, which also
-       drops and creates its role again, had its tool account's login refused
+       09_supabase_roles_probe.sql, which also drops and creates its tool
+       account again, had that login refused on its second and third hosted
+       runs, the third more than an hour after the first
   SV3  in all 10 trials the OLD password is accepted at once after the change,
        and the NEW one on its first attempt, 0.7 to 2.4 s after the change.
        Once the new one has logged in, the old one is refused

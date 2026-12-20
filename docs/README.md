@@ -202,6 +202,7 @@ Where: `00` to `04` are `design/00-principles.md` to `design/04-testing.md`;
 | C17 | 01 | P5's built-in confirmation against `01-configuration.md` §9's ratchet rule | decided | §9 governs; P5 is reworded | #294 |
 | C18 | 01 | Should the tool tell Kubernetes about a new password? | decided | it asks ESO to refresh a named ExternalSecret | #1702 |
 | C19 | 01 | Should the tool write one key of an existing Kubernetes Secret, where there is no ESO? | decided | yes, after a promotion, with `kubectl replace` on stdin | #1704 |
+| C20 | 01 | May a PostgreSQL target name Supabase's pooler, Supavisor? | open | | #1892 |
 | P1 | 02 | Default service user: common `C##` or per-PDB local? | decided | common; per-PDB is documented | #615 |
 | P2 | 02 | Grant `SELECT ON SYS.USER$` by default? | decided | no; an optional, probed grant | #86 |
 | P3 | 02 | Does `--force` exist? | decided | yes; it overrides account checks 2–5 and 7 (7 from #1059) | #89 |

@@ -987,7 +987,7 @@ def cdb(container: str, cdb_only: None) -> str:
     (row,) = query(
         container,
         ROOT,
-        "SELECT '[' || value || ']' FROM v$parameter WHERE name = 'common_user_prefix';",
+        "SELECT '[' || UPPER(value) || ']' FROM v$parameter WHERE name = 'common_user_prefix';",
     )
     return f"{row[1:-1]}SOPULI_CDB_"
 

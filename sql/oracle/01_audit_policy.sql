@@ -35,7 +35,9 @@
 --         Free 23.26.3.0.0 (2026-12-20, #1885) through
 --         tests/driver/test_oracle_install_script.py, with the prefix set to
 --         C## and with it empty. With C##, the copy before #1885 failed in
---         CDB$ROOT with ORA-65095.
+--         CDB$ROOT with ORA-65095. Also with the prefix set to c##, which the
+--         database keeps in lower case: a copy that did not fold it to upper
+--         case failed on its second run with ORA-46358.
 --
 -- The service account holds ALTER USER, which has no object scope. Unified
 -- auditing is therefore not housekeeping — it is the compensating control for
@@ -162,14 +164,16 @@ END;
 -- user's does. Where the prefix is C##, a root policy named SOPULI_CDB_POL
 -- fails with ORA-65095 (#1885). So the root's names are the prefix followed by
 -- SOPULI_CDB_, read from the database: C##SOPULI_CDB_POL where the prefix is
--- C##, and SOPULI_CDB_POL where it is empty, as before.
+-- C##, and SOPULI_CDB_POL where it is empty, as before. In upper case, because
+-- an unquoted name is folded to upper case and the checks below compare the
+-- name as a string.
 --------------------------------------------------------------------------------
 SET TERMOUT OFF
 COLUMN p_pfx  NEW_VALUE pfx      NOPRINT
 COLUMN p_cont NEW_VALUE cont_all NOPRINT
 COLUMN p_con  NEW_VALUE con_name NOPRINT
 SELECT CASE WHEN SYS_CONTEXT('USERENV','CON_NAME') = 'CDB$ROOT'
-            THEN (SELECT value FROM v$parameter
+            THEN (SELECT UPPER(value) FROM v$parameter
                    WHERE name = 'common_user_prefix') || 'SOPULI_CDB_'
             ELSE 'SOPULI_' END                           AS p_pfx,
        CASE WHEN SYS_CONTEXT('USERENV','CON_NAME') = 'CDB$ROOT'

@@ -93,10 +93,10 @@ COLUMN p_root NEW_VALUE in_root NOPRINT
 SELECT :in_root AS p_root FROM dual;
 
 -- What the root's policy names start with: COMMON_USER_PREFIX, then
--- SOPULI_CDB_, as 01_audit_policy.sql names them. MAX gives one row on 11.2
--- too, where the parameter does not exist.
+-- SOPULI_CDB_, in upper case, as 01_audit_policy.sql names them. MAX gives one
+-- row on 11.2 too, where the parameter does not exist.
 COLUMN p_cdb NEW_VALUE cdb_pfx NOPRINT
-SELECT MAX(value) || 'SOPULI_CDB_' AS p_cdb
+SELECT UPPER(MAX(value)) || 'SOPULI_CDB_' AS p_cdb
   FROM v$parameter WHERE name = 'common_user_prefix';
 SET TERMOUT ON
 

@@ -69,7 +69,7 @@ other than 19.24, 19.32 and 19.33. One release update is not every release updat
 | `01_audit_policy.sql` | `11.2.0.2.0` | 2026-09-08 | #382 | Refuses with `ORA-20020`: audit policies arrived in 12.1 |
 | `01_audit_policy.sql` | `19.3.0.0.0` | 2026-09-28 | #479 | PDB and `CDB$ROOT` |
 | `01_audit_policy.sql` | `23.26.2.0.0` | 2026-10-17 | #812 | Common `SOPULI_CDB_*` policies in `CDB$ROOT`, local ones in the PDB; the root's older local policies dropped; the personal-account list, added to on a second run; a name that is not an account refused with `ORA-44001` |
-| `01_audit_policy.sql` | `23.26.3.0.0` | 2026-12-20 | #1885 | `CDB$ROOT` with `COMMON_USER_PREFIX` set to `C##`: the policies are named `C##SOPULI_CDB_*`, the personal-account list included. The copy before #1885 fails there with `ORA-65095`. The same runs pass with an empty prefix |
+| `01_audit_policy.sql` | `23.26.3.0.0` | 2026-12-20 | #1885 | `CDB$ROOT` with `COMMON_USER_PREFIX` set to `C##`: the policies are named `C##SOPULI_CDB_*`, the personal-account list included. The copy before #1885 fails there with `ORA-65095`. The same runs pass with an empty prefix, and with `c##`, which the database keeps in lower case |
 | `02_password_leak_probe.sql` | `23.26.2.0.0` | 2026-08-26 | — | All three positions. No cursor for the DDL; unified audit masks it; the only leak is the PL/SQL block (C3). Position 2 with `AUDIT_SYS_OPERATIONS` 2026-09-11 (#407) |
 | `02_password_leak_probe.sql` | `21.3.0.0.0` | 2026-09-08 | #380 | Position 1 as on 26ai; traditional auditing masks too. Position 2 2026-09-11 (#407) |
 | `02_password_leak_probe.sql` | `18.4.0.0.0` | 2026-09-08 | #381 | Position 1, as on 21.3 |

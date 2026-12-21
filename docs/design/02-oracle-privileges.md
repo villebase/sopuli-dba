@@ -1691,9 +1691,9 @@ A policy **does not cover** an action in every other case. These are the
 common ones:
 
 - it has no row for the action of any kind above. Its rows are other standard
-  actions, object actions, or `XS ACTION` rows. An
+  actions, object actions, or `XS ACTION` rows. On 26ai an
   `ACTIONS ALTER USER` policy also has an `XS ACTION` row, `UPDATE USER`, which
-  changes nothing;
+  changes nothing. On 19.3.0.0.0 and 12.2.0.1.0 it has none;
 - it records only failures (`SUCCESS = 'NO'`);
 - for `LOGON`, it is enabled `BY` a list that does not name the person, or
   `EXCEPT` a list that names them. The table above measured both: neither
@@ -1731,6 +1731,14 @@ For `TRUE` the `ORA-00096` names five: `extended, xml, none, os, db`. Other spel
 the value is `unknown` too, because the tool cannot rule out `NONE`, and the
 detail names §2's grant. In pure unified mode the parameter does not apply, and
 it is not read.
+
+12.2.0.1.0 runs in mixed mode with `AUDIT_TRAIL = DB`, as its image ships, and
+its trail records the route as 26ai's does. Under each `BY` and `EXCEPT` list,
+`ACTIONS ALL`, `PRIVILEGES ALTER USER`, a common policy, and each placement of
+`01_audit_policy.sql`'s policies, the probe found the same `ALTER USER` and
+logon rows (#1893). One row differs, and no rule reads it: the
+`PROXY AUTHENTICATION` row under the DBA. 12.2 writes it where a policy covers
+the DBA. 26ai writes it under an `EXCEPT` list or a common policy.
 
 11.2 has no unified auditing, so the value is `unknown` there too; that is not
 measured. [measurements](../measurements.md) lists the releases the probe has

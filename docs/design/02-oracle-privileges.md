@@ -1737,10 +1737,11 @@ measured. [measurements](../measurements.md) lists the releases the probe has
 run on.
 
 The check reads `ENABLED_OPTION` and `ENTITY_NAME`. The probe found them, with
-the same rows, on 23.26.2.0.0, 21.3.0.0.0 and 18.4.0.0.0. 18.4.0.0.0's view
-also has `USER_NAME` and `ENABLED_OPT`. A release whose view lacks the columns
-read answers `ORA-00904`, and the value is then `unknown` with a detail that says
-so. No measured release lacks them; 12.2.0.1.0 and 19.3.0.0.0 are not measured.
+the same rows, on 23.26.2.0.0, 21.3.0.0.0, 19.3.0.0.0, 18.4.0.0.0 and
+12.2.0.1.0. The views of 18.4.0.0.0 and 12.2.0.1.0 also have `USER_NAME` and
+`ENABLED_OPT`. A release whose view lacks the columns read answers `ORA-00904`,
+and the value is then `unknown` with a detail that says so. No measured release
+lacks them.
 
 **What `01_audit_policy.sql` creates.** The script creates different policies
 in `CDB$ROOT` and in other containers, because a policy covers different

@@ -65,7 +65,8 @@
 -- XE. A copy for these images now sets svc = //localhost:1521/XEPDB1 and
 -- cdb = //localhost:1521/XE. 21.3: exit 0.
 -- 18.4: exit 1 in AC4, which reads UNIFIED_AUDIT_TRAIL.EVENT_TIMESTAMP_UTC,
--- a column 18.4 does not have, so AC4 to AC10 did not run there.
+-- a column 18.4 does not have, so AC4 to AC10 did not run there. The reads
+-- now filter on EVENT_TIMESTAMP (#1893); 18.4 has not been run since.
 --
 -- Run on 12.2.0.1.0 (enterprise:12.2.0.1-slim, profile oracle12c) on
 -- 2026-12-20 and on 19.3.0.0.0 (enterprise:19.3.0.0, profile oracle19c) on
@@ -73,7 +74,13 @@
 -- //localhost:1521/ORCLPDB1.localdomain and //localhost:1521/ORCLCDB.localdomain
 -- on 12.2, and to //localhost:1521/ORCLPDB1 and //localhost:1521/ORCLCDB on
 -- 19.3. The three runs gave the same output on each release. 19.3: exit 0.
--- 12.2: exit 1 in AC4, for 18.4's reason. Untried on every other release.
+-- 12.2: exit 1 in AC4, for 18.4's reason.
+--
+-- After the reads moved to EVENT_TIMESTAMP (#1893), this file as it stands was
+-- run on 2026-12-21 three times on 12.2.0.1.0, from the same copy, and three
+-- times on 26ai Free 23.26.3.0.0. Exit 0 in every run, and the three runs
+-- gave the same output on each release. On 26ai, AC0 to AC10 as in the
+-- 23.26.2.0.0 results below, counts included. Untried on every other release.
 -- 11.2 has neither unified auditing nor containers, so no section applies
 -- there as written.
 --
@@ -236,28 +243,50 @@
 --        grants READ, 0 enabled rows and 2251 policy rows on 12.2, and 2
 --        enabled rows (the two shipped policies) and 2345 policy rows on 19.3
 --   AC3  AUDIT_UNIFIED_ENABLED_POLICIES gives the same seven rows as on 26ai on
---        both releases, and AUDIT_UNIFIED_POLICIES the same options. Read from
---        DBA_TAB_COLUMNS, 12.2's view also has USER_NAME and ENABLED_OPT, as
---        18.4's does. 19.3's view has only POLICY_NAME, ENABLED_OPTION,
---        ENTITY_NAME, ENTITY_TYPE, SUCCESS and FAILURE
---   AC4  12.2 stops here, as 18.4 does: the trail has no EVENT_TIMESTAMP_UTC.
---        12.2's trail does record at run time: it held 18 rows from the day of
---        the run. AC4 to AC10 there are #1893. On 19.3 the trail reads print
---        no rows in any round, and the trail holds no rows: AUDIT_TRAIL = NONE,
---        as on 21.3
---   AC5  (19.3) the trail reads print no rows, for AC4's reason
---   AC6  (19.3) as on 26ai: the common policy reads BY USER ALL USERS from the
---        PDB, COMMON and INHERITED YES
---   AC7  (19.3) as on 26ai: the common account reads both views in the PDB, 2
---        enabled rows and 2361 policy rows
---   AC8  (19.3) the three placements enable as on 26ai. Their trail rows print
+--        both releases, and AUDIT_UNIFIED_POLICIES the same options, except
+--        that neither release has the XS ACTION row, UPDATE USER, that 26ai
+--        adds to each ACTIONS ALTER USER policy. Read from DBA_TAB_COLUMNS,
+--        12.2's view also has USER_NAME and ENABLED_OPT, as 18.4's does.
+--        19.3's view has only POLICY_NAME, ENABLED_OPTION, ENTITY_NAME,
+--        ENTITY_TYPE, SUCCESS and FAILURE
+--   AC4  (12.2, from the #1893 runs) what the trail holds is as on 26ai, but
+--        for the PROXY AUTHENTICATION row under the DBA:
+--
+--          BY the person      the person's logon, and the proxy logon
+--          BY the DBA         the DBA's logons, both ALTER USERs, and the
+--                             PROXY AUTHENTICATION row
+--          EXCEPT the person  as BY the DBA
+--          EXCEPT the DBA     as BY the person, with no PROXY AUTHENTICATION
+--                             row
+--
+--        So on 12.2 that row follows the DBA, as the DBA's ALTER USER does.
+--        On 26ai it appears in the two EXCEPT rounds only.
+--        On 19.3 the trail reads print no rows in any round, and the trail
+--        holds no rows: AUDIT_TRAIL = NONE, as on 21.3
+--   AC5  (12.2) as on 26ai: PRIVILEGES ALTER USER records the DBA's three
+--        ALTER USERs, the IDENTIFIED BY one masked. ACTIONS ALL records both
+--        ALTER USERs, the proxy logon and the person's logon, among everything
+--        else. (19.3) the trail reads print no rows, for AC4's reason
+--   AC6  as on 26ai on both: the common policy reads BY USER ALL USERS from
+--        the PDB, COMMON and INHERITED YES. On 12.2 it records none of the
+--        route by the local accounts, and no PROXY AUTHENTICATION row either.
+--        The control's logon is recorded, in the PDB
+--   AC7  as on 26ai on both: the common account reads both views in the PDB.
+--        0 enabled rows and 2267 policy rows on 12.2, 2 and 2361 on 19.3
+--   AC8  the three placements enable as on 26ai on both. On 12.2 each records
+--        what it records on 26ai, row for row. (19.3) their trail rows print
 --        nothing, for AC4's reason
---   AC9  (19.3) the root's CONNECT THROUGH grant works in the PDB, as on 26ai.
---        The rounds' trail reads print no rows, for AC4's reason
---   AC10 (19.3) as on 26ai: both CREATEs succeed, in either order
+--   AC9  the root's CONNECT THROUGH grant works in the PDB on both, as on
+--        26ai. On 12.2 each round records what it records on 26ai, AC9c's one
+--        row naming both policies included. (19.3) the rounds' trail reads
+--        print no rows, for AC4's reason
+--   AC10 as on 26ai on both: both CREATEs succeed, in either order
 --
 --   So the policy views the check reads have the same columns and rows on
---   12.2 and 19.3 as on 26ai. The check itself was run on both through
+--   12.2 and 19.3 as on 26ai. On 12.2, under AUDIT_TRAIL = DB, the trail
+--   records the route as on 26ai under every enablement the check sorts. The
+--   PROXY AUTHENTICATION row differs, and the check reads no trail. The check
+--   itself was run on both through
 --   `sopuli account reset-password --dry-run` as SYSTEM, three times in each
 --   state with a policy, once in each stock state. With no policy for LOGON
 --   it answers unknown, because of mixed mode. With a policy for ALTER USER
@@ -501,6 +530,9 @@ prompt === AC4: the route under BY and EXCEPT
 -- One round per way of enabling ac_all. Each round is bounded by its own
 -- start time, because UNIFIED_AUDIT_TRAIL outlives the accounts and the
 -- policies, and a query by name alone would read earlier rounds as well.
+-- The reads filter on EVENT_TIMESTAMP, a TIMESTAMP WITH LOCAL TIME ZONE on
+-- every release with unified auditing, against the start time in UTC. 12.2
+-- and 18.4 have no EVENT_TIMESTAMP_UTC (#1893).
 column t0 new_value t0 noprint
 
 prompt --- AC4a: BY the person
@@ -515,9 +547,9 @@ connect ac_person/"AcPersonPw_9045"@&svc
 connect &sys_conn@&svc
 select dbusername, dbproxy_username, action_name, substr(sql_text, 1, 52) as sql_text
   from unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and dbusername like 'AC\_%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_all by ac_person;
 
 prompt --- AC4b: BY the DBA
@@ -532,9 +564,9 @@ connect ac_person/"AcPersonPw_9045"@&svc
 connect &sys_conn@&svc
 select dbusername, dbproxy_username, action_name, substr(sql_text, 1, 52) as sql_text
   from unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and dbusername like 'AC\_%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_all by ac_dba;
 
 prompt --- AC4c: EXCEPT the person
@@ -549,9 +581,9 @@ connect ac_person/"AcPersonPw_9045"@&svc
 connect &sys_conn@&svc
 select dbusername, dbproxy_username, action_name, substr(sql_text, 1, 52) as sql_text
   from unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and dbusername like 'AC\_%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_all;
 
 prompt --- AC4d: EXCEPT the DBA
@@ -566,9 +598,9 @@ connect ac_person/"AcPersonPw_9045"@&svc
 connect &sys_conn@&svc
 select dbusername, dbproxy_username, action_name, substr(sql_text, 1, 52) as sql_text
   from unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and dbusername like 'AC\_%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_all;
 
 prompt === AC5: the route under PRIVILEGES ALTER USER, then under ACTIONS ALL
@@ -584,9 +616,9 @@ alter user ac_person identified by "AcPersonPw_9046";
 connect &sys_conn@&svc
 select dbusername, dbproxy_username, action_name, substr(sql_text, 1, 52) as sql_text
   from unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and dbusername like 'AC\_%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_priv;
 
 prompt --- AC5b: ACTIONS ALL, every user
@@ -602,9 +634,9 @@ connect &sys_conn@&svc
 noaudit policy ac_every;
 select dbusername, dbproxy_username, action_name, substr(sql_text, 1, 52) as sql_text
   from unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and dbusername like 'AC\_%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 
 prompt === AC6: a common policy, enabled in CDB$ROOT
 connect &sysdba@&cdb as sysdba
@@ -630,16 +662,16 @@ connect c##ac_csvc/"AcCsvcPw_2209"@&svc
 connect &sys_conn@&svc
 select dbusername, dbproxy_username, action_name, substr(sql_text, 1, 52) as sql_text
   from unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and (dbusername like 'AC\_%' escape '\' or dbusername like 'C##AC\_%' escape '\')
- order by event_timestamp_utc;
+ order by event_timestamp;
 -- Every container's trail, from the root, in case the records went there.
 connect &sysdba@&cdb as sysdba
 select con_id, dbusername, dbproxy_username, action_name
   from cdb_unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and (dbusername like 'AC\_%' escape '\' or dbusername like 'C##AC\_%' escape '\')
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy c##ac_common;
 drop audit policy c##ac_common;
 
@@ -695,9 +727,9 @@ whenever sqlerror exit failure
 connect &sysdba@&cdb as sysdba
 select con_id, dbusername, dbproxy_username, action_name, return_code, unified_audit_policies
   from cdb_unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and unified_audit_policies like '%AC\_S%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_sr_pol;
 noaudit policy ac_sr_logon by c##ac_csvc;
 
@@ -723,9 +755,9 @@ whenever sqlerror exit failure
 connect &sysdba@&cdb as sysdba
 select con_id, dbusername, dbproxy_username, action_name, return_code, unified_audit_policies
   from cdb_unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and unified_audit_policies like '%AC\_S%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_sc_pol;
 noaudit policy ac_sc_logon by c##ac_csvc;
 
@@ -751,9 +783,9 @@ whenever sqlerror exit failure
 connect &sysdba@&cdb as sysdba
 select con_id, dbusername, dbproxy_username, action_name, return_code, unified_audit_policies
   from cdb_unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and unified_audit_policies like '%AC\_S%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 connect &sys_conn@&svc
 noaudit policy ac_sp_pol;
 noaudit policy ac_sp_logon by c##ac_csvc;
@@ -792,9 +824,9 @@ connect c##ac_cdba[c##ac_cperson]/"AcCdbaPw_8841"@&svc
 connect &sysdba@&cdb as sysdba
 select con_id, dbusername, dbproxy_username, action_name, return_code, unified_audit_policies
   from cdb_unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and unified_audit_policies like '%AC\_P%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_pc_logon by c##ac_cperson;
 
 prompt --- AC9b: ALTER USER common, LOGON in the PDB
@@ -808,9 +840,9 @@ connect c##ac_cdba[c##ac_cperson]/"AcCdbaPw_8841"@&svc
 connect &sysdba@&cdb as sysdba
 select con_id, dbusername, dbproxy_username, action_name, return_code, unified_audit_policies
   from cdb_unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and unified_audit_policies like '%AC\_P%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 connect &sys_conn@&svc
 noaudit policy ac_pp_logon by c##ac_cperson;
 
@@ -827,9 +859,9 @@ connect c##ac_cdba[c##ac_cperson]/"AcCdbaPw_8841"@&svc
 connect &sysdba@&cdb as sysdba
 select con_id, dbusername, dbproxy_username, action_name, return_code, unified_audit_policies
   from cdb_unified_audit_trail
- where event_timestamp_utc > to_timestamp('&t0','YYYY-MM-DD HH24:MI:SS.FF6')
+ where event_timestamp > to_timestamp_tz('&t0 +00:00','YYYY-MM-DD HH24:MI:SS.FF6 TZH:TZM')
    and unified_audit_policies like '%AC\_P%' escape '\'
- order by event_timestamp_utc;
+ order by event_timestamp;
 noaudit policy ac_pc_pol;
 noaudit policy ac_pr_pol;
 noaudit policy ac_pr_logon by c##ac_cperson;

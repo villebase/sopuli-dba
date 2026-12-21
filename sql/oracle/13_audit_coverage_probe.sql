@@ -65,9 +65,17 @@
 -- XE. A copy for these images now sets svc = //localhost:1521/XEPDB1 and
 -- cdb = //localhost:1521/XE. 21.3: exit 0.
 -- 18.4: exit 1 in AC4, which reads UNIFIED_AUDIT_TRAIL.EVENT_TIMESTAMP_UTC,
--- a column 18.4 does not have, so AC4 to AC10 did not run there. Untried on
--- every other release. 11.2 has neither unified auditing nor containers, so
--- no section applies there as written.
+-- a column 18.4 does not have, so AC4 to AC10 did not run there.
+--
+-- Run on 12.2.0.1.0 (enterprise:12.2.0.1-slim, profile oracle12c) on
+-- 2026-12-20 and on 19.3.0.0.0 (enterprise:19.3.0.0, profile oracle19c) on
+-- 2026-12-21 (#820), three times each, from a copy that set svc and cdb to
+-- //localhost:1521/ORCLPDB1.localdomain and //localhost:1521/ORCLCDB.localdomain
+-- on 12.2, and to //localhost:1521/ORCLPDB1 and //localhost:1521/ORCLCDB on
+-- 19.3. The three runs gave the same output on each release. 19.3: exit 0.
+-- 12.2: exit 1 in AC4, for 18.4's reason. Untried on every other release.
+-- 11.2 has neither unified auditing nor containers, so no section applies
+-- there as written.
 --
 --
 -- RESULTS -- 26ai Free 23.26.2.0.0, FREEPDB1, 2026-10-15
@@ -212,6 +220,50 @@
 --   keeps that gap from being false. With a policy for ALTER USER and LOGON
 --   enabled for every user, it answers true, though on these images the trail
 --   recorded nothing of the route (AC4).
+--
+--
+-- RESULTS -- 12.2.0.1.0, ORCLPDB1, 2026-12-20, and 19.3.0.0.0, ORCLPDB1,
+-- 2026-12-21
+--
+--   AC0  Unified Auditing = FALSE on both: mixed mode. AUDIT_TRAIL is DB on
+--        12.2 and NONE on 19.3. On 12.2 no policy is enabled at the start. On
+--        19.3 ORA_SECURECONFIG and ORA_LOGON_FAILURES are enabled BY USER ALL
+--        USERS at the start, in the PDB and in the root, as on 21.3. The grants
+--        on the two views and V_$OPTION are as on 26ai. AUDIT_VIEWER holds 33
+--        object grants on 12.2 and 36 on 19.3
+--   AC1  as on 26ai on both: V$OPTION is readable, both views give ORA-00942
+--   AC2  as on 26ai on both: SYSTEM's GRANT READ gives ORA-01031. After SYS
+--        grants READ, 0 enabled rows and 2251 policy rows on 12.2, and 2
+--        enabled rows (the two shipped policies) and 2345 policy rows on 19.3
+--   AC3  AUDIT_UNIFIED_ENABLED_POLICIES gives the same seven rows as on 26ai on
+--        both releases, and AUDIT_UNIFIED_POLICIES the same options. Read from
+--        DBA_TAB_COLUMNS, 12.2's view also has USER_NAME and ENABLED_OPT, as
+--        18.4's does. 19.3's view has only POLICY_NAME, ENABLED_OPTION,
+--        ENTITY_NAME, ENTITY_TYPE, SUCCESS and FAILURE
+--   AC4  12.2 stops here, as 18.4 does: the trail has no EVENT_TIMESTAMP_UTC.
+--        12.2's trail does record at run time: it held 18 rows from the day of
+--        the run. AC4 to AC10 there are #1893. On 19.3 the trail reads print
+--        no rows in any round, and the trail holds no rows: AUDIT_TRAIL = NONE,
+--        as on 21.3
+--   AC5  (19.3) the trail reads print no rows, for AC4's reason
+--   AC6  (19.3) as on 26ai: the common policy reads BY USER ALL USERS from the
+--        PDB, COMMON and INHERITED YES
+--   AC7  (19.3) as on 26ai: the common account reads both views in the PDB, 2
+--        enabled rows and 2361 policy rows
+--   AC8  (19.3) the three placements enable as on 26ai. Their trail rows print
+--        nothing, for AC4's reason
+--   AC9  (19.3) the root's CONNECT THROUGH grant works in the PDB, as on 26ai.
+--        The rounds' trail reads print no rows, for AC4's reason
+--   AC10 (19.3) as on 26ai: both CREATEs succeed, in either order
+--
+--   So the policy views the check reads have the same columns and rows on
+--   12.2 and 19.3 as on 26ai. The check itself was run on both through
+--   `sopuli account reset-password --dry-run` as SYSTEM, three times in each
+--   state with a policy, once in each stock state. With no policy for LOGON
+--   it answers unknown, because of mixed mode. With a policy for ALTER USER
+--   and LOGON enabled for every user, it answers true on 12.2. On 19.3 it
+--   answers unknown under AUDIT_TRAIL = NONE, as the image ships, and true
+--   after AUDIT_TRAIL is set to DB, EXTENDED.
 --
 -- HOW TO RUN
 --   As SYSTEM (or any account that can create users and audit policies), and

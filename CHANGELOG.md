@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.99.2](https://github.com/villebase/sopuli-dba/compare/v0.99.1...v0.99.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* **sql:** name the root's audit policies after the common prefix ([#1885](https://github.com/villebase/sopuli-dba/issues/1885)) ([#1889](https://github.com/villebase/sopuli-dba/issues/1889)) ([514e0f0](https://github.com/villebase/sopuli-dba/commit/514e0f0e6824af1136c294cb71e1ad7708daa1fb))
+
 ## [0.99.1](https://github.com/villebase/sopuli-dba/compare/v0.99.0...v0.99.1) (2026-12-15)
 
 

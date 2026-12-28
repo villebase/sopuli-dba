@@ -354,6 +354,37 @@ def test_a_grant_to_anyone_else_is_refused(locked_down: Path, trustee: str, expe
 
 
 @windows_only
+def test_an_object_ace_that_grants_access_is_refused(locked_down: Path) -> None:
+    """`GetAce` returns five values for an object ace, not three.
+
+    icacls cannot write one, so the ACL is set through pywin32.
+    """
+    import ntsecuritycon
+    import win32security
+
+    security = win32security.GetNamedSecurityInfo(
+        str(locked_down), win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION
+    )
+    dacl = security.GetSecurityDescriptorDacl()
+    everyone = win32security.CreateWellKnownSid(win32security.WinWorldSid)
+    dacl.AddAccessAllowedObjectAce(
+        win32security.ACL_REVISION_DS, 0, ntsecuritycon.FILE_READ_DATA, None, None, everyone
+    )
+    win32security.SetNamedSecurityInfo(
+        str(locked_down),
+        win32security.SE_FILE_OBJECT,
+        win32security.DACL_SECURITY_INFORMATION,
+        None,
+        None,
+        dacl,
+        None,
+    )
+
+    with pytest.raises(ConfigError, match="accessible to .*Everyone"):
+        check_permissions(locked_down)
+
+
+@windows_only
 def test_a_write_only_grant_is_refused(locked_down: Path) -> None:
     """Tampering is the risk, so write counts even with no read bit at all.
 

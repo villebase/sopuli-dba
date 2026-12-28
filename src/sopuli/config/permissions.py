@@ -153,7 +153,7 @@ def _check_windows_acl(
     :func:`_unsafe_access_mask` for exactly which rights count and why the
     composite ones are excluded.
 
-    Two deliberate simplifications, both of which fail *safe* -- they can make
+    Three deliberate simplifications, all of which fail *safe* -- they can make
     this refuse a file that was actually fine, never accept one that was not:
 
     **DENY aces are ignored.** Windows evaluates deny before allow, so a deny
@@ -165,6 +165,10 @@ def _check_windows_acl(
     volume, some network shares) cannot answer the question. "I could not check"
     is not the same as "it is fine", and a security check that assumes the best
     when it cannot see is not a check.
+
+    **An object ace that allows access counts as an ordinary one.** It can name
+    the object type it applies to, and that name is ignored here. Object aces
+    belong to directory services, but nothing stops one being set on a file.
 
     Inherited aces are counted like any other. Access granted by inheritance is
     access.
@@ -207,13 +211,18 @@ def _check_windows_acl(
             hint=WINDOWS_HINT,
         )
 
+    granting = (
+        ntsecuritycon.ACCESS_ALLOWED_ACE_TYPE,
+        ntsecuritycon.ACCESS_ALLOWED_OBJECT_ACE_TYPE,
+    )
     allowed = _permitted_sids()
     if owner_sid is not None:
         allowed.append(owner_sid)
 
     for index in range(dacl.GetAceCount()):
-        (ace_type, _flags), mask, sid = dacl.GetAce(index)
-        if ace_type != ntsecuritycon.ACCESS_ALLOWED_ACE_TYPE:
+        # An object ace has two GUIDs between the mask and the SID.
+        (ace_type, _flags), mask, *_guids, sid = dacl.GetAce(index)
+        if ace_type not in granting:
             continue
         if not mask & _UNSAFE_ACCESS:
             continue

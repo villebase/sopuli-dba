@@ -5,12 +5,16 @@
 # the updated release.txt, so a bad update fails there and not at a release.
 # The Instant Client in ci.yml's tier1 job has no ecosystem; docs/workflow.md says how
 # to move it.
+# Each pull request is assigned to the maintainer, because GitHub's mobile app
+# lists only the pull requests a user is involved in.
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    assignees:
+      - villebase
     groups:
       actions:
         patterns: ["*"]
@@ -20,6 +24,8 @@ updates:
     directory: /.github/requirements
     schedule:
       interval: weekly
+    assignees:
+      - villebase
     groups:
       release-tools:
         patterns: ["*"]

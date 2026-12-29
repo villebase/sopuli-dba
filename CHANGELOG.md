@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.99.3](https://github.com/villebase/sopuli-dba/compare/v0.99.2...v0.99.3) (2026-12-29)
+
+
+### Bug Fixes
+
+* **config:** read an object ACE in the Windows permission check ([#1897](https://github.com/villebase/sopuli-dba/issues/1897)) ([#1898](https://github.com/villebase/sopuli-dba/issues/1898)) ([abdad93](https://github.com/villebase/sopuli-dba/commit/abdad931f5bb6a90ecdb1ef93edc441e45ac161b))
+
 ## [0.99.2](https://github.com/villebase/sopuli-dba/compare/v0.99.1...v0.99.2) (2026-12-21)
 
 
